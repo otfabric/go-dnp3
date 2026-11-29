@@ -48,9 +48,13 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
+      # Go 1.26 up to 1.26.11 can report "context deadline exceeded" as a
+      # failure when -fuzztime expires, without any failing input: the
+      # deadline is set on the parent context before the child is canceled
+      # (go.dev/issue/75804, fixed in Go 1.27.0 internal/fuzz/fuzz.go).
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.x"
+          go-version: "1.27"
       # make fuzz discovers the targets; a failing input is written under
       # the package's testdata/fuzz and named in the log, for a local run
       # to reproduce.
