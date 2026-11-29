@@ -823,3 +823,90 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		}
 	})
 }
+
+// TestSecurityEventKind_String: every kind has its name.
+func TestSecurityEventKind_String(t *testing.T) {
+	want := map[SecurityEventKind]string{
+		EventConnectionRefused: "connection-refused", EventHandshakeFailed: "handshake-failed",
+		EventConnectionOpened: "connection-opened", EventConnectionClosed: "connection-closed",
+		EventMasterRefused: "master-refused", EventAuthentication: "authentication",
+		EventDecision: "decision", EventCallbackExited: "callback-exited", EventKeyChange: "key-change",
+		EventKeyChange + 1: "SecurityEventKind(10)",
+	}
+	for k, s := range want {
+		if k.String() != s {
+			t.Errorf("%d: %q, want %q", uint8(k), k.String(), s)
+		}
+	}
+}
+
+// TestRefuseControls: a refused control request echoes every control with
+// NOT_AUTHORIZED and leaves a pattern mask as it is; a request that is not
+// a valid control request, or whose echo does not fit, is answered as
+// without the authorizer.
+func TestRefuseControls(t *testing.T) {
+	srv, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	a := newAssociation(srv, 1)
+	pcb := app.Counted(app.G12V2, app.CROB{Op: app.OpLatchOn, Count: 1})
+	mask := app.Ranged(app.G12V3, 0, app.Binary{Value: true})
+	r := a.refuseControls(req(1, app.FuncSelect, pcb, mask))
+	if r.iin != 0 || len(r.plans) != 1 || len(r.plans[0].headers) != 2 {
+		t.Fatalf("pattern: %+v", r)
+	}
+	if got := r.plans[0].headers[1].Objects[0].Value; got != (app.Binary{Value: true}) {
+		t.Fatalf("pattern mask changed: %+v", got)
+	}
+	if r := a.refuseControls(req(1, app.FuncSelect, app.AllObjects(app.G60V1))); r.iin&app.IINObjectUnknown == 0 || r.plans != nil {
+		t.Fatalf("not a control request: %+v", r)
+	}
+	srv.opts.maxTxFragment = 4
+	crob := app.Counted(app.G12V1, app.CROB{Op: app.OpLatchOn, Count: 1})
+	if r := a.refuseControls(req(1, app.FuncSelect, crob)); r.iin&app.IINParameterError == 0 || r.plans != nil {
+		t.Fatalf("echo beyond the fragment size: %+v", r)
+	}
+}
+
+// TestAuthorize_DescribesTLSAndRefusesUndescribable: the Request carries
+// the TLS state of a TLS connection, and a request that cannot be
+// described is refused without asking the authorizer.
+func TestAuthorize_DescribesTLSAndRefusesUndescribable(t *testing.T) {
+	var asked atomic.Int32
+	var tlsSeen atomic.Bool
+	srv, err := New(WithMasters(1), WithAuthorizer(func(_ context.Context, r Request) error {
+		asked.Add(1)
+		tlsSeen.Store(r.TLS != nil)
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	a := newAssociation(srv, 1)
+	c1, c2 := net.Pipe()
+	defer func() { _ = c2.Close() }()
+	stream := tls.Server(c1, &tls.Config{MinVersion: tls.VersionTLS12})
+	ch := channel.New(stream, channel.Config{ID: 7})
+	defer ch.Close(nil)
+	in := inbound{sess: ch.AddSession(channel.SessionConfig{Local: 10, Remote: 1}), dest: 10, at: time.Now(), id: 1}
+	if r := a.authorize(req(1, app.FuncRead, app.AllObjects(app.G60V1)), in, false); r != nil {
+		t.Fatalf("allowed request refused: %+v", r)
+	}
+	if !tlsSeen.Load() {
+		t.Fatal("Request without the TLS state of a TLS connection")
+	}
+	bad := req(2, app.FuncRead, app.Ranged(app.G30V1, 0, app.Binary{Value: true}))
+	if _, err := bad.Encode(); err == nil {
+		t.Skip("the mismatched header encodes")
+	}
+	before := asked.Load()
+	if r := a.authorize(bad, in, false); r == nil || r.iin&app.IINNoFuncCodeSupport == 0 {
+		t.Fatalf("undescribable request: %+v", r)
+	}
+	if asked.Load() != before {
+		t.Fatal("authorizer asked about a request it cannot be shown")
+	}
+}
