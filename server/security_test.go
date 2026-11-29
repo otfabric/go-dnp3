@@ -576,6 +576,20 @@ func TestSecurityEvents_Connections(t *testing.T) {
 	}
 	_, _ = c2.Read(make([]byte, 1))
 	_ = c2.Close()
+	// The refusal is reported after the connection was closed.
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		n := 0
+		for _, e := range events {
+			if e.Kind == EventConnectionRefused || e.Kind == EventMasterRefused {
+				n++
+			}
+		}
+		mu.Unlock()
+		if n >= 2 || time.Now().After(deadline) {
+			break
+		}
+	}
 	ch.Close(nil)
 	for srv.connections() != 0 {
 		time.Sleep(time.Millisecond)
