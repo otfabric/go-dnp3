@@ -1,5 +1,58 @@
 # go-dnp3 Releases
 
+## v1.17.0
+
+**Date:** 2026-11-29
+**Previous release:** v1.16.1
+
+## Summary
+
+Policy 1.7 of otfabric/engineering: application-defined enforcement (SEC-R02) and security-relevant facts (OBS-R02). The outstation asks an optional `WithAuthorizer` before it carries out any request of a function code it serves, also the ones it carries out itself (READ, WRITE of time and indications, freezes, class assignment, unsolicited control, delay measurement, file operations), and reports typed security events through an optional `WithSecurityEvents`. The master gets a table of the function codes it may send, `WithAllowedFunctions`. Application code that calls `runtime.Goexit` no longer leaves an association, a connection, a connection slot or the master's handler goroutine dead. Exported identifiers are added; none changes. With none of the new options set, the outstation and the master behave as in v1.16.1 on the wire.
+
+## Upgrading
+
+- Nothing to change. An application that ends a goroutine of the library with `runtime.Goexit` in a callback (see Breaking) no longer stops the association, connection or delivery it was called for.
+
+## Changes
+
+### Breaking
+
+Behaviour changes that fix what contradicted the documentation ("the request in hand goes unanswered; the association goes on", SECURITY.md); no option restores the old behaviour, which held resources until the process ended:
+
+- **Outstation: a callback on an association's goroutine that calls `runtime.Goexit`** (a `Handler` method, an optional handler, the `FileServer`, metrics) ended the association's goroutine: the master was never answered again, the session's queue filled, and `Server.Close` blocked for ever. Now the request in hand goes unanswered and the association goes on on a new goroutine, as after a panic, reported as `EventCallbackExited` (`server/association.go` `run`, `exited`).
+- **Outstation: a `tls.Config` callback that calls `runtime.Goexit` during an accepted connection's handshake** left the connection open and its `WithMaxConnections` place taken. Now the connection is closed and the place given back, reported as `EventHandshakeFailed` (`Server.serveAccepted`, `Group.serveAccepted`).
+- **A stream or a callback on a channel's reader or session goroutine that calls `runtime.Goexit`** left the channel open with nobody reading it, and `ServeConn` returned nil without closing the stream. Now the channel is closed with an error wrapping `dnp3.ErrConnectionLost` and `dnp3.ErrCallbackExited` (`internal/channel`).
+- **Master: a `Handler` or state handler that calls `runtime.Goexit`** ended the delivery goroutine: no measurement or state change was delivered again, and the handler's queue bound then held back unsolicited responses and automatic tasks. Now the notice in hand is lost, as after a panic, and delivery goes on.
+- **Master: the dual end point's `allow` or listener that calls `runtime.Goexit`** ended accepting. Now the connection in hand is closed and accepting goes on after a pause of 5 ms.
+- **Master: a `Dialer` or `StreamOpener` that calls `runtime.Goexit` during a reconnection** left the client connecting for ever, and `Connect` refused. Now the client is disconnected with `dnp3.ErrCallbackExited` (`WithStateHandler`), and `Connect` works.
+
+### Added
+
+- `server.WithAuthorizer(server.Authorizer)`, `server.Request`, `server.RefusalError`, `server.ErrDecisionEnded`: a supplemental decision point, `func(ctx, Request) error`, asked after the checks of IEEE 1815-2012 and secure authentication and before anything of a request is carried out. A refusal answers controls with status NOT_AUTHORIZED (Table 11-7), other requests with IIN2.0 or the bits of a `*RefusalError`, and a request secure authentication verified with authentication error 7, AUTHORIZATION_FAILED (A.45.7.2.2), counted as an authorization failure (Table 7-6). An error, a panic, `runtime.Goexit`, and a nil returned after `Server.Close` or after the end of the request's connection refuse. `Request` is a copy and says how each identity field was established (`Master` claimed, `Remote` an address, `TLS` verified with `VerifiedChains`, `Authenticated` and `User` by secure authentication).
+- `server.WithSecurityEvents(func(server.SecurityEvent))`, `server.SecurityEvent`, `server.SecurityEventKind` with `EventConnectionRefused`, `EventHandshakeFailed`, `EventConnectionOpened`, `EventConnectionClosed`, `EventMasterRefused`, `EventAuthentication`, `EventDecision`, `EventCallbackExited`, `EventKeyChange`: typed facts keyed by a connection number, the master address and the request's number in its association, each naming its stage.
+- `client.WithAllowedFunctions(fcs...)`: a request of another function code, an automatic one included, is refused with `dnp3.ErrRefused` before anything is sent; a select-before-operate or a time synchronization before its first request.
+- `dnp3.ErrCallbackExited`, `dnp3.ErrRefused`.
+- `server.New` and `client.New` log at debug level which optional metrics interfaces they found (`metrics configured`), so that a wrapper that hides them can be seen.
+
+### Docs
+
+- SECURITY.md: Decision points, every one with what it decides, its goroutine, what the peer holds, its kind (supplemental) and what it grants; `WithAuthorizer`'s input, context, ending events, refusals, exemptions, grants and the request in flight on `Close`; `runtime.Goexit` per goroutine. Supported versions: 1.17.x and 1.16.x.
+- LIMITATIONS.md: Decision points and security facts, what has no decision point (the link layer, the exemptions), one decision per request, identity per transport, revocation in `tls.Config`, stages not reported, `Goexit` on the application's goroutines; user roles not implemented.
+- OBSERVABILITY.md: Security events (kinds, keys, delivery, cost, audit before execution); a wrapper of `Metrics` must forward the optional interfaces; the new log entries.
+- API.md, ERRORS.md, README.md and docs/api: the new identifiers and errors. `examples/observability` uses `WithAuthorizer` and `WithSecurityEvents` and asserts its metrics interfaces at compile time.
+- AGENTS.md, `.otfabric/policy.yaml` and `.github/workflows/docs.yml`: policy 1.7, otfabric-policy v1.7.0.
+
+### Tests
+
+- `TestAuthorizer_RefuseAllSweep`: all 256 function codes against an authorizer that refuses everything, with a `Handler` that implements every optional interface and a `FileServer` with a `FileAuthenticator`: no handler or file server call, the clock not set, READ without data, controls NOT_AUTHORIZED, every served function code asked and no other.
+- `TestAuthorizer_AllowsAndRefusalAnswers`, `TestAuthorizer_DescriptionIsACopy`, `TestAuthorizer_FailuresRefuse` (panic and `runtime.Goexit`), `TestAuthorizer_LateAllowRefuses` (after `Close`, after the connection ended), `TestAuthorizer_BlockingHoldsOnlyItsMaster`, `TestAuthorizer_SecureAuthentication` (error 7, `Authenticated`, `User`).
+- `TestHandlerGoexit` (server): panic and `runtime.Goexit` in `Select`, `Operate`, `Restart`, `Application`, `ActivateConfig`, `SetTime` and `WriteOctetString`; `TestTLSCallbackGoexit`, `TestGroupHandshakeGoexit`; `internal/channel` `TestReaderGoexitClosesChannel`, `TestSessionGoexitClosesChannel`.
+- `TestSecurityEvents_Connections` (refused, opened, closed, refused master, a panicking observer), `TestSecurityEvents_Authentication` (key change, challenge reply, aggressive mode).
+- `TestDispatch_AllocationBudgetUnset`: a class 0 READ with nothing configured allocates 9 times, as v1.16.1 does (go1.27.4 darwin/arm64); with an authorizer and an observer more, so the measurement sees them.
+- Client: `TestAllowedFunctions`, `TestAllowsExemptions`, `TestHandlerGoexit` (panic and `runtime.Goexit`), `TestDualEndpointAllowGoexit`, `TestReconnectDialerGoexit`.
+
+---
+
 ## v1.16.1
 
 **Date:** 2026-11-20

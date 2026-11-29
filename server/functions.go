@@ -18,6 +18,11 @@ func isErr(err, target error) bool { return errors.Is(err, target) }
 
 // dispatch executes a decoded request and returns its response.
 func (a *association) dispatch(req *app.Fragment, in inbound, broadcast bool) *response {
+	if a.srv.opts.authorizer != nil && served(req.Function) {
+		if r := a.authorize(req, in, broadcast); r != nil {
+			return r
+		}
+	}
 	switch req.Function {
 	case app.FuncRead:
 		return a.read(req)
@@ -75,6 +80,25 @@ func (a *association) dispatch(req *app.Fragment, in inbound, broadcast bool) *r
 		return a.file(req)
 	default:
 		return &response{iin: app.IINNoFuncCodeSupport}
+	}
+}
+
+// served reports whether dispatch carries out requests of fc, or hands
+// them to the application: the function codes the Authorizer is asked
+// about.
+func served(fc app.FunctionCode) bool {
+	switch fc {
+	case app.FuncRead, app.FuncWrite, app.FuncSelect, app.FuncOperate, app.FuncDirectOperate, app.FuncDirectOperateNoAck,
+		app.FuncImmediateFreeze, app.FuncImmediateFreezeNoAck, app.FuncFreezeClear, app.FuncFreezeClearNoAck,
+		app.FuncFreezeAtTime, app.FuncFreezeAtTimeNoAck, app.FuncColdRestart, app.FuncWarmRestart,
+		app.FuncDelayMeasure, app.FuncRecordCurrentTime, app.FuncEnableUnsolicited, app.FuncDisableUnsolicited,
+		app.FuncAssignClass, app.FuncInitializeData, app.FuncInitializeApplication, app.FuncStartApplication,
+		app.FuncStopApplication, app.FuncSaveConfiguration, app.FuncActivateConfig,
+		app.FuncOpenFile, app.FuncCloseFile, app.FuncDeleteFile, app.FuncGetFileInfo,
+		app.FuncAuthenticateFile, app.FuncAbortFile:
+		return true
+	default:
+		return false
 	}
 }
 

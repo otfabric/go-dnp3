@@ -230,7 +230,7 @@ log.Fatal(srv.ListenAndServe(":20000"))
 | Internal indications | clears DEVICE_RESTART, integrity poll on restart and overflow, time sync on NEED_TIME, event poll on class bits | DEVICE_RESTART, NEED_TIME, class events, overflow, broadcast and the request errors maintained; `SetIndications` for local control, device trouble |
 | Flow control | one request at a time, as DNP3 requires; `WithQueueLimit` bounds the waiting ones | per-type event limits with oldest-first discard; bounded receive queues |
 | Observability | `Logger`, `FieldLogger`, `ContextLogger`, `log/slog`; `Metrics`, `RequestMetrics`; state handler | `Logger`; `Metrics`, `ServerMetrics` |
-| Security | TLS, Secure Authentication v5 with aggressive mode and re-keying after a failure | TLS, Secure Authentication v5 with a reply timeout and security statistics, master address filter |
+| Security | TLS, Secure Authentication v5 with aggressive mode and re-keying after a failure, a table of the function codes it may send (`WithAllowedFunctions`) | TLS, Secure Authentication v5 with a reply timeout and security statistics, master address filter, a decision point before every request (`WithAuthorizer`), typed security events (`WithSecurityEvents`) |
 
 ## Transports
 

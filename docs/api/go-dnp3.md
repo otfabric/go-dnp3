@@ -78,6 +78,19 @@ var (
 	// that does not verify, a key that is not initialized, or a challenge
 	// that was not answered. An *[AuthError] carries the code the peer sent.
 	ErrAuthentication = errors.New("dnp3: authentication failed")
+
+	// ErrCallbackExited reports that application code the library called
+	// ended its goroutine (runtime.Goexit) instead of returning. The
+	// channel that goroutine served is closed, wrapped in
+	// ErrConnectionLost; on an outstation the association goes on without
+	// the request in hand.
+	ErrCallbackExited = errors.New("dnp3: callback ended its goroutine")
+
+	// ErrRefused reports an operation that a decision point of the
+	// application refused: a request an outstation's server.WithAuthorizer
+	// refused, or a request outside client.WithAllowedFunctions, which is
+	// not sent.
+	ErrRefused = errors.New("dnp3: refused")
 )
 ```
 

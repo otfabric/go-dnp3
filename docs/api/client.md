@@ -629,6 +629,16 @@ func WithAggressiveMode(fcs ...app.FunctionCode) Option
 
 WithAggressiveMode sends the requests with the function codes fcs (secauth.DefaultCritical when none are given) in Secure Authentication aggressive mode (IEEE 1815-2012 clause 7.5.3.3, A.45.3 and A.45.9): with a MAC in the request itself, so that the outstation executes it without a challenge. The MAC covers the last challenge received and the whole request up to the MAC value (Table A-9). Aggressive mode is used only once a challenge was answered successfully since the last session key change, so the first critical request after each key change is still challenged; after a refused aggressive mode request the next one is sent normally, and an outstation that answers error 4 (aggressive mode not supported) is not sent aggressive mode again on that connection. New refuses it without WithSecureAuthentication.
 
+#### func WithAllowedFunctions
+
+```go
+func WithAllowedFunctions(fcs ...app.FunctionCode) Option
+```
+
+WithAllowedFunctions restricts the requests the client sends to the function codes listed: a request of another function code, an automatic one (time synchronization, integrity poll, unsolicited control, clearing the restart indication) included, is refused before anything is sent, with an error wrapping dnp3.ErrRefused. A procedure of several requests (select-before-operate, a time synchronization) is refused before its first request when one of them is not listed. Confirmations and secure authentication's own messages (AUTHENTICATE\_REQ, AUTHENTICATE\_REQ\_NO\_ACK) are not requests of the application and are always sent.
+
+Without the option, or with an empty list, every function code is allowed. The list is copied.
+
 #### func WithAutoClearRestart
 
 ```go

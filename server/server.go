@@ -11,6 +11,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
@@ -91,6 +92,11 @@ func New(opts ...Option) (*Server, error) {
 	// not return normally is logged, and the outstation goes on.
 	sm, _ := o.metrics.(dnp3.ServerMetrics)
 	s.sm = logx.ServerMetrics(sm, s.log)
+	if o.metrics != nil {
+		// A wrapper around the application's Metrics that does not forward
+		// dnp3.ServerMetrics hides it: say which was found.
+		s.log.Debug("metrics configured", "server_metrics", sm != nil)
+	}
 	s.opts.metrics = logx.Metrics(o.metrics, s.log)
 	s.db = newDatabase(s)
 	for _, m := range o.masters {
@@ -271,11 +277,13 @@ func (s *Server) Serve(l net.Listener) error {
 		if !s.opts.masterIPAllowed(remote) {
 			s.log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
+			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
 			continue
 		}
 		if !s.reserve() {
 			s.log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", s.opts.maxConns)
 			_ = c.Close()
+			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
 			continue
 		}
 		if !s.spawn(func() { s.serveAccepted(c, remote) }) {
@@ -286,6 +294,16 @@ func (s *Server) Serve(l net.Listener) error {
 		}
 	}
 }
+
+// The reasons of EventConnectionRefused.
+var (
+	errNotMasterIP    = fmt.Errorf("%w: address not among WithMasterIPs", dnp3.ErrRefused)
+	errMaxConnections = fmt.Errorf("%w: WithMaxConnections reached", dnp3.ErrRefused)
+	errMasterRefused  = fmt.Errorf("%w: link address not among WithMasters", dnp3.ErrRefused)
+)
+
+// connIDs numbers the connections the servers of the process serve.
+var connIDs atomic.Uint64
 
 // reserve counts an accepted connection against WithMaxConnections before
 // its TLS handshake, and reports false when the server already holds that
@@ -311,10 +329,26 @@ func (s *Server) unreserve() {
 // serveAccepted runs in the goroutine of a connection that reserve
 // counted: the TLS handshake, then the connection is served, counted among
 // the channels instead of pending from then on.
+//
+// A tls.Config callback that ends the goroutine (runtime.Goexit) during
+// the handshake fails it as an error would: the connection is closed and
+// its place given back.
 func (s *Server) serveAccepted(c net.Conn, remote net.Addr) {
-	if err := handshake(s.closeCtx, s.log, c); err != nil {
+	handshaken := false
+	defer func() {
+		if !handshaken {
+			s.unreserve()
+			_ = c.Close()
+			s.log.Error("callback ended its goroutine during the TLS handshake: connection closed", "remote", addrString(remote))
+			s.observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: dnp3.ErrCallbackExited})
+		}
+	}()
+	err := handshake(s.closeCtx, s.log, c)
+	handshaken = true
+	if err != nil {
 		s.unreserve()
 		s.log.Warn("TLS handshake failed", "remote", addrString(remote), "error", err)
+		s.observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: err})
 		return
 	}
 	_ = serveConn(c, remote, []*Server{s}, true)
@@ -457,6 +491,7 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 	lead := servers[0]
 	var ch *channel.Channel
 	ch = channel.New(rw, channel.Config{
+		ID:      connIDs.Add(1),
 		Remote:  remote,
 		Metrics: lead.opts.metrics,
 		Log:     lead.log.With("remote", addrString(remote)),
@@ -468,6 +503,7 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 				}
 				if !s.masterAllowed(master) {
 					s.log.Debug("frame from unknown master ignored", "master", master)
+					s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: remote, Master: master, Err: errMasterRefused})
 					continue
 				}
 				sess := ch.Session(s.opts.address, master)
@@ -501,6 +537,7 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 	}
 	for _, s := range servers {
 		s.log.Info("connection opened", "remote", addrString(remote))
+		s.observe(SecurityEvent{Kind: EventConnectionOpened, Connection: ch.ID(), Remote: remote})
 		// With a single configured master the association is known before
 		// the master speaks, so that the null unsolicited response can go
 		// out.
@@ -529,6 +566,7 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 		delete(s.channels, ch)
 		s.mu.Unlock()
 		s.log.Info("connection closed", "remote", addrString(remote), "error", err)
+		s.observe(SecurityEvent{Kind: EventConnectionClosed, Connection: ch.ID(), Remote: remote, Err: err})
 	}
 	return err
 }
@@ -569,6 +607,7 @@ func (s *Server) bind(ch *channel.Channel, master link.Address) *channel.Session
 		if m := s.opts.metrics; m != nil {
 			m.OnDecodeError(ch.Remote(), err)
 		}
+		s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: ch.Remote(), Master: master, Err: err})
 		return nil
 	}
 	if a == nil {

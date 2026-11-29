@@ -157,10 +157,40 @@ func (d *dualEndpoint) release() {
 
 // accept takes the connections the outstation establishes, until l is
 // closed.
+//
+// When the listener or allow ends the goroutine (runtime.Goexit) instead
+// of returning, the connection in hand is closed and the loop goes on in
+// a new goroutine after a pause, which the client's WaitGroup counts
+// before this one ends.
 func (d *dualEndpoint) accept() {
 	defer d.c.wg.Done()
+	returned := false
+	var inHand net.Conn
+	defer func() {
+		if returned {
+			return
+		}
+		if inHand != nil {
+			_ = inHand.Close()
+		}
+		d.c.log.Error("callback ended its goroutine: the dual end point goes on accepting", "error", dnp3.ErrCallbackExited)
+		d.c.wg.Add(1)
+		go func() {
+			// A pause, so that a listener that always ends the goroutine
+			// does not spin. Once the client is closed, Accept fails and
+			// the loop ends.
+			time.Sleep(5 * time.Millisecond)
+			d.accept()
+		}()
+	}()
+	d.acceptLoop(&inHand)
+	returned = true
+}
+
+func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 	var delay time.Duration
 	for {
+		*inHand = nil
 		// The listener and allow are the application's: an Accept that does
 		// not return normally is an Accept error, an allow that does not
 		// refuses the connection.
@@ -182,6 +212,7 @@ func (d *dualEndpoint) accept() {
 			continue
 		}
 		delay = 0
+		*inHand = conn
 		remote := conn.RemoteAddr()
 		if d.allow != nil && !d.allowed(remote) {
 			d.c.log.Warn("outstation connection refused: address not allowed", "remote_addr", remote.String())
@@ -204,6 +235,7 @@ func (d *dualEndpoint) accept() {
 		}
 		old := d.queued
 		d.queued = conn
+		*inHand = nil
 		d.mu.Unlock()
 		if old != nil {
 			_ = old.Close() // the newer connection replaces one not yet taken

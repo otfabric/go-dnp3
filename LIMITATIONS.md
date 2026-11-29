@@ -62,9 +62,48 @@ comparison with other stacks are in
   ends or a peer configured the same way, and is meant for testing (see
   [SECURITY.md](SECURITY.md)). Those keys never expire and are not
   invalidated after authentication failures.
-- The statistics of authorization (user roles), of update key changes and
-  of critical messages sent by the outstation stay 0: those procedures are
-  not implemented.
+- User roles and user management are not implemented: the outstation knows
+  one user per master. The statistic of critical messages sent by the
+  outstation and of update key changes stay 0. Authorization failures are
+  counted only when `server.WithAuthorizer` refuses a request that secure
+  authentication verified (the authorizer is then the role check).
+
+## Decision points and security facts
+
+What the decision points of [SECURITY.md](SECURITY.md#decision-points) and
+the security events of [OBSERVABILITY.md](OBSERVABILITY.md#security-events)
+do not cover:
+
+- **No decision point:** the link layer (REQUEST_LINK_STATUS, RESET_LINK_STATES,
+  TEST_LINK_STATES are answered to whoever reaches a session); confirmations;
+  secure authentication's own messages; a repeated request answered with its
+  previous response; requests that do not decode and unserved function codes,
+  answered with IIN2 bits. These are the exemptions of `server.WithAuthorizer`.
+- **One decision per request.** `WithAuthorizer` decides a request as a whole:
+  a refusal of single points of a control request is the `Handler`'s
+  (`Select`, `Operate` return the status of each). A FREEZE_AT_TIME is not
+  asked again when it fires, nor are the unsolicited responses an
+  ENABLE_UNSOLICITED enabled.
+- **Identity.** A master's link address is claimed by the peer; on a serial
+  line there is no other identity. Over TCP and UDP `Request.Remote` is an
+  address. A verified identity needs TLS with
+  `tls.RequireAndVerifyClientCert`, or secure authentication. TLS is
+  configured with the application's own `tls.Config`, so every capability of
+  crypto/tls is available; revocation (CRL, OCSP) is the `tls.Config`'s to
+  check, in `VerifyConnection`, once per connection: a connection is not
+  asked again when a certificate expires while it is open. End it with
+  `Server.CloseConnections`.
+- **Stages not reported.** `SecurityEvent` reports a decision, an
+  authentication and connection admission. It does not report the answer
+  written to the transport; `Metrics.OnFragmentSent` reports a fragment
+  handed to the transport, `ServerMetrics.OnHandled` a request handled, and
+  neither is an acknowledgement by the master or an effect on a device.
+- **The master** has no `SecurityEvent`: its facts are its errors, the
+  `Metrics` callbacks and the log. Refused connections of a `Group` are
+  reported to its first server's `WithSecurityEvents`.
+- **`runtime.Goexit`** on a goroutine of the application (the caller of
+  `Serve`, `DialAndServe` or a request method) ends that goroutine: the
+  library cannot clean up after code it does not own.
 
 ## Objects without procedures
 

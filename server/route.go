@@ -114,10 +114,12 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 		case !s.opts.masterIPAllowed(remote):
 			s.log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
+			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
 			return
 		case !s.reserve():
 			s.log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", s.opts.maxConns)
 			_ = c.Close()
+			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
 			return
 		}
 		// The goroutine is one Close waits for, as Serve's are.
@@ -135,10 +137,12 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 	case !g.masterIPAllowed(remote):
 		g.servers[0].log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 		_ = c.Close()
+		g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
 		return
 	case !g.acquire():
 		g.servers[0].log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", g.limit())
 		_ = c.Close()
+		g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
 		return
 	}
 	if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {

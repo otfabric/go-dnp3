@@ -140,6 +140,11 @@ func New(addr string, opts ...Option) (*Client, error) {
 	c.rm = logx.RequestMetrics(rm, c.log)
 	cm, _ := o.metrics.(dnp3.ClientMetrics)
 	c.cm = logx.ClientMetrics(cm, c.log)
+	if o.metrics != nil {
+		// A wrapper around the application's Metrics that does not forward
+		// the optional interfaces hides them: say which were found.
+		c.log.Debug("metrics configured", "request_metrics", rm != nil, "client_metrics", cm != nil)
+	}
 	c.opts.metrics = logx.Metrics(o.metrics, c.log)
 	if o.dualListener != nil {
 		c.dual = &dualEndpoint{c: c, l: o.dualListener, allow: o.dualAllow, wake: make(chan struct{}, 1)}
@@ -431,7 +436,26 @@ func (c *Client) watch(ch *channel.Channel) {
 	c.reconnectLoop()
 }
 
+// A dialer or stream opener that ends the goroutine (runtime.Goexit)
+// instead of returning ends the reconnection: the client is disconnected
+// with dnp3.ErrCallbackExited, and a Connect may start again.
 func (c *Client) reconnectLoop() {
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		c.log.Error("callback ended its goroutine: reconnection ended", "error", dnp3.ErrCallbackExited)
+		c.mu.Lock()
+		c.dialing = false
+		c.mu.Unlock()
+		c.setState(dnp3.StateDisconnected, dnp3.ErrCallbackExited)
+	}()
+	c.reconnectAttempts()
+	returned = true
+}
+
+func (c *Client) reconnectAttempts() {
 	delay := c.opts.reconnect.MinDelay
 	timer := time.NewTimer(jittered(delay, c.opts.reconnect.Jitter))
 	defer timer.Stop()

@@ -19,10 +19,10 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 | Version | Supported |
 |---------|-----------|
+| 1.17.x | Yes |
 | 1.16.x | Yes |
-| 1.15.x | Yes |
-| 1.4.x – 1.14.x | No: upgrade to 1.16.x |
-| 1.0.x – 1.3.x | No: upgrade to 1.16.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
+| 1.4.x – 1.15.x | No: upgrade to 1.17.x |
+| 1.0.x – 1.3.x | No: upgrade to 1.17.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
 | 0.x | No |
 
 ## Security Considerations
@@ -48,6 +48,33 @@ The client (`client.WithDialer`, `client.UDPWithDialer`) and the outstation's di
 - `server.WithTLS` and `client.WithTLS` take a standard `*tls.Config`; the library does not weaken or override it. Set `MinVersion` to TLS 1.2 or later
 - For mutual authentication set `ClientAuth: tls.RequireAndVerifyClientCert` and `ClientCAs` on the server and `Certificates` on the client. Without it a TLS outstation still accepts controls from any master
 - Keep private keys out of source control and give key files restrictive permissions (`chmod 600`)
+
+### Decision points
+
+The application enforces its own admission and access rules at the library's boundary through decision points: callbacks and tables it supplies. Each is supplemental: it runs after the checks IEEE 1815-2012 mandates and the limits the library enforces, secure authentication among them, and can only refuse what they allow. None is delegated: the library hands no step of secure authentication to the application.
+
+| Decision point | Decides | Called on | What the peer holds meanwhile | Grants |
+|---|---|---|---|---|
+| `server.WithMasterIPs` (table) | admission of a TCP connection by address, at accept; of a UDP datagram | the accept loop | nothing | the connection |
+| `server.WithMaxConnections`, `WithMaxAssociations` (limits) | admission by count | the accept loop; the connection's reader | nothing | a place |
+| `server.WithMasters` (table) | the master link addresses the outstation answers; an address is claimed, not authenticated | the connection's reader | nothing | an association |
+| `tls.Config` of `server.WithTLS` (`VerifyConnection`, `ClientCAs`) | admission of a TLS peer, in the handshake | the connection's goroutine | its `WithMaxConnections` place | the connection, for its life |
+| `server.WithAuthorizer` | every request of a function code the outstation serves, before anything of it is carried out | the master's association: that master's requests, confirmations and unsolicited responses wait, the other masters go on | its association and its connection's place | one request |
+| `Handler.Select`, `Handler.Operate`, `RestartHandler.Restart`, `ApplicationHandler`, `WriteHandler`, `AttributeSetWriteHandler`, `FileServer` | the operation itself, with the status or IIN bits the standard defines for it | the master's association | as above | the operation |
+| `client.WithAllowedFunctions` (table) | the function codes the master sends, automatic requests included | the caller's goroutine | nothing | each request |
+| `client.WithDualEndpoint`'s `allow` | admission of an outstation's connection to the master, by address (clause 13.2.3.1.4 b) | the dual end point's accept loop | nothing | the connection |
+
+`WithAuthorizer` in detail (its doc comment has the full contract):
+
+- **Input.** `server.Request` is a description, a copy: changing it changes nothing the outstation does. It carries the function code and the headers, with the values a WRITE or a control would write. Its identity fields say how they were established: `Master` is claimed by the peer, `Remote` is a network address, `TLS` is verified when `VerifiedChains` is not empty (`tls.RequireAndVerifyClientCert`), `Authenticated` and `User` are verified by secure authentication's MAC.
+- **Context.** Its `ctx` is canceled by `Server.Close` and has no deadline. A decision that blocks grants nothing, and holds its master's association and connection until it returns or the server closes; the library cannot end the callback earlier. `Close` waits for it.
+- **Ending events.** `Server.Close` and the end of the connection the request arrived on end a pending decision: a nil error returned after either refuses (`server.ErrDecisionEnded`), the request is not carried out and not answered. An error, a panic and `runtime.Goexit` refuse as well.
+- **Refusal.** Without secure authentication IEEE 1815-2012 has no answer of its own for a refused request: controls are echoed with status NOT_AUTHORIZED (9), other requests answered with IIN2.0 and no objects, or the IIN2 bits of a `*server.RefusalError`; broadcasts and the `_NR` function codes are not answered. A request secure authentication verified is answered with authentication error 7, AUTHORIZATION_FAILED, and counted as an authorization failure (g121). Nothing beyond the request is refused: the association and the connection go on. The error text stays in the application.
+- **Exemptions.** What the outstation answers whoever asks: confirmations, secure authentication's own messages (g120), the link layer, a repeated request answered with its previous response (Table 6-1), requests that do not decode, and function codes the outstation does not serve.
+- **Grant.** One request. A SELECT and its OPERATE are asked each. A FREEZE_AT_TIME is asked when it is scheduled, not when it fires: the schedule lasts until `Close`. ENABLE_UNSOLICITED is asked once; the unsolicited responses it enabled are sent until DISABLE_UNSOLICITED or a restart. To end what a master was granted, call `Server.CloseConnections` (its connections) or `Server.Restart` (its associations' state).
+- **In flight on `Close`.** The authorizer, as a handler, must not call `Server.Close` itself (`go srv.Close()` is fine); a request it allowed before `Close` is carried out, one it allows after is not.
+
+`WithAllowedFunctions` refuses with an error wrapping `dnp3.ErrRefused` before anything is sent; empty, it allows every function code. Confirmations and AUTHENTICATE_REQ are the protocol's and always sent.
 
 ### Secure Authentication v5
 
@@ -94,6 +121,8 @@ The library bounds what a peer can make it hold:
 ### Application code
 
 Application code the library calls (handlers, the file server, metrics, the logger, streams, listeners, dialers, stream openers, `tls.Config` callbacks, the function of `Database.Batch`, the readers and writers of file transfers) that does not return normally is recovered where the library calls it and logged with its stack (`callback did not return normally`, or the error entries of the handlers in [OBSERVABILITY.md](OBSERVABILITY.md)). The request, connection attempt or transfer in hand fails or goes unanswered; the other associations and channels, and the process, go on. The logged `value` is what the code ended with: keep secrets out of it.
+
+Code that calls `runtime.Goexit`, which `recover` does not see, is handled by deferred cleanup on the goroutines the library owns: on an association's goroutine the request in hand goes unanswered and the association goes on (`EventCallbackExited`); in a `tls.Config` callback of an accepted connection's handshake the connection is closed and its `WithMaxConnections` place given back; on a channel's reader or session goroutine (a stream, metrics) the connection is closed with `dnp3.ErrCallbackExited`; in the master's `Handler` the notice in hand is lost and delivery goes on; in the dual end point's `allow` or listener the connection in hand is closed and accepting goes on; in a `Dialer` or `StreamOpener` during a reconnection the client is left disconnected with `dnp3.ErrCallbackExited`. A `Goexit` on a goroutine of the application's (the caller of `Serve`, `DialAndServe` or a request method) ends that goroutine, as it would anywhere.
 
 ### File Transfer
 

@@ -99,6 +99,8 @@ type options struct {
 	fileClass      Class
 	auth           *SecureAuth
 	masterIPs      []netip.Prefix
+	authorizer     Authorizer
+	securityEvents func(SecurityEvent)
 
 	deadbandIntegerOnly bool
 }
