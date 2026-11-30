@@ -79,7 +79,8 @@ func sendBroadcastOn(t *testing.T, sess *channel.Session, f *app.Fragment) {
 // AUTHENTICATE_REQ_NO_ACK to a broadcast address are discarded and
 // counted, never answered, and change no key (IEEE 1815-2012 4.7, Table
 // 4-16; clause 7.5): from another connection that spoofs the master's
-// address, and from the master's own.
+// address, which is then rejected (clause 13.2.3.3), and from the
+// master's own.
 func TestBroadcastAuthRequestDiscarded(t *testing.T) {
 	h := &countingHandler{}
 	srv, addr := saServer(t, WithHandler(h), WithSecureAuthentication(SecureAuth{User: secauth.User{Number: 1, UpdateKey: specUpdateKey}}))
@@ -93,9 +94,23 @@ func TestBroadcastAuthRequestDiscarded(t *testing.T) {
 
 	junk := req(0, app.FuncAuthRequest, app.FreeFormat(app.G120V6,
 		app.AuthSessionKeyChange{KSQ: 77, User: 1, WrappedKeys: make([]byte, 24)}))
-	n := dialMaster(t, srv, addr) // another connection with the master's address
+	// Another connection with the master's address. The outstation takes
+	// it up at once (a single master is configured), probes the master's
+	// connection and, answered, rejects it (clause 13.2.3.3): a broadcast
+	// that comes after the rejection is never read. The association is
+	// held until both the new connection and its broadcast wait in its
+	// queue, so the broadcast is handled before the probe can decide.
+	release := blockAssoc(t, a)
+	n := dialMaster(t, srv, addr)
 	n.sendBroadcast(junk)
+	waitQueued(t, a, 2)
+	release()
 	waitStat(t, a, secauth.StatDiscardedMessages, discarded+1)
+	select {
+	case <-n.ch.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the other connection with the master's address was not rejected")
+	}
 
 	// On the master's own connection: a key status request, an error
 	// message without acknowledgement and a challenge reply.
