@@ -20,7 +20,10 @@ permissions:
 
 jobs:
   release:
-    uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.8.0
+    # v3.9.0 or later: the workflow refuses release notes that are a draft
+    # (otfabric/engineering standards/release.md, "Draft, finalized,
+    # published"). Earlier versions publish a draft.
+    uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.9.0
     with:
       bump: ${{ inputs.bump }}
       release-name-prefix: go-dnp3
