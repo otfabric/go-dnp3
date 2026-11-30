@@ -54,6 +54,17 @@ type Request struct {
 	// WithSecureAuthentication).
 	Authenticated bool
 	User          uint16
+	// HasRole is set when User has a role on the outstation (SecureAuth.Users,
+	// Server.SetUser); Role is then the role, as it is when the request is
+	// decided. The role's permissions (IEEE 1815-2012 Table 7-12) were
+	// checked before the Authorizer is asked: it can only refuse further.
+	// A user without a role (SecureAuth.User) has HasRole false: it is not
+	// SINGLEUSER.
+	HasRole bool
+	Role    secauth.Role
+	// Outstation is the link address of the outstation that carries the
+	// request out (WithAddress), whatever address the request was sent to.
+	Outstation link.Address
 
 	// Connection identifies the connection the request arrived on, as in
 	// SecurityEvent; Number is the request's number in its association,
@@ -200,7 +211,8 @@ func (a *association) authorize(req *app.Fragment, in inbound, broadcast bool) *
 // describe returns the Request of req. Its Headers are nil when req does
 // not encode again.
 func (a *association) describe(req *app.Fragment, in inbound, broadcast bool) Request {
-	r := Request{Function: req.Function, Seq: req.Control.Seq, Broadcast: broadcast, Master: a.master, Number: in.id}
+	r := Request{Function: req.Function, Seq: req.Control.Seq, Broadcast: broadcast, Master: a.master, Number: in.id,
+		Outstation: a.srv.opts.address}
 	if data, err := req.Encode(); err == nil {
 		if cp, err := app.Decode(data); err == nil {
 			r.Headers = cp.Headers
@@ -216,6 +228,9 @@ func (a *association) describe(req *app.Fragment, in inbound, broadcast bool) Re
 	}
 	if in.auth != nil {
 		r.Authenticated, r.User = true, in.auth.user
+		if u := a.srv.user(in.auth.user); u != nil && u.hasRole {
+			r.HasRole, r.Role = true, u.role
+		}
 	}
 	return r
 }
@@ -288,8 +303,26 @@ const (
 	EventCallbackExited
 	// EventKeyChange: secure authentication's session key change of the
 	// master succeeded (Err nil) or was refused (Err wraps
-	// dnp3.ErrAuthentication); Request is the key change message.
+	// dnp3.ErrAuthentication); Request is the key change message, User
+	// the user it names.
 	EventKeyChange
+	// EventRoleDecision: the role of the user secure authentication
+	// verified a request for permitted it (Err nil) or not (Err wraps
+	// ErrRoleRefused), IEEE 1815-2012 Table 7-12. User, Role, HasRole and
+	// Permissions (what the request needs) say what was decided. Reported
+	// after the decision and before the request is carried out, refused
+	// or handed to the Authorizer; not reported for a user without a role
+	// unless SecureAuth.RequireRole is set.
+	EventRoleDecision
+	// EventUserSet: Server.SetUser added or replaced a user (User, Role);
+	// the session keys of a replaced user are invalid from then on.
+	// Connection and Master are 0: it is reported on the caller's
+	// goroutine.
+	EventUserSet
+	// EventUserRemoved: Server.RemoveUser removed a user (User, and its
+	// Role when it had one); its keys are invalid from then on.
+	// Connection and Master are 0.
+	EventUserRemoved
 )
 
 // String returns the kind's name, for example "decision".
@@ -313,6 +346,12 @@ func (k SecurityEventKind) String() string {
 		return "callback-exited"
 	case EventKeyChange:
 		return "key-change"
+	case EventRoleDecision:
+		return "role-decision"
+	case EventUserSet:
+		return "user-set"
+	case EventUserRemoved:
+		return "user-removed"
 	default:
 		return fmt.Sprintf("SecurityEventKind(%d)", uint8(k))
 	}
@@ -343,6 +382,17 @@ type SecurityEvent struct {
 	// Aggressive is set for an EventAuthentication of an aggressive mode
 	// request.
 	Aggressive bool
+	// User is the secure authentication user number of an
+	// EventAuthentication (the one the reply or aggressive mode request
+	// names), EventKeyChange, EventRoleDecision, EventUserSet and
+	// EventUserRemoved; 0 otherwise. Role and HasRole are the user's role
+	// for EventRoleDecision, EventUserSet and EventUserRemoved, and
+	// Permissions those of IEEE 1815-2012 Table 7-12 the request needs
+	// for EventRoleDecision.
+	User        uint16
+	Role        secauth.Role
+	HasRole     bool
+	Permissions secauth.Permissions
 	// Err is the reason of a refusal or failure, nil otherwise.
 	Err error
 }

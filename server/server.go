@@ -55,6 +55,13 @@ type Server struct {
 	// against WithMaxConnections from the moment they are accepted.
 	pending int
 	closed  bool
+
+	// users are the secure authentication users (users.go); userGen
+	// numbers their credentials.
+	usersMu sync.RWMutex
+	users   map[uint16]*userEntry
+	userGen uint64
+
 	closeCh chan struct{}
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
@@ -88,6 +95,7 @@ func New(opts ...Option) (*Server, error) {
 		maxAssocs: maxAssocs,
 	}
 	s.closeCtx, s.cancelClose = context.WithCancel(context.Background())
+	s.initUsers()
 	// The application's metrics are called guarded: a callback that does
 	// not return normally is logged, and the outstation goes on.
 	sm, _ := o.metrics.(dnp3.ServerMetrics)

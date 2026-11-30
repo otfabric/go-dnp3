@@ -68,14 +68,13 @@ type association struct {
 	sentOK   bool // the last fragment sent went out
 
 	// Secure authentication (auth.go): the challenge waiting for its reply,
-	// the last challenge sent, whether a valid reply came since the last key
-	// change (aggressive mode needs one), the session keys, the CSQ, the
+	// the last challenge sent, the session keys of each user, the CSQ, the
 	// statistics with their values when last reported, the maxima of Table
 	// 7-15, and the session key status requests of the current interval.
-	pendingAuth    *challenge
-	lastChallenge  []byte
-	validReply     bool
-	keys           sessionKeys
+	pendingAuth   *challenge
+	lastChallenge []byte
+	// keys are the session keys of each user with this master.
+	keys           map[uint16]*sessionKeys
 	csq            uint32
 	stats          [secauth.NumStatistics]uint32
 	reported       [secauth.NumStatistics]uint32
@@ -773,10 +772,11 @@ func (a *association) handle(in inbound) {
 		return
 	}
 	if err == nil && a.srv.opts.auth != nil && len(req.Headers) > 0 && req.Headers[0].GV == app.G120V3 {
-		if req = a.aggressive(req, in); req == nil {
+		var user uint16
+		if req, user = a.aggressive(req, in); req == nil {
 			return
 		}
-		in.auth = &authenticated{seq: req.Control.Seq, csq: a.csq, user: a.srv.opts.auth.User.Number}
+		in.auth = &authenticated{seq: req.Control.Seq, csq: a.csq, user: user}
 	} else if err == nil && a.critical(req.Function) {
 		if broadcast {
 			// A broadcast cannot be challenged: with secure authentication

@@ -103,9 +103,10 @@ func TestDetachClosesFilesDespitePanic(t *testing.T) {
 				t.Errorf("open %s: %s", name, st.Status)
 			}
 		}
-		a.keys.state = app.KeyStatusOK
+		_, k := a.userKeys(1)
+		k.state = app.KeyStatusOK
 		a.detach()
-		return a.keys.state
+		return k.state
 	})
 	if state != app.KeyStatusCommFail {
 		t.Fatalf("key status after detach: %v", state)

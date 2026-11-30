@@ -12,7 +12,9 @@
 // (which every SAv5 device must implement) or HMAC-SHA-1, and AES-128 or
 // AES-256 key wrap (RFC 3394). Update keys are configured on both ends out
 // of band: the update key change and user management procedures, and
-// AES-GMAC, are not implemented.
+// AES-GMAC, are not implemented. [Role] and [Permissions] are the user
+// roles of Table 7-12, which package server enforces for the users the
+// application provisions.
 package secauth
 
 import (

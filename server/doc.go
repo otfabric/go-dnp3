@@ -23,7 +23,10 @@
 // Secure Authentication version 5 ([WithSecureAuthentication]) challenges
 // critical requests, takes part in the session key change, accepts
 // aggressive mode requests and keeps the security statistics (g121, g122)
-// per master.
+// per master. Its users are provisioned by the application ([User],
+// [Server.SetUser], [Server.RemoveUser]), each with a role of IEEE
+// 1815-2012 Table 7-12 that the outstation checks before [WithAuthorizer]
+// is asked.
 //
 // API.md lists the whole API; INTEROPERABILITY.md what is implemented,
 // clause by clause.

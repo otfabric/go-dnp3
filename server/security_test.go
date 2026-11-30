@@ -831,7 +831,8 @@ func TestSecurityEventKind_String(t *testing.T) {
 		EventConnectionOpened: "connection-opened", EventConnectionClosed: "connection-closed",
 		EventMasterRefused: "master-refused", EventAuthentication: "authentication",
 		EventDecision: "decision", EventCallbackExited: "callback-exited", EventKeyChange: "key-change",
-		EventKeyChange + 1: "SecurityEventKind(10)",
+		EventRoleDecision: "role-decision", EventUserSet: "user-set", EventUserRemoved: "user-removed",
+		EventUserRemoved + 1: "SecurityEventKind(13)",
 	}
 	for k, s := range want {
 		if k.String() != s {

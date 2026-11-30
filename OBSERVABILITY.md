@@ -187,7 +187,10 @@ that no wrapper can hide. Each event names one stage, no later one:
 | `EventHandshakeFailed` | the TLS handshake of an accepted connection failed and the connection was closed | `Remote` |
 | `EventConnectionOpened`, `EventConnectionClosed` | the outstation starts serving a connection; the connection ended, after its stream was closed (`Err` why, nil for a close by the server) | `Connection`, `Remote` |
 | `EventMasterRefused` | a frame of a link address not among `WithMasters`, or beyond `WithMaxAssociations`, dropped: once per frame | `Connection`, `Remote`, `Master` |
-| `EventAuthentication` | secure authentication's verdict on a challenge reply or an aggressive mode request (`Aggressive`): `Err` nil verified, else wraps `dnp3.ErrAuthentication`. Not the request carried out | `Connection`, `Master`, `Request`, `Function` |
+| `EventAuthentication` | secure authentication's verdict on a challenge reply or an aggressive mode request (`Aggressive`): `Err` nil verified, else wraps `dnp3.ErrAuthentication`. Not the request carried out | `Connection`, `Master`, `Request`, `Function`, `User` (the user the reply or request names) |
+| `EventKeyChange` | a session key change succeeded (`Err` nil) or was refused (wraps `dnp3.ErrAuthentication`) | as above, `User` the user it names |
+| `EventRoleDecision` | the role of the user secure authentication verified a request for (IEEE 1815-2012 Table 7-12) permitted it (`Err` nil) or not (wraps `server.ErrRoleRefused`): `Role`, `HasRole`, `Permissions` (what the request needs). Before the request is refused, carried out or handed to `WithAuthorizer`; not reported for a user without a role unless `SecureAuth.RequireRole` | as above |
+| `EventUserSet`, `EventUserRemoved` | `Server.SetUser` added or replaced a user, `Server.RemoveUser` removed one: its session keys are invalid from then on | `User`, `Role`, `HasRole`; reported on the caller's goroutine, `Connection` and `Master` 0 |
 | `EventDecision` | `WithAuthorizer` decided: `Err` nil allowed, else the reason (`server.ErrDecisionEnded` for a decision that came too late). Not the answer, which is decided and written after it | as above |
 | `EventCallbackExited` | application code on an association's goroutine called `runtime.Goexit`; the request in hand is not answered | as above, `Err` is `dnp3.ErrCallbackExited` |
 

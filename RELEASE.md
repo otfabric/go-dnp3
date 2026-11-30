@@ -1,5 +1,50 @@
 # go-dnp3 Releases
 
+## v1.18.0
+
+**Date:** 2026-12-01
+**Previous release:** v1.17.0
+
+## Summary
+
+Secure Authentication v5 user roles and application-provisioned update keys on the outstation. The application provisions users, each with a user number, a role of IEEE 1815-2012 Table 7-12 and an update key (`SecureAuth.Users`, `Server.SetUser`), and removes them (`Server.RemoveUser`); each user has its own session keys with each master. The outstation checks the role of the user secure authentication verified a request for before `WithAuthorizer` is asked, which can only refuse further. Replacing or removing a user invalidates its session keys. The role table is taken from EPRI report 3002003736 (Table 2-2), which reproduces IEEE 1815-2012 Table 7-12; it is not verified against the normative text, and nothing here claims conformance to clause 7 (LIMITATIONS.md). The remote update key change and user status change (g120v8, g120v10 to g120v15) are still not implemented. Exported identifiers are added; none changes. A configuration without `Users`, `SetUser` and `RequireRole` behaves as in v1.17.0 on the wire.
+
+## Upgrading
+
+- Nothing to change. `SecureAuth.User` keeps working as before: it has no role, its requests are not checked against Table 7-12, and it is never treated as SINGLEUSER.
+- To enforce roles, provision users with `SecureAuth.Users` or `Server.SetUser`, configure their masters with the same user number and update key (`client.WithSecureAuthentication`), give `SecureAuth.User` a role with `SetUser` or set `SecureAuth.RequireRole`, and classify with `SecureAuth.Classify` the critical requests your roles' masters send beyond controls and file opens and deletes (CLOSE_FILE, WRITE of time and of IIN1.7, restarts, ...): a request nobody classifies is refused for every role but SINGLEUSER. See SECURITY.md, User roles.
+
+## Changes
+
+### Added
+
+- `secauth.Role` with `RoleViewer`, `RoleOperator`, `RoleEngineer`, `RoleInstaller`, `RoleSecAdm`, `RoleSecAud`, `RoleRBACMnt` (0..6) and `RoleSingleUser` (32 768), `Permissions`, `Reserved`, `Private`, `String`; `secauth.ErrRoleNotSupported` for a reserved (7..32 767) or private (32 769..65 535) role, which grants nothing.
+- `secauth.Permissions` with `PermMonitorData`, `PermOperateControls`, `PermFileRead`, `PermFileWrite`, `PermFileDelete`, `PermChangeConfig`, `PermChangeSecurityConfig`, `PermChangeSecurityRoles` ("Roles only"), `PermChangeCode`, `PermLocalLogin`, `PermAll`, `Has`, `String`: the columns of Table 7-12.
+- `server.User{Number, Role, UpdateKey}` (formatted and logged without its key), `Server.SetUser` (add or replace; user number 0, a key of other than 16 or 32 octets and a reserved or private role are refused with `dnp3.ErrInvalidOption`; SINGLEUSER only when set), `Server.RemoveUser`.
+- `SecureAuth.Users`, `SecureAuth.RequireRole`, `SecureAuth.Classify` (`server.PermissionClassifier`). `SecureAuth.User` may be left without keys when `Users` is set.
+- The role check: the outstation requires "Operate controls" for SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR, "Transfer data files" R or W for OPEN_FILE by its mode and W for a WRITE of g70v5 only, D for DELETE_FILE; `Classify` adds to that, never removes. A refusal is authentication error 7, AUTHORIZATION_FAILED, counted as an authorization failure (g121) also when nothing is answered; a refused SELECT or OPERATE ends the selection. `server.ErrRoleRefused`.
+- `Request.HasRole`, `Request.Role` (the user's role when the request is decided) and `Request.Outstation` for `WithAuthorizer`.
+- `server.EventRoleDecision`, `EventUserSet`, `EventUserRemoved`; `SecurityEvent.User`, `Role`, `HasRole`, `Permissions`. `EventAuthentication` and `EventKeyChange` now carry the user number they concern.
+
+### Changed
+
+- The outstation keeps session keys per user and master instead of per master: a session key status request, a key change, a challenge reply and an aggressive mode request are handled with the keys of the user they name. With only `SecureAuth.User` configured nothing changes: a key status request for another user is answered AUTH_FAIL with `SecureAuth.User`'s KSQ, an invalid key change naming another user still makes `SecureAuth.User`'s keys AUTH_FAIL, and replies and aggressive mode requests naming another user still count toward its expected key change count.
+
+### Docs
+
+- SECURITY.md: User roles (users, SINGLEUSER never implicit, what a role permits, verified requests only, refusal, the intersection with `WithAuthorizer`, replacing and removing users, no expiry); the role check and `SecureAuth.Classify` (delegated) among the decision points; update keys provisioned by the application. Supported versions: 1.18.x and 1.17.x.
+- LIMITATIONS.md: Secure authentication user roles: the sources (EPRI 3002003736 Table 2-2; the November 2011 SAv5 draft), where they differ (SINGLEUSER, SECADM's "Monitor data", error 5 against 7), what is not verified against IEEE 1815-2012, what is not implemented.
+- OBSERVABILITY.md, API.md, ERRORS.md, INTEROPERABILITY.md, docs/FEATURE-STATUS.md, README.md and docs/api: the new identifiers, events and errors, and the interop evidence.
+
+### Tests
+
+- `secauth`: `TestRolePermissions_Table7_12` checks every cell of Table 2-2; `TestRoleReservedPrivate`, `TestPermissionsString`.
+- `server`: `TestRoles_Controls` (VIEWER and ENGINEER refused, OPERATOR and SINGLEUSER carried out, statistics, events), `TestRoles_Classify` (adds, cannot take "Operate controls" away, unclassified refused but for SINGLEUSER, a panicking `Classify` refuses SINGLEUSER too), `TestRoles_Files`, `TestFixedPermissions`, `TestRoles_UserWithoutRole` (with and without `RequireRole`), `TestRoles_AuthorizerIntersects`, `TestRoles_Aggressive` (the user an aggressive mode request names; no-ack and broadcast refusals counted), `TestRoles_RefusedOperateEndsSelection`, `TestSetUser_ReplaceInvalidatesKeys`, `TestRemoveUser`, `TestSetUser_StaleKeysForgotten`, `TestSetUser_Validation`, `TestWithSecureAuthentication_Users`, `TestUser_Redacted`, `TestCheckRole_UserGone`, `TestCheckRole_Defensive`, `TestRoles_UnknownUserKeyChange`.
+- `e2e`: `TestRoles`: go-dnp3 masters acting for a VIEWER, an OPERATOR and an ENGINEER (AES-256) against the outstation, a file read, the operator's update key and role replaced while connected, the viewer removed.
+- `interop`: `TestServerSecureAuthRoles`: the masters of DSC go-dnp3 and cB-Sigma dnp3 acting for user 7 (VIEWER, refused) and user 8 (OPERATOR, AES-256, carried out).
+
+---
+
 ## v1.17.0
 
 **Date:** 2026-11-29

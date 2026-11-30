@@ -20,11 +20,38 @@ import (
 // secauth): with an update key, the master negotiates the session keys
 // with the session key change; without, a pre-shared session key is used.
 //
-// The outstation is the challenger of IEEE 1815-2012 Table 7-8, for one
-// user per master (association).
+// The outstation is the challenger of IEEE 1815-2012 Table 7-8. Its users
+// are User, which has no role, and the users of Users and Server.SetUser,
+// each with its role (Table 7-12); each has its own session keys with each
+// master (association).
 type SecureAuth struct {
-	// User is the user and its key.
+	// User is a user and its key, without a role: the requests secure
+	// authentication verifies for it are not checked against Table 7-12,
+	// unless RequireRole is set. It is never treated as SINGLEUSER. Its MAC
+	// is the MAC algorithm of the outstation's challenges, for every user.
+	// It may be left without keys when Users is not empty: there is then
+	// no such user.
 	User secauth.User
+	// Users are users provisioned with a role and an update key, as by
+	// Server.SetUser. Their numbers must differ from each other and from
+	// User's.
+	Users []User
+	// RequireRole refuses every request secure authentication verifies for
+	// a user without a role (User), with authentication error 7,
+	// AUTHORIZATION_FAILED.
+	RequireRole bool
+	// Classify returns the permissions of Table 7-12 a request needs, for
+	// the requests secure authentication verifies for a user with a role.
+	// The table names the permissions but not the function codes, objects
+	// or points each covers; the outstation itself requires "Operate
+	// controls" for SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR,
+	// and "Transfer data files" R, W or D for OPEN_FILE by its mode,
+	// DELETE_FILE and a WRITE of file transport objects (g70v5) only.
+	// Classify adds to those, never removes. A request neither classifies
+	// is refused for every role but SINGLEUSER. It is called on the
+	// association's goroutine; a Classify that panics refuses. Nil
+	// classifies nothing.
+	Classify PermissionClassifier
 	// Critical are the function codes the outstation challenges. Nil
 	// selects DefaultCritical. The codes Table 7-7 marks MANDATORY
 	// (secauth.MandatoryCritical) are challenged whatever the list says
@@ -108,11 +135,30 @@ func WithSecureAuthentication(cfg SecureAuth) Option {
 		sa := cfg
 		sa.User.UpdateKey = bytes.Clone(sa.User.UpdateKey)
 		sa.User.Key = bytes.Clone(sa.User.Key)
-		if err := sa.User.Validate(); err != nil {
+		if err := sa.User.Validate(); err != nil && (len(cfg.Users) == 0 || hasKeys(sa.User)) {
 			return invalidOption("%v", err)
 		}
 		if sa.User.Number == 0 {
 			sa.User.Number = 1 // 0 is reserved for an unknown user
+		}
+		if _, err := secauth.MAC(sa.User.Algorithm(), []byte{0}, nil); err != nil {
+			return invalidOption("%v", err)
+		}
+		sa.Users = make([]User, len(cfg.Users))
+		seen := map[uint16]bool{}
+		if hasKeys(sa.User) {
+			seen[sa.User.Number] = true
+		}
+		for i, u := range cfg.Users {
+			if err := u.validate(); err != nil {
+				return err
+			}
+			if seen[u.Number] {
+				return invalidOption("user %d configured twice", u.Number)
+			}
+			seen[u.Number] = true
+			u.UpdateKey = bytes.Clone(u.UpdateKey)
+			sa.Users[i] = u
 		}
 		if sa.Critical == nil {
 			sa.Critical = DefaultCritical
@@ -154,6 +200,9 @@ func WithSecureAuthentication(cfg SecureAuth) Option {
 		return nil
 	}
 }
+
+// hasKeys reports whether u has a key: whether SecureAuth.User is a user.
+func hasKeys(u secauth.User) bool { return len(u.UpdateKey) != 0 || len(u.Key) != 0 }
 
 // withMandatory returns the critical function codes fcs completed with the
 // MANDATORY ones of Table 7-7.
@@ -215,9 +264,11 @@ func (a *association) resetMax(s secauth.Statistic) {
 // NOT_INIT, CSQ and KSQ zero, every maximum reset (IEEE 1815-2012
 // 7.5.2.3.3 a, 7.5.5.2, A.45.5, 7.5.2.2).
 func (a *association) resetAuth() {
-	a.keys.reset()
-	a.keys = sessionKeys{}
-	a.pendingAuth, a.lastChallenge, a.validReply = nil, nil, false
+	for _, k := range a.keys {
+		k.reset()
+	}
+	a.keys = nil
+	a.pendingAuth, a.lastChallenge = nil, nil
 	a.csq = 0
 	a.statusRequests, a.statusWindow = 0, time.Time{}
 	for _, s := range []secauth.Statistic{secauth.StatAuthenticationFailures, secauth.StatReplyTimeouts,
@@ -238,10 +289,13 @@ func (a *association) commFail() {
 		a.pendingAuth = nil
 		a.count(secauth.StatDiscardedMessages)
 	}
-	a.lastChallenge, a.validReply = nil, false
-	if a.keys.state == app.KeyStatusOK || a.keys.state == app.KeyStatusAuthFail {
-		a.invalidateKeys(app.KeyStatusCommFail)
-	}
+	a.lastChallenge = nil
+	a.eachKeys(func(u *userEntry, k *sessionKeys) {
+		k.validReply = false
+		if k.state == app.KeyStatusOK || k.state == app.KeyStatusAuthFail {
+			a.invalidateKeys(u, k, app.KeyStatusCommFail)
+		}
+	})
 	a.resetMax(secauth.StatReplyTimeouts)
 }
 
@@ -264,7 +318,9 @@ func (a *association) sendChallenge(req *app.Fragment, in inbound) {
 		Headers:  []app.Header{app.FreeFormat(app.G120V1, ch)},
 	}
 	a.count(secauth.StatCriticalMessagesReceived)
-	a.keys.count++
+	// The user is not known yet: the challenge counts for every user's
+	// session keys.
+	a.eachKeys(func(_ *userEntry, k *sessionKeys) { k.count++ })
 	sent := a.send(f)
 	a.lastChallenge = sent
 	a.pendingAuth = &challenge{csq: a.csq, sent: sent, critical: in.frag, req: req, in: in,
@@ -305,16 +361,22 @@ func (a *association) onReplyTimer(now time.Time) {
 	a.count(secauth.StatDiscardedMessages)
 	if a.stats[secauth.StatReplyTimeouts] > a.max[secauth.StatReplyTimeouts] {
 		a.log.Warn("max reply timeouts exceeded: session keys invalid", "reply_timeouts", a.stats[secauth.StatReplyTimeouts])
-		a.invalidateKeys(app.KeyStatusCommFail)
+		a.eachKeys(func(u *userEntry, k *sessionKeys) { a.invalidateKeys(u, k, app.KeyStatusCommFail) })
 		a.resetMax(secauth.StatReplyTimeouts)
 	}
 }
 
 // sessionKeys is the outstation's state of the session key change
-// procedure for its user (IEEE 1815-2012 clauses 7.5.5.2..7.5.5.4). It
-// belongs to the association goroutine.
+// procedure for one user with one master (IEEE 1815-2012 clauses
+// 7.5.5.2..7.5.5.4). It belongs to the association goroutine.
 type sessionKeys struct {
+	// gen is the generation of the user's credentials the keys belong to
+	// (userEntry.gen): keys of other credentials are forgotten.
+	gen uint64
 	ksq uint32
+	// validReply: a valid reply came since the last key change, which
+	// aggressive mode needs (7.5.3.3).
+	validReply bool
 	// state is the Key Status; zero stands for NOT_INIT, the status at
 	// start-up.
 	state   app.KeyStatus
@@ -342,55 +404,106 @@ func (k *sessionKeys) reset() {
 	*k = sessionKeys{ksq: k.ksq}
 }
 
-// keyStatus returns the current Key Status.
-func (a *association) keyStatus() app.KeyStatus {
-	if len(a.srv.opts.auth.User.UpdateKey) == 0 {
-		return app.KeyStatusOK // a pre-shared session key is always valid
+// userKeys returns the user with number n and its session keys with this
+// master, made when there are none. For a user the outstation does not
+// have it returns nil and forgets the user's session keys; session keys
+// negotiated under credentials the user no longer has are forgotten, and
+// the user's Key Status is NOT_INIT (Server.SetUser, Server.RemoveUser).
+func (a *association) userKeys(n uint16) (*userEntry, *sessionKeys) {
+	u := a.srv.user(n)
+	k := a.keys[n]
+	switch {
+	case u == nil:
+		if k != nil {
+			k.reset()
+			delete(a.keys, n)
+		}
+		return nil, nil
+	case k == nil:
+		if a.keys == nil {
+			a.keys = make(map[uint16]*sessionKeys)
+		}
+		k = &sessionKeys{gen: u.gen}
+		a.keys[n] = k
+	case k.gen != u.gen:
+		a.log.Info("session keys forgotten: the user's credentials changed", "user", n)
+		k.reset()
+		k.gen = u.gen
 	}
-	if a.keys.state == 0 {
-		return app.KeyStatusNotInit
-	}
-	return a.keys.state
+	return u, k
 }
 
-// invalidateKeys sets the Key Status to st, which is not OK: the session
-// keys are no longer valid (clause 7.5.2.3.5). A pre-shared session key
-// cannot be changed and stays valid.
-func (a *association) invalidateKeys(st app.KeyStatus) {
-	if len(a.srv.opts.auth.User.UpdateKey) == 0 {
+// eachKeys calls f for every user that has session keys with this master,
+// after forgetting the keys of users the outstation no longer has or whose
+// credentials changed.
+func (a *association) eachKeys(f func(u *userEntry, k *sessionKeys)) {
+	for n := range a.keys {
+		if u, k := a.userKeys(n); u != nil {
+			f(u, k)
+		}
+	}
+}
+
+// countMessage counts an authentication message for the session keys k
+// of the user it names (the expected key change count, 7.6.1.4.5) and
+// returns them. One that names a user the outstation does not have (k nil)
+// counts for SecureAuth.User's, as before there were other users.
+func (a *association) countMessage(k *sessionKeys) *sessionKeys {
+	if k == nil && hasKeys(a.srv.opts.auth.User) {
+		_, k = a.userKeys(a.srv.opts.auth.User.Number)
+	}
+	if k != nil {
+		k.count++
+	}
+	return k
+}
+
+// keyStatus returns the current Key Status of user u.
+func keyStatus(u *userEntry, k *sessionKeys) app.KeyStatus {
+	if len(u.UpdateKey) == 0 {
+		return app.KeyStatusOK // a pre-shared session key is always valid
+	}
+	if k.state == 0 {
+		return app.KeyStatusNotInit
+	}
+	return k.state
+}
+
+// invalidateKeys sets the Key Status of user u to st, which is not OK: the
+// session keys are no longer valid (clause 7.5.2.3.5). A pre-shared
+// session key cannot be changed and stays valid.
+func (a *association) invalidateKeys(u *userEntry, k *sessionKeys, st app.KeyStatus) {
+	if len(u.UpdateKey) == 0 {
 		return
 	}
-	k := &a.keys
 	clear(k.control)
 	k.control, k.state = nil, st
-	a.validReply = false
+	k.validReply = false
 }
 
 // expireKeys invalidates session keys that were not changed within the
 // expected interval or message count (clause 7.6.1.4.5, Table 7-8 row 15).
-func (a *association) expireKeys() {
+func (a *association) expireKeys(u *userEntry, k *sessionKeys) {
 	sa := a.srv.opts.auth
-	k := &a.keys
-	if len(sa.User.UpdateKey) == 0 || k.state != app.KeyStatusOK {
+	if len(u.UpdateKey) == 0 || k.state != app.KeyStatusOK {
 		return
 	}
 	late := sa.ExpectedKeyChangeInterval > 0 && time.Since(k.at) > sa.ExpectedKeyChangeInterval
 	if late || k.count > sa.ExpectedKeyChangeCount {
-		a.log.Info("session keys expired: not changed within the expected interval or count", "messages", k.count)
-		a.invalidateKeys(app.KeyStatusNotInit)
+		a.log.Info("session keys expired: not changed within the expected interval or count", "user", u.Number, "messages", k.count)
+		a.invalidateKeys(u, k, app.KeyStatusNotInit)
 	}
 }
 
-// controlKey returns the key that verifies challenge replies and
+// controlKey returns the key that verifies user u's challenge replies and
 // aggressive mode requests: the pre-shared one without an update key, the
 // negotiated one while valid, or nil.
-func (a *association) controlKey() []byte {
-	u := a.srv.opts.auth.User
+func (a *association) controlKey(u *userEntry, k *sessionKeys) []byte {
 	if len(u.UpdateKey) == 0 {
 		return u.Key
 	}
-	a.expireKeys()
-	return a.keys.control
+	a.expireKeys(u, k)
+	return k.control
 }
 
 // authRequest handles AUTHENTICATE_REQ and AUTHENTICATE_REQ_NO_ACK: a reply
@@ -462,7 +575,8 @@ func (a *association) keyStatusRequest(req *app.Fragment, v app.AuthSessionKeySt
 		return
 	}
 	a.countKeyStatusRequest(v.User)
-	if v.User != sa.User.Number {
+	u, k := a.userKeys(v.User)
+	if u == nil {
 		// A.45.5: the answer to an invalid user number is the key status
 		// AUTH_FAIL (Table 7-8 row 16 discards it instead; the object
 		// definition is followed, so that the master learns why).
@@ -470,7 +584,12 @@ func (a *association) keyStatusRequest(req *app.Fragment, v app.AuthSessionKeySt
 		a.count(secauth.StatUnexpectedMessages)
 		challenge := make([]byte, 32)
 		_, _ = rand.Read(challenge) // never fails (crypto/rand, Go 1.24)
-		st := app.AuthSessionKeyStatus{KSQ: a.keys.ksq, User: v.User, KeyWrap: sa.User.KeyWrapAlgorithm(),
+		// The KSQ is that of User, as before there were other users.
+		var ksq uint32
+		if k := a.keys[sa.User.Number]; k != nil {
+			ksq = k.ksq
+		}
+		st := app.AuthSessionKeyStatus{KSQ: ksq, User: v.User, KeyWrap: sa.User.KeyWrapAlgorithm(),
 			Status: app.KeyStatusAuthFail, Challenge: challenge}
 		a.sendAuth(req.Control.Seq, app.FreeFormat(app.G120V5, st))
 		return
@@ -479,8 +598,8 @@ func (a *association) keyStatusRequest(req *app.Fragment, v app.AuthSessionKeySt
 	// for the user (A.45.5). The KSQ is the user's: a request for another
 	// user, which has no keys here, leaves it alone, so that it cannot
 	// make the user's key change that follows fail.
-	a.keys.ksq++
-	a.sendKeyStatus(req.Control.Seq)
+	k.ksq++
+	a.sendKeyStatus(req.Control.Seq, u, k)
 }
 
 // countKeyStatusRequest counts session key status requests within the
@@ -509,13 +628,11 @@ func (a *association) countKeyStatusRequest(user uint16) {
 // for the key change that follows. Its MAC is over the last valid key
 // change, with the monitoring key of that change, whether the keys are
 // still valid or not (A.45.5); without one there is no MAC.
-func (a *association) sendKeyStatus(seq uint8) {
-	u := a.srv.opts.auth.User
+func (a *association) sendKeyStatus(seq uint8, u *userEntry, k *sessionKeys) {
 	challenge := make([]byte, 32)
 	_, _ = rand.Read(challenge) // never fails (crypto/rand, Go 1.24)
-	a.expireKeys()
-	k := &a.keys
-	st := app.AuthSessionKeyStatus{KSQ: k.ksq, User: u.Number, KeyWrap: u.KeyWrapAlgorithm(), Status: a.keyStatus(), Challenge: challenge}
+	a.expireKeys(u, k)
+	st := app.AuthSessionKeyStatus{KSQ: k.ksq, User: u.Number, KeyWrap: u.KeyWrapAlgorithm(), Status: keyStatus(u, k), Challenge: challenge}
 	if k.monitoring != nil && k.change != nil {
 		mac, err := secauth.MAC(u.Algorithm(), k.monitoring, k.change)
 		if err != nil {
@@ -536,14 +653,17 @@ func (a *association) sendKeyStatus(seq uint8) {
 // wrapped with the update key together with the key status message (Table
 // 7-8 rows 24 and 25, clause 7.5.5.3).
 func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessionKeyChange) {
-	u := a.srv.opts.auth.User
-	k := &a.keys
-	status, statusMAC, ksq := k.status, k.statusMAC, k.ksq
-	k.status, k.statusMAC = nil, nil // a key status is answered by one key change at most
-	k.ksq++                          // A.45.5: every key change received counts
+	u, k := a.userKeys(v.User)
+	var status, statusMAC []byte
+	var ksq uint32
+	if k != nil {
+		status, statusMAC, ksq = k.status, k.statusMAC, k.ksq
+		k.status, k.statusMAC = nil, nil // a key status is answered by one key change at most
+		k.ksq++                          // A.45.5: every key change received counts
+	}
 	var control, monitoring []byte
 	err := errKeyChange
-	if len(u.UpdateKey) != 0 && v.User == u.Number && status != nil && v.KSQ == ksq {
+	if u != nil && len(u.UpdateKey) != 0 && status != nil && v.KSQ == ksq {
 		var plain []byte
 		if plain, err = secauth.KeyUnwrap(u.UpdateKey, v.WrappedKeys); err == nil {
 			// Implementations differ in whether the key status message
@@ -554,7 +674,7 @@ func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessio
 	}
 	if err != nil {
 		a.log.Warn("session key change refused", "user", v.User, "ksq", v.KSQ, "error", err)
-		a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function, Err: fmt.Errorf("%w: %w", dnp3.ErrAuthentication, err)})
+		a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function, User: v.User, Err: fmt.Errorf("%w: %w", dnp3.ErrAuthentication, err)})
 		a.count(secauth.StatFailedSessionKeyChanges)
 		if a.pendingAuth != nil {
 			// Row 25 in Wait for Reply: discarded.
@@ -564,7 +684,14 @@ func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessio
 		}
 		// Row 25 in Security Idle: AUTH_FAIL. The answer is the error
 		// message of Table 7-4 (row 25 names a key status instead).
-		a.invalidateKeys(app.KeyStatusAuthFail)
+		if k == nil && hasKeys(a.srv.opts.auth.User) {
+			// A key change for a user the outstation does not have makes
+			// User's keys invalid, as before there were other users.
+			u, k = a.userKeys(a.srv.opts.auth.User.Number)
+		}
+		if k != nil {
+			a.invalidateKeys(u, k, app.KeyStatusAuthFail)
+		}
 		a.authError(req.Control.Seq, v.KSQ, v.User, app.AuthErrAuthenticationFailed)
 		return
 	}
@@ -580,15 +707,15 @@ func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessio
 	k.change = append([]byte(nil), in.frag...)
 	k.at, k.count = time.Now(), 0
 	// A reply must be valid again before aggressive mode (7.5.3.3).
-	a.lastChallenge, a.validReply = nil, false
+	a.lastChallenge, k.validReply = nil, false
 	a.resetMax(secauth.StatErrorMessagesSent)
 	a.resetMax(secauth.StatRekeysDueToAuthFailure)
 	a.count(secauth.StatSessionKeyChanges)
 	// Table 7-6: Authentication Failures is reported at each key change.
 	a.report(secauth.StatAuthenticationFailures)
 	a.log.Info("session keys changed", "user", v.User)
-	a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function})
-	a.sendKeyStatus(req.Control.Seq)
+	a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function, User: v.User})
+	a.sendKeyStatus(req.Control.Seq, u, k)
 }
 
 // errKeyChange stands for a key change that is not even unwrapped: the
@@ -620,9 +747,13 @@ func (a *association) verifyReply(req *app.Fragment, r app.AuthReply) {
 		return
 	}
 	a.pendingAuth = nil
-	a.keys.count++
-	key := a.controlKey()
-	ok := r.CSQ == p.csq && r.User == sa.User.Number && key != nil
+	u, k := a.userKeys(r.User)
+	a.countMessage(k)
+	var key []byte
+	if k != nil {
+		key = a.controlKey(u, k)
+	}
+	ok := r.CSQ == p.csq && key != nil
 	if ok {
 		want, err := secauth.MAC(sa.User.Algorithm(), key, secauth.AuthData(p.sent, p.critical))
 		ok = err == nil && secauth.Equal(want, r.MAC)
@@ -630,7 +761,7 @@ func (a *association) verifyReply(req *app.Fragment, r app.AuthReply) {
 	a.resetMax(secauth.StatReplyTimeouts)
 	if !ok {
 		a.log.Warn("authentication failed", "user", r.User, "csq", r.CSQ)
-		a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function, Err: errAuthFailed})
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function, User: r.User, Err: errAuthFailed})
 		a.count(secauth.StatAuthenticationFailures)
 		a.count(secauth.StatDiscardedMessages)
 		a.authError(req.Control.Seq, r.CSQ, r.User, app.AuthErrAuthenticationFailed)
@@ -638,12 +769,12 @@ func (a *association) verifyReply(req *app.Fragment, r app.AuthReply) {
 		return
 	}
 	a.count(secauth.StatSuccessfulAuthentications)
-	a.validReply = true
+	k.validReply = true
 	// Authenticated: execute the critical request. Its response carries
 	// the sequence number of the reply, so a SELECT's selection is
 	// recorded under that number: the OPERATE that follows carries the next
 	// one.
-	a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function})
+	a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function, User: r.User})
 	p.in.auth = &authenticated{seq: req.Control.Seq, csq: r.CSQ, user: r.User}
 	resp := a.dispatch(p.req, p.in, false)
 	if a.selection != nil && p.req.Function == app.FuncSelect {
@@ -667,7 +798,7 @@ func (a *association) checkAuthFailures() {
 	a.resetMax(secauth.StatAuthenticationFailures)
 	if a.stats[secauth.StatRekeysDueToAuthFailure] <= a.max[secauth.StatRekeysDueToAuthFailure] {
 		a.log.Warn("max authentication failures exceeded: session keys invalid", "failures", a.stats[secauth.StatAuthenticationFailures])
-		a.invalidateKeys(app.KeyStatusAuthFail)
+		a.eachKeys(func(u *userEntry, k *sessionKeys) { a.invalidateKeys(u, k, app.KeyStatusAuthFail) })
 		a.count(secauth.StatRekeysDueToAuthFailure)
 		return
 	}
@@ -689,9 +820,9 @@ func (a *association) sendAuth(seq uint8, h app.Header) {
 // 7.5.3.3, A.45.3 and A.45.9; Table 7-8 rows 17..22): a g120v3 object
 // first and a g120v9 MAC last, computed over the outstation's last
 // challenge and every octet of the request up to the MAC value (Table
-// A-9). It returns the request without those objects, or nil when it was
-// refused.
-func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
+// A-9). It returns the request without those objects and the user it was
+// verified for, or nil when it was refused.
+func (a *association) aggressive(req *app.Fragment, in inbound) (*app.Fragment, uint16) {
 	sa := a.srv.opts.auth
 	hs := req.Headers
 	broadcast := in.dest.Broadcast()
@@ -703,7 +834,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 		a.count(secauth.StatUnexpectedMessages)
 		a.count(secauth.StatDiscardedMessages)
 		if broadcast || a.stats[secauth.StatErrorMessagesSent] > a.max[secauth.StatErrorMessagesSent] {
-			return nil
+			return nil, 0
 		}
 		if waiting {
 			a.pendingAuth = nil
@@ -715,7 +846,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 			am, _ = hs[0].Objects[0].Value.(app.AuthAggressiveMode)
 		}
 		a.authError(req.Control.Seq, am.CSQ, am.User, app.AuthErrAggressiveModeNotSupported)
-		return nil
+		return nil, 0
 	}
 	var am app.AuthAggressiveMode
 	var mac app.AuthMAC
@@ -728,13 +859,21 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 	if ok {
 		mac, ok = hs[last].Objects[0].Value.(app.AuthMAC)
 	}
-	a.keys.count++
-	key := a.controlKey()
+	var u *userEntry
+	var k *sessionKeys
+	var key []byte
+	if ok {
+		u, k = a.userKeys(am.User)
+	}
+	counted := a.countMessage(k)
+	if k != nil {
+		key = a.controlKey(u, k)
+	}
 	// The request must follow a valid reply since the last key change
 	// (7.5.2.3.4, 7.5.3.3), take the next CSQ (7.5.2.3.3 d) and end with
 	// the MAC value.
 	n := len(mac.MAC)
-	ok = ok && am.User == sa.User.Number && am.CSQ == a.csq+1 && a.lastChallenge != nil && a.validReply && key != nil &&
+	ok = ok && key != nil && am.CSQ == a.csq+1 && a.lastChallenge != nil && k.validReply &&
 		n > 0 && len(in.frag) > n && bytes.Equal(in.frag[len(in.frag)-n:], mac.MAC)
 	if ok {
 		want, err := secauth.MAC(sa.User.Algorithm(), key, secauth.AuthData(a.lastChallenge, in.frag[:len(in.frag)-n]))
@@ -748,15 +887,17 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 		// neither moves the session keys nor closes the connection
 		// (Table 7-8 rows 10..12 apply to the master's association).
 		a.log.Warn("aggressive mode broadcast refused", "user", am.User, "csq", am.CSQ)
-		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, Err: errAuthFailed})
-		a.keys.count-- // not an authentication message of the master's
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, User: am.User, Err: errAuthFailed})
+		if counted != nil {
+			counted.count-- // not an authentication message of the master's
+		}
 		a.count(secauth.StatUnexpectedMessages)
 		a.count(secauth.StatDiscardedMessages)
-		return nil
+		return nil, 0
 	}
 	if !ok {
 		a.log.Warn("aggressive mode request refused", "user", am.User, "csq", am.CSQ)
-		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, Err: errAuthFailed})
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, User: am.User, Err: errAuthFailed})
 		a.count(secauth.StatAuthenticationFailures)
 		if waiting {
 			// Row 22 in Wait for Reply: discarded without an error.
@@ -767,7 +908,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 			a.authError(req.Control.Seq, am.CSQ, am.User, app.AuthErrAuthenticationFailed)
 		}
 		a.checkAuthFailures()
-		return nil
+		return nil, 0
 	}
 	if waiting {
 		// Row 17 in Wait for Reply: the challenged request is discarded.
@@ -778,10 +919,10 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 	}
 	a.csq = am.CSQ // the next challenge takes the following CSQ (7.5.2.3.3 e)
 	a.count(secauth.StatSuccessfulAuthentications)
-	a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true})
+	a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, User: am.User})
 	out := *req
 	out.Headers = hs[1:last]
-	return &out
+	return &out, am.User
 }
 
 // count increments a security statistic and reports it as an event once

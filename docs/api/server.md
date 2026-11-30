@@ -14,7 +14,7 @@ Device attributes are [WithAttributes](#func-withattributes) (set 0) and [WithAt
 
 Transports: [Server.ListenAndServe](#func-server-listenandserve) and [Server.Serve](#func-server-serve) for TCP, TLS with [WithTLS](#func-withtls), [Server.ServeUDP](#func-server-serveudp) for UDP, [Server.ServeConn](#func-server-serveconn) for any byte stream such as a serial port, and [Server.DialAndServe](#func-server-dialandserve) for the dual end point, where the outstation connects to its master. [Server.Close](#func-server-close) ends them all. A [Group](#type-group) serves several outstations, each a Server at its own link address, on the same port or line (multi-drop).
 
-Secure Authentication version 5 ([WithSecureAuthentication](#func-withsecureauthentication)) challenges critical requests, takes part in the session key change, accepts aggressive mode requests and keeps the security statistics (g121, g122) per master.
+Secure Authentication version 5 ([WithSecureAuthentication](#func-withsecureauthentication)) challenges critical requests, takes part in the session key change, accepts aggressive mode requests and keeps the security statistics (g121, g122) per master. Its users are provisioned by the application ([User](#type-user), [Server.SetUser](#func-server-setuser), [Server.RemoveUser](#func-server-removeuser)), each with a role of IEEE 1815-2012 Table 7-12 that the outstation checks before [WithAuthorizer](#func-withauthorizer) is asked.
 
 API.md lists the whole API; INTEROPERABILITY.md what is implemented, clause by clause.
 
@@ -79,6 +79,12 @@ var ErrDecisionEnded = errors.New("server: decision returned after the server cl
 ```
 
 ErrDecisionEnded is the reason of a request whose Authorizer allowed it after the server was closed, or after the connection the request arrived on ended: the request is not carried out.
+
+```go
+var ErrRoleRefused = errors.New("server: the user's role does not permit the request")
+```
+
+ErrRoleRefused is the reason of a request secure authentication verified that the user's role does not permit (IEEE 1815-2012 7.5.5.7 of the 2011 draft): the role lacks a permission the request needs, the request is not classified and the role is not SINGLEUSER, the user has no role and SecureAuth.RequireRole is set, or the user was removed. The master gets authentication error 7, AUTHORIZATION\_FAILED.
 
 ## Functions
 
@@ -952,6 +958,14 @@ func WithUnsolicited(u Unsolicited) Option
 
 WithUnsolicited configures unsolicited responses; they are disabled by default.
 
+### type PermissionClassifier
+
+```go
+type PermissionClassifier func(req Request) (secauth.Permissions, bool)
+```
+
+PermissionClassifier returns the permissions of IEEE 1815-2012 Table 7-12 a request needs, and false when it does not classify the request. See SecureAuth.Classify.
+
 ### type PointConfig
 
 ```go
@@ -1132,6 +1146,17 @@ type Request struct {
 	// WithSecureAuthentication).
 	Authenticated bool
 	User          uint16
+	// HasRole is set when User has a role on the outstation (SecureAuth.Users,
+	// Server.SetUser); Role is then the role, as it is when the request is
+	// decided. The role's permissions (IEEE 1815-2012 Table 7-12) were
+	// checked before the Authorizer is asked: it can only refuse further.
+	// A user without a role (SecureAuth.User) has HasRole false: it is not
+	// SINGLEUSER.
+	HasRole bool
+	Role    secauth.Role
+	// Outstation is the link address of the outstation that carries the
+	// request out (WithAddress), whatever address the request was sent to.
+	Outstation link.Address
 
 	// Connection identifies the connection the request arrived on, as in
 	// SecurityEvent; Number is the request's number in its association,
@@ -1173,8 +1198,33 @@ A Route assigns the connections of the masters whose IP address lies in Masters 
 
 ```go
 type SecureAuth struct {
-	// User is the user and its key.
+	// User is a user and its key, without a role: the requests secure
+	// authentication verifies for it are not checked against Table 7-12,
+	// unless RequireRole is set. It is never treated as SINGLEUSER. Its MAC
+	// is the MAC algorithm of the outstation's challenges, for every user.
+	// It may be left without keys when Users is not empty: there is then
+	// no such user.
 	User secauth.User
+	// Users are users provisioned with a role and an update key, as by
+	// Server.SetUser. Their numbers must differ from each other and from
+	// User's.
+	Users []User
+	// RequireRole refuses every request secure authentication verifies for
+	// a user without a role (User), with authentication error 7,
+	// AUTHORIZATION_FAILED.
+	RequireRole bool
+	// Classify returns the permissions of Table 7-12 a request needs, for
+	// the requests secure authentication verifies for a user with a role.
+	// The table names the permissions but not the function codes, objects
+	// or points each covers; the outstation itself requires "Operate
+	// controls" for SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR,
+	// and "Transfer data files" R, W or D for OPEN_FILE by its mode,
+	// DELETE_FILE and a WRITE of file transport objects (g70v5) only.
+	// Classify adds to those, never removes. A request neither classifies
+	// is refused for every role but SINGLEUSER. It is called on the
+	// association's goroutine; a Classify that panics refuses. Nil
+	// classifies nothing.
+	Classify PermissionClassifier
 	// Critical are the function codes the outstation challenges. Nil
 	// selects DefaultCritical. The codes Table 7-7 marks MANDATORY
 	// (secauth.MandatoryCritical) are challenged whatever the list says
@@ -1229,7 +1279,7 @@ type SecureAuth struct {
 
 SecureAuth configures DNP3 Secure Authentication version 5 (see package secauth): with an update key, the master negotiates the session keys with the session key change; without, a pre-shared session key is used.
 
-The outstation is the challenger of IEEE 1815-2012 Table 7-8, for one user per master (association).
+The outstation is the challenger of IEEE 1815-2012 Table 7-8. Its users are User, which has no role, and the users of Users and Server.SetUser, each with its role (Table 7-12); each has its own session keys with each master (association).
 
 ### type SecurityEvent
 
@@ -1255,6 +1305,17 @@ type SecurityEvent struct {
 	// Aggressive is set for an EventAuthentication of an aggressive mode
 	// request.
 	Aggressive bool
+	// User is the secure authentication user number of an
+	// EventAuthentication (the one the reply or aggressive mode request
+	// names), EventKeyChange, EventRoleDecision, EventUserSet and
+	// EventUserRemoved; 0 otherwise. Role and HasRole are the user's role
+	// for EventRoleDecision, EventUserSet and EventUserRemoved, and
+	// Permissions those of IEEE 1815-2012 Table 7-12 the request needs
+	// for EventRoleDecision.
+	User        uint16
+	Role        secauth.Role
+	HasRole     bool
+	Permissions secauth.Permissions
 	// Err is the reason of a refusal or failure, nil otherwise.
 	Err error
 }
@@ -1308,8 +1369,26 @@ const (
 	EventCallbackExited
 	// EventKeyChange: secure authentication's session key change of the
 	// master succeeded (Err nil) or was refused (Err wraps
-	// dnp3.ErrAuthentication); Request is the key change message.
+	// dnp3.ErrAuthentication); Request is the key change message, User
+	// the user it names.
 	EventKeyChange
+	// EventRoleDecision: the role of the user secure authentication
+	// verified a request for permitted it (Err nil) or not (Err wraps
+	// ErrRoleRefused), IEEE 1815-2012 Table 7-12. User, Role, HasRole and
+	// Permissions (what the request needs) say what was decided. Reported
+	// after the decision and before the request is carried out, refused
+	// or handed to the Authorizer; not reported for a user without a role
+	// unless SecureAuth.RequireRole is set.
+	EventRoleDecision
+	// EventUserSet: Server.SetUser added or replaced a user (User, Role);
+	// the session keys of a replaced user are invalid from then on.
+	// Connection and Master are 0: it is reported on the caller's
+	// goroutine.
+	EventUserSet
+	// EventUserRemoved: Server.RemoveUser removed a user (User, and its
+	// Role when it had one); its keys are invalid from then on.
+	// Connection and Master are 0.
+	EventUserRemoved
 )
 ```
 
@@ -1338,6 +1417,9 @@ type Server struct {
 	// pending counts the connections Serve and ServeByMasterIP accepted
 	// that are not among channels yet, in their TLS handshake: they count
 	// against WithMaxConnections from the moment they are accepted.
+
+	// users are the secure authentication users (users.go); userGen
+	// numbers their credentials.
 
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
@@ -1415,6 +1497,14 @@ func (s *Server) Now() time.Time
 
 Now returns the time of the outstation's clock, which time synchronization sets.
 
+#### func (Server) RemoveUser
+
+```go
+func (s *Server) RemoveUser(n uint16) bool
+```
+
+RemoveUser removes the user with number n, SecureAuth.User included, and reports whether there was one. As IEEE 1815-2012 requires when a user is deleted (7.5.5.5 of the 2011 draft), its keys become invalid at once: from when RemoveUser returns, no request is verified for the user, a session key status request for it is answered AUTH\_FAIL and a session key change for it is refused. Each association forgets the user's session keys when it next handles a message of the user. Reported as EventUserRemoved. It returns false without WithSecureAuthentication.
+
 #### func (Server) Restart
 
 ```go
@@ -1473,6 +1563,16 @@ func (s *Server) SetIndications(bits app.IIN, on bool)
 
 SetIndications sets or clears the application controlled internal indications of every association: app.IINLocalControl, app.IINDeviceTrouble and app.IINConfigCorrupt. Other bits are ignored.
 
+#### func (Server) SetUser
+
+```go
+func (s *Server) SetUser(u User) error
+```
+
+SetUser provisions u on the outstation: it adds the user, or replaces the user with the same number, its role and update key. It returns an error wrapping dnp3.ErrInvalidOption for a user number 0, an update key that is not 16 or 32 octets or a reserved or private role, and an error without WithSecureAuthentication.
+
+Replacing a user (SecureAuth.User included, which then gets a role) invalidates its session keys with every master: from when SetUser returns, no request is verified with the session keys negotiated under the previous update key, the key status of the user is NOT\_INIT, and the master must change the session keys under the new update key. A request verified before is decided with the new role. Each association forgets the previous keys when it next handles a message of the user. Reported as EventUserSet. It may be called at any time, also from a Handler.
+
 ### type TimeHandler
 
 ```go
@@ -1519,6 +1619,52 @@ type Unsolicited struct {
 ```
 
 Unsolicited configures unsolicited responses.
+
+### type User
+
+```go
+type User struct {
+	// Number is the user number, 1..65 535: 1 is the default user, which a
+	// master uses for requests it makes for several users (Table 7-11); 0
+	// is reserved for an unknown user and refused.
+	Number uint16
+	// Role is the user's role. The zero Role is VIEWER. A reserved or
+	// private role is refused (secauth.ErrRoleNotSupported); SINGLEUSER,
+	// which has every permission, is only ever set here explicitly.
+	Role secauth.Role
+	// UpdateKey is the update key: 16 octets (AES-128 key wrap) or 32
+	// octets (AES-256). It is copied.
+	UpdateKey []byte
+}
+```
+
+User is a secure authentication user the application provisions on the outstation: its user number, its role (IEEE 1815-2012 Table 7-12) and its update key. The master that acts for the user is configured with the same number and update key (client.WithSecureAuthentication); the session keys are negotiated under the update key by the session key change, separately for each user and master, and are never the update key itself.
+
+Users are provisioned by the application, through SecureAuth.Users and [Server.SetUser](#func-server-setuser), and removed with [Server.RemoveUser](#func-server-removeuser). The remote update key change and user status change of IEEE 1815-2012 (g120v8, g120v10 to g120v15) are not implemented.
+
+#### func (User) GoString
+
+```go
+func (u User) GoString() string
+```
+
+GoString is String, for %#v.
+
+#### func (User) LogValue
+
+```go
+func (u User) LogValue() slog.Value
+```
+
+LogValue logs the user number, the role and the key's length, for log/slog.
+
+#### func (User) String
+
+```go
+func (u User) String() string
+```
+
+String formats the user without its key.
 
 ### type WriteHandler
 

@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"math"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,6 +172,73 @@ func TestServerSecureAuth(t *testing.T) {
 			// Without secure authentication the control is not executed.
 			if r := runClient(t, a, port, "operate", "--type", "g12v1", "--index", "0", "--code", "LATCH_ON"); r.OK {
 				t.Fatal("go-dnp3 executed a control without authentication")
+			}
+		})
+	}
+}
+
+// TestServerSecureAuthRoles: go-dnp3's outstation with users that have
+// roles (IEEE 1815-2012 Table 7-12), against a reference master acting for
+// one user (--sa-user): a VIEWER's control is refused with authentication
+// error 7, AUTHORIZATION_FAILED, and not carried out; an OPERATOR's is.
+// What is verified is go-dnp3's role check against an independent
+// master's user numbers, key changes and challenge replies; no reference
+// in dnp3-interop exposes its own outstation's roles through the contract.
+func TestServerSecureAuthRoles(t *testing.T) {
+	requireDocker(t)
+	viewerKey, operatorKey := bytes.Repeat([]byte{0x71}, 16), bytes.Repeat([]byte{0x82}, 32)
+	for _, a := range adapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			a.need(t, "secureAuthentication")
+			var mu sync.Mutex
+			var decisions []server.SecurityEvent
+			st, err := newStation(a.fixture(t),
+				server.WithSecurityEvents(func(e server.SecurityEvent) {
+					if e.Kind == server.EventRoleDecision {
+						mu.Lock()
+						decisions = append(decisions, e)
+						mu.Unlock()
+					}
+				}),
+				server.WithSecureAuthentication(server.SecureAuth{
+					// The default user, without a role, for what a master
+					// does as user 1.
+					User: secauth.User{Number: 1, UpdateKey: updateKey},
+					Users: []server.User{
+						{Number: 7, Role: secauth.RoleViewer, UpdateKey: viewerKey},
+						{Number: 8, Role: secauth.RoleOperator, UpdateKey: operatorKey},
+					}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", hostListenAddr(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = st.srv.Serve(l) }()
+			t.Cleanup(func() { _ = st.srv.Close() })
+			port := l.Addr().(*net.TCPAddr).Port
+			op := func(user string, key []byte) *result {
+				return runClient(t, a, port, "operate", "--type", "g12v1", "--index", "0", "--code", "LATCH_ON",
+					"--sa-update-key", hex.EncodeToString(key), "--sa-user", user)
+			}
+			if r := op("7", viewerKey); r.OK {
+				t.Fatal("go-dnp3 carried out a VIEWER's control")
+			} else {
+				t.Logf("VIEWER's control: %s", r.errorCode())
+			}
+			if r := op("8", operatorKey); !r.OK || r.CommandStatus == nil || *r.CommandStatus != "SUCCESS" {
+				t.Fatalf("OPERATOR's control: %s", r.errorCode())
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var refused, permitted bool
+			for _, e := range decisions {
+				refused = refused || (e.User == 7 && e.Role == secauth.RoleViewer && errors.Is(e.Err, server.ErrRoleRefused))
+				permitted = permitted || (e.User == 8 && e.Role == secauth.RoleOperator && e.Err == nil)
+			}
+			if !refused || !permitted {
+				t.Fatalf("role decisions %+v", decisions)
 			}
 		})
 	}

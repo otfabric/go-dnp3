@@ -8,7 +8,7 @@ import "github.com/otfabric/go-dnp3/secauth"
 
 Package secauth implements the cryptographic core of DNP3 Secure Authentication version 5 (IEEE 1815-2012 clause 7 and A.45): the message authentication codes and the construction of the data they protect.
 
-The procedures that use it are wired into the client and the server through their WithSecureAuthentication option: the challenge of critical requests (DefaultCritical by default), aggressive mode (AggressiveOverhead is what it adds to a request), the session key change and the security statistics ([Statistic](#type-statistic)), with HMAC-SHA-256 (which every SAv5 device must implement) or HMAC-SHA-1, and AES-128 or AES-256 key wrap (RFC 3394). Update keys are configured on both ends out of band: the update key change and user management procedures, and AES-GMAC, are not implemented.
+The procedures that use it are wired into the client and the server through their WithSecureAuthentication option: the challenge of critical requests (DefaultCritical by default), aggressive mode (AggressiveOverhead is what it adds to a request), the session key change and the security statistics ([Statistic](#type-statistic)), with HMAC-SHA-256 (which every SAv5 device must implement) or HMAC-SHA-1, and AES-128 or AES-256 key wrap (RFC 3394). Update keys are configured on both ends out of band: the update key change and user management procedures, and AES-GMAC, are not implemented. [Role](#type-role) and [Permissions](#type-permissions) are the user roles of Table 7-12, which package server enforces for the users the application provisions.
 
 ## Constants
 
@@ -39,6 +39,12 @@ var ErrKeyWrap = errors.New("secauth: key unwrap failed")
 ```
 
 ErrKeyWrap reports wrapped key data that does not unwrap: a wrong key, damaged data, or data whose integrity check fails.
+
+```go
+var ErrRoleNotSupported = errors.New("secauth: role not supported")
+```
+
+ErrRoleNotSupported is the error of a role whose permissions this package does not know: a reserved role (7..32 767) or a private one (32 769..65 535). Such a role grants nothing.
 
 ```go
 var MandatoryCritical = []app.FunctionCode{
@@ -115,6 +121,128 @@ func ParseKeyChangeData(plain []byte, keyStatus ...[]byte) (control, monitoring 
 ParseKeyChangeData returns the session keys of unwrapped key change data, after checking that it carries one of the given key status messages followed only by padding. Several forms are accepted because implementations differ in whether the key status message includes its MAC value.
 
 ## Types
+
+### type Permissions
+
+```go
+type Permissions uint16
+```
+
+Permissions is a set of the permissions of IEEE 1815-2012 Table 7-12, one bit per column (Transfer data files split into read, write and delete, Change security config into the whole and "Roles only").
+
+The table names the permissions; it does not say which function codes, objects or points each covers, and the 2011 draft of SAv5 (Table A-11) calls their interpretation "a local issue". What package server maps to them is documented there.
+
+```go
+const (
+	// PermMonitorData is "Monitor data".
+	PermMonitorData Permissions = 1 << iota
+	// PermOperateControls is "Operate controls".
+	PermOperateControls
+	// PermFileRead, PermFileWrite and PermFileDelete are "Transfer data
+	// files" R, W and D.
+	PermFileRead
+	PermFileWrite
+	PermFileDelete
+	// PermChangeConfig is "Change config".
+	PermChangeConfig
+	// PermChangeSecurityConfig is "Change security config" Yes: the whole
+	// security configuration. A role that has it also has
+	// PermChangeSecurityRoles.
+	PermChangeSecurityConfig
+	// PermChangeSecurityRoles is "Change security config" Roles only, the
+	// permission of RBACMNT: the part of the security configuration that
+	// assigns roles.
+	PermChangeSecurityRoles
+	// PermChangeCode is "Change code".
+	PermChangeCode
+	// PermLocalLogin is "Local login".
+	PermLocalLogin
+
+	// PermAll is every permission: SINGLEUSER.
+	PermAll = PermMonitorData | PermOperateControls | PermFileRead | PermFileWrite | PermFileDelete |
+		PermChangeConfig | PermChangeSecurityConfig | PermChangeSecurityRoles | PermChangeCode | PermLocalLogin
+)
+```
+
+The permissions of Table 7-12.
+
+#### func (Permissions) Has
+
+```go
+func (p Permissions) Has(q Permissions) bool
+```
+
+Has reports whether p includes every permission of q.
+
+#### func (Permissions) String
+
+```go
+func (p Permissions) String() string
+```
+
+String lists the permissions, for example "monitor-data|operate-controls"; "none" for the empty set. Bits outside the table are shown as a number.
+
+### type Role
+
+```go
+type Role uint16
+```
+
+Role is the role of a secure authentication user: the User Role of IEEE 1815-2012 Table 7-12 (the User Status Change object g120v10 carries the same values). The role says which of the permissions of the table the user has; [Role.Permissions](#func-role-permissions) returns them.
+
+The values 0..6 are the standard roles, 32 768 is SINGLEUSER, 7..32 767 are reserved for future use and 32 769..65 535 are private, "defined by external agreement" (Table 7-12, reproduced as Table 2-2 of EPRI report 3002003736). This package knows the permissions of the standard roles and of SINGLEUSER only: a reserved or private role has none it could grant.
+
+The zero Role is VIEWER, the value 0 of the table.
+
+```go
+const (
+	RoleViewer    Role = 0 // VIEWER: monitor data
+	RoleOperator  Role = 1 // OPERATOR: monitor data, operate controls
+	RoleEngineer  Role = 2 // ENGINEER
+	RoleInstaller Role = 3 // INSTALLER
+	RoleSecAdm    Role = 4 // SECADM: security administrator
+	RoleSecAud    Role = 5 // SECAUD: security auditor
+	RoleRBACMnt   Role = 6 // RBACMNT: role-based access control maintainer
+	// RoleSingleUser is SINGLEUSER, which has every permission of the
+	// table. EPRI report 3002003736 (2.6.3) recommends that it not be the
+	// default role of users; package server never assigns it by itself.
+	RoleSingleUser Role = 32768
+)
+```
+
+The roles of IEEE 1815-2012 Table 7-12.
+
+#### func (Role) Permissions
+
+```go
+func (r Role) Permissions() (Permissions, error)
+```
+
+Permissions returns the permissions of IEEE 1815-2012 Table 7-12 the role has. A reserved or private role returns no permissions and an error wrapping ErrRoleNotSupported.
+
+#### func (Role) Private
+
+```go
+func (r Role) Private() bool
+```
+
+Private reports whether r is in the private range (32 769..65 535), defined by external agreement.
+
+#### func (Role) Reserved
+
+```go
+func (r Role) Reserved() bool
+```
+
+Reserved reports whether r is reserved for future use (7..32 767).
+
+#### func (Role) String
+
+```go
+func (r Role) String() string
+```
+
+String returns the role's name in Table 7-12, for example "OPERATOR"; "RESERVED(7)" or "PRIVATE(40000)" for the other values.
 
 ### type Statistic
 
