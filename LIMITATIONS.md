@@ -41,8 +41,8 @@ comparison with other stacks are in
 - Secure Authentication is off by default (IEEE 1815-2012 clause 7.6.1.4.8
   asks for on): a library cannot enable it without keys. On the outstation
   it is set per `Server` and applies to every master of that server; each
-  master has its own association, with its own session keys, sequence
-  numbers and statistics. One user per association.
+  master has its own association, with its own sequence numbers and
+  statistics, and its own session keys for each user.
 - The outstation does not report to other associations that the maximum
   session key status count was exceeded (clause 7.6.1.4.6, error 12); it
   logs it. It does not report g0v209/g0v210 by itself; set them with
@@ -62,11 +62,69 @@ comparison with other stacks are in
   ends or a peer configured the same way, and is meant for testing (see
   [SECURITY.md](SECURITY.md)). Those keys never expire and are not
   invalidated after authentication failures.
-- User roles and user management are not implemented: the outstation knows
-  one user per master. The statistic of critical messages sent by the
-  outstation and of update key changes stay 0. Authorization failures are
-  counted only when `server.WithAuthorizer` refuses a request that secure
-  authentication verified (the authorizer is then the role check).
+- The statistics of critical messages sent by the outstation and of update
+  key changes stay 0. Authorization failures are counted when the user's
+  role refuses a request (always) and when `server.WithAuthorizer` refuses
+  one that secure authentication verified (not for a broadcast or an `_NR`
+  function code, as in v1.17).
+
+## Secure authentication user roles
+
+The outstation enforces user roles (`server.User`, `secauth.Role`; see
+[SECURITY.md](SECURITY.md#user-roles)). It does not claim conformance to
+IEEE 1815-2012 clause 7 for them: the normative text was not available.
+What it rests on, and what is not verified against IEEE 1815-2012:
+
+- **Sources.** The roles and their permissions are those of EPRI report
+  3002003736, *DNP3 Secure Authentication: Implementation and Migration
+  Guide and Demonstration Report* (2014), Table 2-2 (p. 2-6), which
+  reproduces IEEE 1815-2012 Table 7-12. Clauses are cited from the public
+  November 2011 draft of SAv5 (*DNP3 Secure Authentication v5*, 2011-11-08),
+  section 7 and A.45. Neither is the standard.
+- **The sources differ.** The 2011 draft's Table 7-12 has no SINGLEUSER
+  (32 768 is the first private value), and its Table A-11 gives SECADM
+  "Monitor data" Yes where its Table 7-12 says No, and names the column
+  "Change Firmware" instead of "Change code". go-dnp3 follows EPRI Table 2-2
+  (SINGLEUSER 32 768, private 32 769..65 535, SECADM without "Monitor data").
+  The draft's 7.5.5.7 answers a non-permitted action with error "<5>
+  Authorization Failed", its A.45.7 with code 7, AUTHORIZATION_FAILED
+  (code 5 is "MAC algorithm not supported" there): go-dnp3 sends 7, as it did
+  for `WithAuthorizer` since v1.17.0, and cB-Sigma dnp3's master reads it as
+  authorization failed.
+- **What a permission covers is not verified.** The table names permissions,
+  not function codes or objects, and the draft calls their interpretation "a
+  local issue" (Table A-11). The outstation's own reading is "Operate
+  controls" for SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR, and
+  "Transfer data files" R, W and D for OPEN_FILE by its mode, a WRITE of
+  g70v5 only and DELETE_FILE. Everything else, "Monitor data", "Change
+  config", "Change security config", "Change code" and "Local login"
+  included, is the application's to classify (`SecureAuth.Classify`);
+  unclassified requests are refused for every role but SINGLEUSER.
+- **Roles apply to verified requests only.** A request that is not critical
+  is not authenticated and names no user; "Monitor data" is not enforced for
+  READ unless READ is made critical.
+- **Not implemented:** the remote user status change and update key change
+  (g120v8, g120v10 to g120v15), with which an authority adds, changes and
+  removes users, and so the Expiry Interval of a role and the "Change
+  security config" operations of SECADM and RBACMNT. Users are provisioned
+  by the application (`Server.SetUser`, `Server.RemoveUser`). Private roles
+  are refused, as the library knows no permissions for them; reserved ones
+  too.
+- **User numbers** are the outstation's, the same for every master. The
+  standard lets the outstation choose a number per association in the
+  remote update key change (7.5.4.4 of the draft), which is not
+  implemented.
+- **One MAC algorithm for all users** (`SecureAuth.User.MAC`): a challenge
+  names the algorithm before the outstation knows the user.
+- **Key material.** Session keys of a replaced or removed user are invalid
+  from when `SetUser` or `RemoveUser` returns and are overwritten when the
+  association next handles a message of the user; update keys are dropped,
+  not overwritten.
+- **Interoperability.** Verified with DSC go-dnp3's and cB-Sigma dnp3's
+  masters acting for one user each (a VIEWER refused, an OPERATOR carried
+  out). No reference in dnp3-interop exposes the roles of its own outstation
+  through the container contract, so the outstation's decisions per role are
+  compared with Table 2-2 only, in go-dnp3's own tests.
 
 ## Decision points and security facts
 

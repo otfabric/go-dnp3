@@ -38,7 +38,9 @@ The library provides:
   connection, at an interval and after an authentication failure; the
   outstation challenges critical requests, the master answers with an
   HMAC or sends them in aggressive mode; the outstation keeps the
-  security statistics (g121, g122)
+  security statistics (g121, g122) and enforces the user roles of Table
+  7-12 for the users the application provisions with a role and an update
+  key
 - What production use needs: `context.Context` on every call, automatic
   reconnect with backoff, retries for the requests that are safe to repeat,
   automatic handling of the internal indications (restart, time, events,
@@ -397,9 +399,11 @@ linked into go-dnp3.
 
 The full list is in [LIMITATIONS.md](LIMITATIONS.md).
 
-- **Secure Authentication**: update keys are configured out of band. The
-  remote update key change, user management (certificates, user status
-  change) and AES-GMAC are not implemented; aggressive mode is verified
+- **Secure Authentication**: update keys and users are provisioned by the
+  application. The remote update key change, user management (certificates,
+  user status change) and AES-GMAC are not implemented; the user roles rest
+  on EPRI 3002003736's reproduction of Table 7-12, not on the normative
+  text ([LIMITATIONS.md](LIMITATIONS.md#secure-authentication-user-roles)); aggressive mode is verified
   between go-dnp3's ends only, as no reference stack in the interop suite
   has it. See [SECURITY.md](SECURITY.md) and
   [the gaps](INTEROPERABILITY.md#feature-completeness-and-the-remaining-gaps).

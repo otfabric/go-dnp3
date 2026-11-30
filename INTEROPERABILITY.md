@@ -192,6 +192,7 @@ a pre-shared session key is used directly (outside the standard, see
 | Aggressive mode (g120v3 + g120v9) | ✅ both roles: the master (`client.WithAggressiveMode`) puts a MAC over the last challenge and the request up to the MAC value (Table A-9) into the request, once a challenge was answered since the key change; the outstation executes it without a challenge when the CSQ follows the last one, and refuses it with error 4 when `SecureAuth.NoAggressiveMode` is set. Verified between go-dnp3's ends only: no reference in dnp3-interop implements it |
 | Reply timeout | ✅ `SecureAuth.ReplyTimeout`, default 2 s: the challenged request is then discarded and counted |
 | Security statistics (g121, g122) | ✅ outstation: the 18 statistics of clause 7.6 per association, Association ID 0, read as g121v1, reported as g122v2 events in `StatisticsClass` at the thresholds of Table 7-6 (`SecureAuth.Thresholds`, or `StatisticsThreshold` for all); the statistics of procedures go-dnp3 does not implement stay 0 (authorization failures, update key changes and their failures, critical messages sent by the outstation); master: `Client.SecurityStatistics`, and read like any object from the outstation |
+| Users and roles (Table 7-12) | outstation: users provisioned by the application with a user number, a role and an update key (`server.SecureAuth.Users`, `Server.SetUser`, `Server.RemoveUser`), each with its own session keys per master; the role checked for every request secure authentication verified, refused with error 7 AUTHORIZATION_FAILED; replacing or removing a user invalidates its session keys. The table from EPRI 3002003736 Table 2-2, not the normative text: see [LIMITATIONS.md](LIMITATIONS.md#secure-authentication-user-roles). Verified against DSC go-dnp3's and cB-Sigma dnp3's masters acting for one user each; master: one user per `client.Client` |
 | Update key change (g120v11..v15), user status change (g120v10), certificates (g120v8) | — objects only, procedures not implemented (see [the gaps](#feature-completeness-and-the-remaining-gaps)) |
 | AES-GMAC | — (see [the gaps](#feature-completeness-and-the-remaining-gaps)) |
 | Challenges of critical responses (master challenging the outstation) | — |
@@ -206,8 +207,10 @@ a pre-shared session key is used directly (outside the standard, see
   A.45.1.2.2 names.
 - **Critical function codes**: `secauth.DefaultCritical`, always including
   the MANDATORY codes of Table 7-7.
-- **Users**: one user per association (`secauth.User`); user number 1
-  unless configured.
+- **Users**: the master acts for one user (`secauth.User`), user number 1
+  unless configured; the outstation has `SecureAuth.User`, without a role,
+  and the users with a role the application provisions, each with its own
+  session keys per master.
 - **Defaults** (clause 7.6): reply timeout 2 s, key change interval 15
   min, key change count 1000, expected key change interval 30 min and
   count 2000, maximum session key status count 5, statistic thresholds as
@@ -322,6 +325,7 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 | File transfer: outstation | ✅ against the masters of DSC go-dnp3 (get, put, list, info, delete, authenticate; no append) and cB-Sigma dnp3 |
 | Contract 1.3 (device attributes, several controls, freeze at time, analog freeze, deadbands, event buffer overflow, link confirms and keep-alive, broadcast, management, several outstations) | ✅ against every reference that has each, see [Interop coverage](#interop-coverage) |
 | Secure Authentication, both roles | ✅ against DSC go-dnp3 and cB-Sigma dnp3 (HMAC-SHA-256-16, AES-128 key wrap): key change at connect, challenged controls, periodic key change in a session, a second connection, a wrong update key refused, security statistics read both ways (with cB-Sigma: read by its master); the other references do not implement it |
+| Secure Authentication user roles, outstation | ✅ against the masters of DSC go-dnp3 and cB-Sigma dnp3 acting for user 7 (VIEWER: the control refused, cB-Sigma's master reports error 7, authorization failed) and user 8 (OPERATOR, AES-256: carried out), `TestServerSecureAuthRoles`. No reference's outstation exposes roles through the container contract |
 | Requests without a response | ✅ DIRECT OPERATE NO ACK and FREEZE AND CLEAR NO ACK as master against opendnp3 and DSC go-dnp3; as outstation from DSC go-dnp3's and dnp3py's masters |
 | Dual end point, both roles, TCP and TLS | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3 |
 | Frozen analog inputs, command events, time and interval | ✅ as master against DSC go-dnp3's outstation; as outstation against the masters that decode them (opendnp3, DSC go-dnp3) |
@@ -371,6 +375,7 @@ images offer.
 | File transfer: read, write, list, info | | M O | | M O |  |
 | File transfer: delete | | M O | | M O |  |
 | Secure Authentication: key change, challenges, re-key, wrong key | | M O | | M O |  |
+| Secure Authentication: user roles of the outstation, the reference's master acting for user 7 (VIEWER, refused) and user 8 (OPERATOR, AES-256 update key, carried out) | | O | | O |  |
 | Security statistics, reads and g122 events | | M O | | O |  |
 | Device attributes, other sets, read and write (contract 1.3) | | M O | | O |  |
 | Several controls in one request, the limit per request (TOO_MANY_OBJS) | M O | M O | O | M O |  |
@@ -444,6 +449,7 @@ statistics. Against the references:
 | SAv5 challenge-reply, session key change | ✅ | — (removed in 2016) | ✅ | ✅ |
 | SAv5 aggressive mode | ✅ | — | — | ✅ |
 | SAv5 security statistics | ✅ | — | ✅ | ✅ |
+| SAv5 user roles, application-provisioned update keys (outstation) | ✅ | — | — | ✅ |
 | SAv5 remote update key change, user management | — | — | — | ✅ |
 | AES-GMAC | — | — | — | ✅ |
 | Dual end point | ✅ | ✅ | ✅ | ✅ |

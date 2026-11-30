@@ -18,6 +18,11 @@ func isErr(err, target error) bool { return errors.Is(err, target) }
 
 // dispatch executes a decoded request and returns its response.
 func (a *association) dispatch(req *app.Fragment, in inbound, broadcast bool) *response {
+	if in.auth != nil && a.srv.opts.auth != nil && served(req.Function) {
+		if r := a.checkRole(req, in, broadcast); r != nil {
+			return r
+		}
+	}
 	if a.srv.opts.authorizer != nil && served(req.Function) {
 		if r := a.authorize(req, in, broadcast); r != nil {
 			return r

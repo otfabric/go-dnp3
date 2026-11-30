@@ -79,6 +79,7 @@ the feature rests on that one implementation.
 | File transfer, outstation | ✅ | `TestFiles`, `server/file_test.go` | DSC go-dnp3; cB-Sigma dnp3 |
 | Secure Authentication v5: challenges, session key change | ✅ | `e2e/auth_test.go` | DSC go-dnp3: M O; cB-Sigma dnp3: M O |
 | Secure Authentication v5: statistics | ✅ | `TestSecurityStatistics`, `secauth/stats_test.go` | DSC go-dnp3: M O; cB-Sigma dnp3: O |
+| Secure Authentication v5: user roles (Table 7-12), application-provisioned update keys, outstation | ◐ table from EPRI 3002003736, not the normative text ([LIMITATIONS.md](../LIMITATIONS.md#secure-authentication-user-roles)) | `server/users_test.go`, `secauth/roles_test.go`, `e2e/roles_test.go` | DSC go-dnp3: O; cB-Sigma dnp3: O (their masters acting for one user) |
 | Secure Authentication v5: aggressive mode | ◐ | `server/aggressive_test.go`, `client/keys_test.go` | none: no peer in dnp3-interop has it |
 | Update key change, user management, certificates (g120v8, v10..v15) | ⚙ objects only | | none |
 | AES-GMAC | — | | |
