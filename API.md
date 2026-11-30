@@ -30,6 +30,8 @@ What client and server share.
 | `ErrBusy` | sentinel | Already connected, or too many requests waiting |
 | `ErrInvalidOption` | sentinel | An option or argument a client or server cannot use |
 | `ErrAuthentication` | sentinel | Secure authentication failed |
+| `ErrCallbackExited` | sentinel | Application code ended its goroutine (`runtime.Goexit`) instead of returning; wrapped with `ErrConnectionLost` when it closed a channel |
+| `ErrRefused` | sentinel | A decision point refused: `server.WithAuthorizer`'s reasons, `client.WithAllowedFunctions` |
 | `*IINError` | type | The outstation refused a request: `Function`, `IIN` |
 | `IINErrorBits` | const | The IIN2 bits that make a response an `IINError` |
 | `*CommandError` | type | A control was not executed: `GV`, `Index`, `Status` |
@@ -106,6 +108,7 @@ The master for one outstation.
 | `WithKeyChangeCount(n)` | 1000 (`DefaultKeyChangeCount`) | The session keys are also changed after n authentication messages sent or received, and the change is tried again until one succeeds; 1..`MaxKeyChangeCount` (2^31) |
 | `WithChallengeMACs(algs...)` | all but HMAC-SHA-1/4, and over TCP/UDP the 8-octet truncations | The MAC algorithms an outstation's challenge may ask for; the reply and the aggressive mode requests use the challenge's algorithm. The MACs of a key status and of a key change confirmation are accepted by the same rule |
 | `WithAggressiveMode(fcs...)` | off | Send these function codes (`secauth.DefaultCritical` when none) in aggressive mode, once a challenge was answered since the last key change; a refused request makes the next one challenged, error 4 turns it off for the connection; `New` refuses it without `WithSecureAuthentication` |
+| `WithAllowedFunctions(fcs...)` | all | A decision point for what the application sends: a request of another function code, an automatic one included, is refused with `dnp3.ErrRefused` before anything is sent, a procedure (select-before-operate, time synchronization) before its first request; confirmations and AUTHENTICATE_REQ are always sent; empty means unrestricted |
 
 Constants: `DefaultPort` (20000), the port `Dial` uses when the address has none;
 `DefaultTLSPort` (19999), the port with `WithTLS`;
@@ -232,6 +235,8 @@ The outstation.
 | `WithAttributeSet(set, attrs, writable...)` | none | Device attributes of another set; the writable variations take a value of the same type. An index-prefixed g0 WRITE writes each object to the set named by its own index |
 | `WithFileServer(FileServer)` | none | File transfer |
 | `WithFileTimeout(d, class)` | 5 min, class 1 | An open file no request names for `d` is closed and reported with a g70v6 HANDLE_EXPIRED event in `class` |
+| `WithAuthorizer(Authorizer)` | none | A supplemental decision point asked before every request of a served function code is carried out, by the handlers or by the outstation itself (READ, WRITE, freezes, class assignment, unsolicited control, delay measurement, files): `func(ctx, Request) error`, nil allows. `Request` describes it: `Function`, `Headers` (a copy), `Seq`, `Broadcast`, `Master` (claimed), `Remote` (an address), `TLS` (verified when `VerifiedChains` is set), `Authenticated` and `User` (verified by secure authentication), `Connection`, `Number`. Refusals, exemptions, the events that end a pending decision (`Close`, the end of the request's connection: `ErrDecisionEnded`) and what a decision grants are in its doc comment and [SECURITY.md](SECURITY.md#decision-points) |
+| `WithSecurityEvents(func(SecurityEvent))` | none | Typed security facts (`SecurityEventKind`): connections refused, opened and closed, failed TLS handshakes, refused master addresses, secure authentication results, decisions, callbacks that ended their goroutine; keyed by `Connection`, `Master`, `Request`. See [OBSERVABILITY.md](OBSERVABILITY.md#security-events) |
 | `WithSecureAuthentication(SecureAuth)` | off | Challenge critical requests, accept aggressive mode, keep the security statistics: `User`, `Critical` (default `DefaultCritical`, the same as `secauth.DefaultCritical`; always completed with `secauth.MandatoryCritical`), `ReplyTimeout` (default `DefaultReplyTimeout`, 2 s), `StatisticsClass` (default 1), `StatisticsThreshold` (all statistics; unset: the defaults of Table 7-6), `Thresholds` (per statistic, 1..65 535), `NoAggressiveMode`, `ExpectedKeyChangeInterval` (default 30 min, negative: off), `ExpectedKeyChangeCount` (default 2000), `MaxKeyStatusRequests` (default 5, 2..255) |
 
 Constants: `DefaultPort` (20000), `DefaultTLSPort` (19999), `DefaultEventLimit` (100),
@@ -265,12 +270,15 @@ is served as 100 ms); the variable `DefaultCritical`. `Class` is an event class
 | `WriteHandler` | WRITE of device attributes of set 0 and octet strings; an octet string is stored only when `WriteOctetString` accepts it |
 | `AttributeSetWriteHandler` | WRITE of a writable attribute of a `WithAttributeSet` set, before it is stored |
 
+`RefusalError{IIN, Err}` selects the IIN2 bits of a refusal by the authorizer.
+
 `NopHandler`, `HandlerFunc`; `Command{GV, Index, Value, Master}`;
 `OperateType`: `SelectBeforeOperate`, `DirectOperate`, `DirectOperateNoAck`.
 
 A handler, `FileServer` or `File` that does not return normally is logged
 with its stack, and the request goes unanswered, as one lost on the line
-would; the association goes on. The other application code the server calls (metrics,
+would; the association goes on. So does one that calls `runtime.Goexit`:
+the association goes on on a new goroutine (`EventCallbackExited`). The other application code the server calls (metrics,
 the logger, a stream, a listener, a `Dialer`, a `tls.Config` callback, the
 function of `Database.Batch`) is logged alike, and the server goes on as
 after an error of it.

@@ -81,6 +81,9 @@ func (c *Client) Broadcast(ctx context.Context, dest link.Address, fc app.Functi
 		return invalidOption("%s cannot be broadcast", fc)
 	default:
 	}
+	if err := c.allows(fc); err != nil {
+		return err
+	}
 	return c.do(ctx, fc, false, func(ctx context.Context) error {
 		c.mu.Lock()
 		sess := c.sess
@@ -269,6 +272,11 @@ func (c *Client) Operate(ctx context.Context, mode CommandMode, cmds ...Command)
 	default:
 		fc = app.FuncDirectOperateNoAck
 	}
+	if mode == SelectBeforeOperate {
+		if err := c.allows(app.FuncSelect, app.FuncOperate); err != nil {
+			return nil, err
+		}
+	}
 	var statuses []app.CommandStatus
 	err = c.do(ctx, fc, false, func(ctx context.Context) error {
 		if mode == DirectOperateNoAck {
@@ -444,6 +452,17 @@ func (c *Client) WriteTime(ctx context.Context, t time.Time) error {
 func (c *Client) SyncTime(ctx context.Context, p TimeSync) error {
 	if p == TimeSyncClearNeedTime {
 		return c.ClearNeedTime(ctx)
+	}
+	switch p {
+	case TimeSyncLAN:
+		if err := c.allows(app.FuncRecordCurrentTime, app.FuncWrite); err != nil {
+			return err
+		}
+	case TimeSyncNonLAN:
+		if err := c.allows(app.FuncDelayMeasure, app.FuncWrite); err != nil {
+			return err
+		}
+	default:
 	}
 	return c.do(ctx, app.FuncWrite, true, func(ctx context.Context) error {
 		switch p {

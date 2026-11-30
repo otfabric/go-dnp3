@@ -74,6 +74,12 @@ var DefaultCritical = secauth.DefaultCritical
 
 DefaultCritical are the function codes challenged by default: the ones that change the outstation's state.
 
+```go
+var ErrDecisionEnded = errors.New("server: decision returned after the server closed or the connection ended")
+```
+
+ErrDecisionEnded is the reason of a request whose Authorizer allowed it after the server was closed, or after the connection the request arrived on ended: the request is not carried out.
+
 ## Functions
 
 ### func ServeByMasterIP
@@ -128,6 +134,14 @@ type AttributeSetWriteHandler interface {
 ```
 
 AttributeSetWriteHandler is an optional interface of the [Handler](#type-handler): it is told of a write of a writable device attribute of a set of WithAttributeSet before the outstation stores it, and refuses it with an error (answered with PARAMETER\_ERROR).
+
+### type Authorizer
+
+```go
+type Authorizer func(ctx context.Context, req Request) error
+```
+
+Authorizer decides whether the outstation carries out a request. It is asked for every request of a function code the outstation serves, after the checks of IEEE 1815-2012 (sequence, repetition, secure authentication) and before anything of it is carried out, whether the Handler, the FileServer or the outstation itself (READ, WRITE of time and indications, freezes, class assignment, unsolicited control, delay measurement) carries it out. A nil error allows; any other error refuses, and nothing of the request is carried out. See [WithAuthorizer](#func-withauthorizer).
 
 ### type Batch
 
@@ -725,6 +739,29 @@ func WithAttributes(attrs map[uint8]app.Attribute) Option
 
 WithAttributes sets the device attributes of set 0 (group 0) the outstation reports, keyed by variation, for example app.AttrManufacturerName. The list of attribute variations (g0v255) is built from them; an attribute is writable when the [Handler](#type-handler) implements [WriteHandler](#type-writehandler). The attributes' data is copied.
 
+#### func WithAuthorizer
+
+```go
+func WithAuthorizer(f Authorizer) Option
+```
+
+WithAuthorizer makes the outstation ask f before it carries out a request. It is a supplemental decision point: it runs after the checks IEEE 1815-2012 mandates, secure authentication among them, and can only refuse what they allow.
+
+It is called on the goroutine of the master's association, as the Handler is: while it runs, that master's requests, confirmations and unsolicited responses wait, and the other masters go on. Its ctx is canceled when the server closes, and has no deadline. A refused request, and one f does not return from, holds nothing beyond that.
+
+A decision that does not let the request start: an error; a panic (logged as a callback that did not return normally); a call of runtime.Goexit, which ends the request in hand as a panic in a Handler does; and a nil error returned after Server.Close was called or after the connection the request arrived on ended (ErrDecisionEnded): these are the events that end a pending decision. f must not call Server.Close itself (go srv.Close() is fine): Close waits for the association. A request f allowed before Close is carried out.
+
+The refusal (IEEE 1815-2012 has no answer of its own for a refusal without secure authentication):
+
+  - a request that secure authentication verified is answered with an authentication error, code 7 AUTHORIZATION\_FAILED (A.45.7.2.2), counted among the authorization failures (Table 7-6), within Max Error Messages Sent as every error message is;
+  - otherwise SELECT, OPERATE and DIRECT\_OPERATE are answered with every control echoed with status NOT\_AUTHORIZED (9, Table 11-7);
+  - any other function code with IIN2.0 (NO\_FUNC\_CODE\_SUPPORT) and no objects, or with the bits of a \*[RefusalError](#type-refusalerror);
+  - a broadcast and a function code that is not answered (the \_NR variants) are not answered.
+
+It is not asked for what the outstation answers to whoever asks: confirmations, secure authentication's own messages (g120), the link layer, a repeated request answered with the previous response (IEEE 1815-2012 Table 6-1), requests that do not decode (answered with IIN2 bits), and function codes the outstation does not serve (IIN2.0). A decision grants one request: a SELECT and its OPERATE are asked each; a FREEZE\_AT\_TIME is asked once, when it is scheduled, not when it fires; ENABLE\_UNSOLICITED is asked once, and the unsolicited responses it enabled are sent until DISABLE\_UNSOLICITED or a restart. To end what a master was granted, call Server.CloseConnections or Server.Restart.
+
+A nil f leaves the outstation without an authorizer.
+
 #### func WithConfirmTimeout
 
 ```go
@@ -864,6 +901,14 @@ func WithSecureAuthentication(cfg SecureAuth) Option
 ```
 
 WithSecureAuthentication enables Secure Authentication: critical requests are executed only after the master answered a challenge with the right MAC, or when they carry it themselves in aggressive mode. The outstation takes part in the session key change and keeps the security statistics (g121, g122) per master. A user number of 0, which IEEE 1815-2012 reserves for an unknown user, is taken as 1, the default user. The keys are copied: the caller may clear its own slices afterwards.
+
+#### func WithSecurityEvents
+
+```go
+func WithSecurityEvents(f func(SecurityEvent)) Option
+```
+
+WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. f is called synchronously: on the goroutine of the accept loop for refused connections and failed handshakes (while it runs, no connection is accepted), of the connection for opens and closes, and of the master's association for the others (that master waits). It must return at once; an application that forwards the events owns the queue and counts what it drops. A panic in f is logged and changes nothing the outstation does; the event is a copy.
 
 #### func WithSelectTimeout
 
@@ -1020,6 +1065,84 @@ type Redial struct {
 
 Redial configures how DialAndServe reconnects: with exponential backoff between failed attempts.
 
+### type RefusalError
+
+```go
+type RefusalError struct {
+	IIN app.IIN
+	// Err is the reason, for the application's logs and SecurityEvent; it
+	// is not sent.
+	Err error
+}
+```
+
+RefusalError is an error an [Authorizer](#type-authorizer) returns to answer a refused request with chosen IIN2 request error bits (app.IINNoFuncCodeSupport, app.IINObjectUnknown, app.IINParameterError) instead of the default answer. Other bits are ignored; none selects the default.
+
+#### func (RefusalError) Error
+
+```go
+func (e *RefusalError) Error() string
+```
+
+Error returns a description of the refusal.
+
+#### func (RefusalError) Unwrap
+
+```go
+func (e *RefusalError) Unwrap() error
+```
+
+Unwrap returns Err.
+
+### type Request
+
+```go
+type Request struct {
+	// Function is the request's function code.
+	Function app.FunctionCode
+	// Headers are the request's object headers, a copy: the points it
+	// names and, for WRITE and the controls, the values it would write. In
+	// aggressive mode the g120 objects of secure authentication are not
+	// among them.
+	Headers []app.Header
+	// Seq is the request's application sequence number.
+	Seq uint8
+	// Broadcast is set for a request sent to a broadcast address: it is
+	// not answered.
+	Broadcast bool
+
+	// Master is the source link address of the request's frames. It is
+	// claimed by the peer, not authenticated: any station that reaches the
+	// outstation can send it.
+	Master link.Address
+	// Remote is the network address of the connection, or nil (a serial
+	// line, or a stream of ServeConn without one). It is an address, not
+	// an authentication.
+	Remote net.Addr
+	// TLS is the state of the connection's TLS session, or nil without
+	// TLS. The peer's certificate is verified cryptographically when
+	// VerifiedChains is not empty, which tls.RequireAndVerifyClientCert
+	// ensures; PeerCertificates alone are claimed.
+	TLS *tls.ConnectionState
+	// Authenticated is set when secure authentication verified this
+	// request: a critical request whose challenge the master answered with
+	// the right MAC, or an aggressive mode request with a valid MAC. User
+	// is then the user number the MAC was verified for. Without it the
+	// request was not challenged (a non-critical function code, or no
+	// WithSecureAuthentication).
+	Authenticated bool
+	User          uint16
+
+	// Connection identifies the connection the request arrived on, as in
+	// SecurityEvent; Number is the request's number in its association,
+	// from 1.
+	Connection uint64
+	Number     uint64
+}
+```
+
+Request describes a request the outstation is about to carry out, for an [Authorizer](#type-authorizer). It is a description: changing it, its headers included, changes nothing the outstation does.
+
 ### type RestartHandler
 
 ```go
@@ -1107,6 +1230,98 @@ type SecureAuth struct {
 SecureAuth configures DNP3 Secure Authentication version 5 (see package secauth): with an update key, the master negotiates the session keys with the session key change; without, a pre-shared session key is used.
 
 The outstation is the challenger of IEEE 1815-2012 Table 7-8, for one user per master (association).
+
+### type SecurityEvent
+
+```go
+type SecurityEvent struct {
+	Kind SecurityEventKind
+	// Connection identifies the connection, from 1, unique within the
+	// process for its lifetime; 0 before a connection is served (refused,
+	// handshake) and when the association has none. It is a key to join
+	// events, not a metric label.
+	Connection uint64
+	// Remote is the network address of the connection, or nil.
+	Remote net.Addr
+	// Master is the master's link address, claimed by the peer; 0 when
+	// the event is not about a master.
+	Master link.Address
+	// Request is the number of the request in its association (from 1,
+	// as Request.Number), 0 when the event is not about a request. Master
+	// and Request together identify a request for the life of the server.
+	Request uint64
+	// Function is the request's function code, when Request is set.
+	Function app.FunctionCode
+	// Aggressive is set for an EventAuthentication of an aggressive mode
+	// request.
+	Aggressive bool
+	// Err is the reason of a refusal or failure, nil otherwise.
+	Err error
+}
+```
+
+SecurityEvent is a security-relevant fact the outstation detected. It names what happened at the stage the kind documents, no later one: a decision is not an answer sent, and an authentication is not a request carried out.
+
+### type SecurityEventKind
+
+```go
+type SecurityEventKind uint8
+```
+
+SecurityEventKind is the kind of a [SecurityEvent](#type-securityevent).
+
+```go
+const (
+	// EventConnectionRefused: an accepted connection was closed before
+	// it was served: its address is not among WithMasterIPs, or the
+	// server holds WithMaxConnections connections (Err says which).
+	EventConnectionRefused SecurityEventKind = iota + 1
+	// EventHandshakeFailed: the TLS handshake of an accepted connection
+	// failed, and the connection was closed.
+	EventHandshakeFailed
+	// EventConnectionOpened: the server started serving a connection.
+	EventConnectionOpened
+	// EventConnectionClosed: a connection ended, after its stream was
+	// closed; Err is why (nil for a close by the server).
+	EventConnectionClosed
+	// EventMasterRefused: a frame of a master link address was dropped
+	// before an association was made for it: the address is not among
+	// WithMasters, or the server holds WithMaxAssociations associations.
+	EventMasterRefused
+	// EventAuthentication: secure authentication verified a critical
+	// request (Err nil) or refused it (Err wraps dnp3.ErrAuthentication):
+	// the reply to a challenge, or an aggressive mode request
+	// (Aggressive). It is the MAC's verdict, before the request is
+	// carried out.
+	EventAuthentication
+	// EventDecision: the Authorizer decided a request: Err nil allows,
+	// any other refuses (ErrDecisionEnded for a decision returned too
+	// late, an error that describes the panic for one that panicked). Reported after
+	// the decision and before the request is carried out or refused: it
+	// is not the answer, which is decided and written later.
+	EventDecision
+	// EventCallbackExited: application code called on the association's
+	// goroutine ended it (runtime.Goexit); the request in hand (Request)
+	// is not answered, and the association goes on. Err is
+	// dnp3.ErrCallbackExited. Also reported as EventHandshakeFailed for
+	// a tls.Config callback.
+	EventCallbackExited
+	// EventKeyChange: secure authentication's session key change of the
+	// master succeeded (Err nil) or was refused (Err wraps
+	// dnp3.ErrAuthentication); Request is the key change message.
+	EventKeyChange
+)
+```
+
+The kinds of security events.
+
+#### func (SecurityEventKind) String
+
+```go
+func (k SecurityEventKind) String() string
+```
+
+String returns the kind's name, for example "decision".
 
 ### type Server
 

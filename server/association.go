@@ -89,6 +89,12 @@ type association struct {
 
 	files             map[uint32]*openFile
 	pendingFileStatus []app.FileTransportStatus
+
+	// reqID numbers the requests of the association, from 1: the key of
+	// a request in SecurityEvent and Request.
+	reqID uint64
+	// detached: the association's end detached it (once).
+	detached bool
 }
 
 type inbound struct {
@@ -98,6 +104,26 @@ type inbound struct {
 	at   time.Time
 	// resumed: a deferred READ, now answered.
 	resumed bool
+	// id is the request's reqID; 0 until it is known to be a request.
+	id uint64
+	// auth: secure authentication verified the request; nil otherwise.
+	auth *authenticated
+}
+
+// authenticated is how secure authentication verified a critical request:
+// what an error message that refuses it carries.
+type authenticated struct {
+	seq  uint8  // the sequence number of the answer
+	csq  uint32 // the challenge sequence number
+	user uint16
+}
+
+// connID returns the identifier of the current connection, or 0.
+func (a *association) connID() uint64 {
+	if a.sess == nil {
+		return 0
+	}
+	return a.sess.Channel().ID()
 }
 
 // lastRequest is the last valid request accepted (IEEE 1815-2012 6.1): a
@@ -401,15 +427,43 @@ func (a *association) restart() {
 
 func (a *association) run() {
 	defer a.srv.wg.Done()
-	defer a.srv.forget(a)
-	defer a.timer.Stop()
+	returned := false
+	defer a.exited(&returned)
+	a.loop()
+	returned = true
+	a.timer.Stop()
+	a.srv.forget(a)
+}
+
+// exited goes on serving the association on a new goroutine when the
+// application's code ended this one (runtime.Goexit, which recover does
+// not see) instead of returning: as after a panic (safely), the request
+// in hand goes unanswered, and the association, its state and its
+// connection go on. It runs while this goroutine still counts in the
+// server's WaitGroup, so Close waits for the new one too.
+func (a *association) exited(returned *bool) {
+	if *returned {
+		return
+	}
+	a.log.Error("callback ended its goroutine: the association goes on without the request in hand")
+	a.srv.observe(SecurityEvent{Kind: EventCallbackExited, Connection: a.connID(), Remote: a.remote(),
+		Master: a.master, Request: a.reqID, Err: dnp3.ErrCallbackExited})
+	a.srv.wg.Add(1)
+	go a.run()
+}
+
+func (a *association) loop() {
 	for {
 		a.maybeUnsolicited()
 		a.arm()
 		select {
 		case <-a.done:
-			// Detaching closes the open files, the application's.
-			a.safely(a.detach)
+			// Detaching closes the open files, the application's: once,
+			// also when a File's Close ended the goroutine.
+			if !a.detached {
+				a.detached = true
+				a.safely(a.detach)
+			}
 			return
 		case f := <-a.fn:
 			a.safely(f)
@@ -647,6 +701,10 @@ func (a *association) handle(in inbound) {
 		a.log.Warn("invalid request fragment ignored", "control", req.Control.String())
 		return
 	}
+	if in.id == 0 {
+		a.reqID++
+		in.id = a.reqID
+	}
 	if broadcast && (req.Function == app.FuncAuthRequest || req.Function == app.FuncAuthRequestNoAck) {
 		// Secure authentication messages are exchanged with one master:
 		// a challenge reply, key status request or key change needs an
@@ -718,6 +776,7 @@ func (a *association) handle(in inbound) {
 		if req = a.aggressive(req, in); req == nil {
 			return
 		}
+		in.auth = &authenticated{seq: req.Control.Seq, csq: a.csq, user: a.srv.opts.auth.User.Number}
 	} else if err == nil && a.critical(req.Function) {
 		if broadcast {
 			// A broadcast cannot be challenged: with secure authentication

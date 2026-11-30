@@ -113,6 +113,9 @@ type Config struct {
 	// WriteTimeout bounds each write on streams that support deadlines.
 	// Zero means 10 seconds.
 	WriteTimeout time.Duration
+	// ID identifies the channel in the facts the library reports; zero
+	// when the owner does not number its channels.
+	ID uint64
 }
 
 type key struct{ local, remote link.Address }
@@ -175,6 +178,23 @@ func (c *Channel) Start() {
 
 // Remote returns the address of the peer.
 func (c *Channel) Remote() net.Addr { return c.cfg.Remote }
+
+// ID returns Config.ID.
+func (c *Channel) ID() uint64 { return c.cfg.ID }
+
+// Stream returns the stream the channel reads and writes.
+func (c *Channel) Stream() Stream { return c.stream }
+
+// exitedClose closes c when the goroutine that deferred it ends without
+// having set *returned: application code it called (a stream, metrics, a
+// fragment handler) called runtime.Goexit, which recover does not see.
+// Without it the channel would stay open with nobody serving it.
+func (c *Channel) exitedClose(returned *bool, goroutine string) {
+	if !*returned {
+		c.cfg.Log.Error("callback ended its goroutine: channel closed", "goroutine", goroutine)
+		c.Close(fmt.Errorf("%w: %w", dnp3.ErrConnectionLost, dnp3.ErrCallbackExited))
+	}
+}
 
 // Peer returns the address what is written goes to: the stream's own
 // (Peer() net.Addr), which for a UDP socket is the master that sent the
@@ -285,6 +305,13 @@ func (c *Channel) broadcastTargets(dest, remote link.Address) []*Session {
 
 func (c *Channel) readLoop() {
 	defer c.wg.Done()
+	returned := false
+	defer c.exitedClose(&returned, "reader")
+	c.readFrames()
+	returned = true
+}
+
+func (c *Channel) readFrames() {
 	for {
 		// A read of the stream that does not return normally ends the
 		// channel, as a failed read does.

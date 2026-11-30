@@ -190,6 +190,7 @@ type options struct {
 	challengeMACs    []app.MACAlgorithm
 	dualListener     net.Listener
 	dualAllow        func(net.Addr) bool
+	allowed          map[app.FunctionCode]bool // nil: unrestricted
 }
 
 func defaultOptions() options {
@@ -624,6 +625,32 @@ func WithKeyChangeCount(n uint32) Option {
 			return invalidOption("key change count %d: 1 to %d", n, uint32(MaxKeyChangeCount))
 		}
 		o.keyChangeCount = n
+		return nil
+	}
+}
+
+// WithAllowedFunctions restricts the requests the client sends to the
+// function codes listed: a request of another function code, an automatic
+// one (time synchronization, integrity poll, unsolicited control, clearing
+// the restart indication) included, is refused before anything is sent,
+// with an error wrapping dnp3.ErrRefused. A procedure of several requests
+// (select-before-operate, a time synchronization) is refused before its
+// first request when one of them is not listed. Confirmations and secure
+// authentication's own messages (AUTHENTICATE_REQ, AUTHENTICATE_REQ_NO_ACK)
+// are not requests of the application and are always sent.
+//
+// Without the option, or with an empty list, every function code is
+// allowed. The list is copied.
+func WithAllowedFunctions(fcs ...app.FunctionCode) Option {
+	return func(o *options) error {
+		if len(fcs) == 0 {
+			o.allowed = nil
+			return nil
+		}
+		o.allowed = make(map[app.FunctionCode]bool, len(fcs))
+		for _, fc := range fcs {
+			o.allowed[fc] = true
+		}
 		return nil
 	}
 }

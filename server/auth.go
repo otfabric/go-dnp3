@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"time"
 
+	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/secauth"
 )
@@ -552,6 +554,7 @@ func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessio
 	}
 	if err != nil {
 		a.log.Warn("session key change refused", "user", v.User, "ksq", v.KSQ, "error", err)
+		a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function, Err: fmt.Errorf("%w: %w", dnp3.ErrAuthentication, err)})
 		a.count(secauth.StatFailedSessionKeyChanges)
 		if a.pendingAuth != nil {
 			// Row 25 in Wait for Reply: discarded.
@@ -584,6 +587,7 @@ func (a *association) changeKeys(req *app.Fragment, in inbound, v app.AuthSessio
 	// Table 7-6: Authentication Failures is reported at each key change.
 	a.report(secauth.StatAuthenticationFailures)
 	a.log.Info("session keys changed", "user", v.User)
+	a.observe(SecurityEvent{Kind: EventKeyChange, Request: in.id, Function: req.Function})
 	a.sendKeyStatus(req.Control.Seq)
 }
 
@@ -626,6 +630,7 @@ func (a *association) verifyReply(req *app.Fragment, r app.AuthReply) {
 	a.resetMax(secauth.StatReplyTimeouts)
 	if !ok {
 		a.log.Warn("authentication failed", "user", r.User, "csq", r.CSQ)
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function, Err: errAuthFailed})
 		a.count(secauth.StatAuthenticationFailures)
 		a.count(secauth.StatDiscardedMessages)
 		a.authError(req.Control.Seq, r.CSQ, r.User, app.AuthErrAuthenticationFailed)
@@ -638,6 +643,8 @@ func (a *association) verifyReply(req *app.Fragment, r app.AuthReply) {
 	// the sequence number of the reply, so a SELECT's selection is
 	// recorded under that number: the OPERATE that follows carries the next
 	// one.
+	a.observe(SecurityEvent{Kind: EventAuthentication, Request: p.in.id, Function: p.req.Function})
+	p.in.auth = &authenticated{seq: req.Control.Seq, csq: r.CSQ, user: r.User}
 	resp := a.dispatch(p.req, p.in, false)
 	if a.selection != nil && p.req.Function == app.FuncSelect {
 		a.selection.seq = req.Control.Seq
@@ -741,6 +748,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 		// neither moves the session keys nor closes the connection
 		// (Table 7-8 rows 10..12 apply to the master's association).
 		a.log.Warn("aggressive mode broadcast refused", "user", am.User, "csq", am.CSQ)
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, Err: errAuthFailed})
 		a.keys.count-- // not an authentication message of the master's
 		a.count(secauth.StatUnexpectedMessages)
 		a.count(secauth.StatDiscardedMessages)
@@ -748,6 +756,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 	}
 	if !ok {
 		a.log.Warn("aggressive mode request refused", "user", am.User, "csq", am.CSQ)
+		a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true, Err: errAuthFailed})
 		a.count(secauth.StatAuthenticationFailures)
 		if waiting {
 			// Row 22 in Wait for Reply: discarded without an error.
@@ -769,6 +778,7 @@ func (a *association) aggressive(req *app.Fragment, in inbound) *app.Fragment {
 	}
 	a.csq = am.CSQ // the next challenge takes the following CSQ (7.5.2.3.3 e)
 	a.count(secauth.StatSuccessfulAuthentications)
+	a.observe(SecurityEvent{Kind: EventAuthentication, Request: in.id, Function: req.Function, Aggressive: true})
 	out := *req
 	out.Headers = hs[1:last]
 	return &out

@@ -41,10 +41,37 @@ func (m *counters) OnRequestDone(_ net.Addr, _ uint16, fc app.FunctionCode, d ti
 }
 func (m *counters) OnRetry(net.Addr, uint16, app.FunctionCode, int, error) {}
 
+// The client and the server find the optional metrics interfaces by type
+// assertion: a value that wraps counters must forward them, or they are
+// not called. These assertions fail the build when counters loses one.
+var (
+	_ dnp3.Metrics        = (*counters)(nil)
+	_ dnp3.RequestMetrics = (*counters)(nil)
+)
+
 func main() {
 	logger := dnp3.NewSlogLogger(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	sm := &counters{} // the outstation's frames
-	srv, err := server.New(server.WithLogger(logger), server.WithMetrics(sm))
+	var decisions atomic.Int64
+	srv, err := server.New(server.WithLogger(logger), server.WithMetrics(sm),
+		// The outstation reports its security facts as typed values; this
+		// one counts the decisions of the authorizer below.
+		server.WithSecurityEvents(func(e server.SecurityEvent) {
+			if e.Kind == server.EventDecision {
+				decisions.Add(1)
+			}
+		}),
+		// The authorizer is asked before every request is carried out: here
+		// a master may read and synchronize time, and do nothing else.
+		server.WithAuthorizer(func(_ context.Context, req server.Request) error {
+			switch req.Function {
+			case app.FuncRead, app.FuncWrite, app.FuncRecordCurrentTime, app.FuncDelayMeasure,
+				app.FuncEnableUnsolicited, app.FuncDisableUnsolicited:
+				return nil
+			default:
+				return dnp3.ErrRefused
+			}
+		}))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,5 +104,5 @@ func main() {
 	time.Sleep(500 * time.Millisecond) // a few periodic event polls
 	_ = c.Close()
 	fmt.Printf("master: frames sent %d, received %d, requests %d\n", m.framesSent.Load(), m.framesReceived.Load(), m.requests.Load())
-	fmt.Printf("outstation: frames sent %d, received %d\n", sm.framesSent.Load(), sm.framesReceived.Load())
+	fmt.Printf("outstation: frames sent %d, received %d, decisions %d\n", sm.framesSent.Load(), sm.framesReceived.Load(), decisions.Load())
 }

@@ -141,6 +141,13 @@ func (s *Session) Remove() {
 
 func (s *Session) run() {
 	defer s.ch.wg.Done()
+	returned := false
+	defer s.ch.exitedClose(&returned, "session")
+	s.serve()
+	returned = true
+}
+
+func (s *Session) serve() {
 	var keepAlive <-chan time.Time
 	var timer *time.Timer
 	if s.cfg.KeepAlive > 0 {

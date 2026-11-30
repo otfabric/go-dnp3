@@ -6,6 +6,7 @@ Logging, metrics and state notifications of the client and the server.
 
 - [Logging](#logging)
 - [Metrics](#metrics)
+- [Security events](#security-events)
 - [Connection state](#connection-state)
 
 ## Logging
@@ -57,6 +58,7 @@ identifiers.
 |-------|---------|--------|
 | info | `connected`, `connection opened`, `connection closed` | `remote_addr`, `remote`, `error` |
 | info | `listening` | `address` |
+| info | `request refused by the authorizer` (`server.WithAuthorizer`) | `function`, `error` |
 | info | `time synchronized` | `time` |
 | info | `master reconnected, closing its previous connection` | |
 | info | `unsolicited response given up` | `seq`, `events` |
@@ -88,7 +90,9 @@ identifiers.
 | error | `response does not encode` | `fragment`, `error` |
 | error | `panic while serving a request`, `panic while receiving a fragment`, `panic while delivering` (the server's handlers and `FileServer`, or the client's `Handler` or state handler, did not return normally; the request, fragment or notification is lost; the association, client and process go on) | `panic`, `stack` |
 | error | `callback did not return normally` (other application code the library calls: metrics, the logger, a stream, a listener, a dialer, a `StreamOpener`, a `tls.Config` callback, `WithDualEndpoint`'s `allow`, the state handler called by `Close`, the function of `Database.Batch`, the reader or writer of a file transfer; the library goes on as after an error of it, or as if a metrics callback or the logger had returned) | `callback` (what was called, such as `Metrics.OnFrameSent`, `Dialer.DialContext`, `net.Listener.Accept`, `TLS handshake`), `value`, `stack` |
+| error | `callback ended its goroutine: ...` (application code called `runtime.Goexit`: on an association, the request in hand is lost and the association goes on; during a TLS handshake, the connection is closed; on a channel, the channel is closed; in the master's handler, the notice is lost; in the dual end point, accepting goes on; in a reconnection, the client is disconnected) | `goroutine`, `remote`, `error` |
 | debug | `challenge answered` | `csq`, `user` |
+| debug | `metrics configured` (at `New`, when `WithMetrics` was given: which optional interfaces were found) | `server_metrics`; `request_metrics`, `client_metrics` |
 | debug | `frame sent`, `frame received` | `frame` |
 | debug | `request sent`, `request received`, `response sent`, `fragment received` | `fragment` |
 | debug | `broadcast sent` | `fragment`, `dest` |
@@ -144,7 +148,17 @@ events, err)` when an unsolicited response was confirmed or given up.
 Secure Authentication has no metrics callback: the outstation's security
 statistics are its counters. Any master reads them as g121v1 (indexes in
 `secauth.Statistic`), and `SecureAuth.StatisticsThreshold` turns them into
-g122 events; the warnings above name each failure.
+g122 events; the warnings above name each failure. The results of single
+authentications are security events (below).
+
+The optional interfaces are found by type assertion on the value given to
+`WithMetrics`. A value that wraps another, for example a struct that embeds
+`dnp3.Metrics`, satisfies none of them unless it forwards them itself, and
+the client and server then do not call them. Assert them at compile time
+(`var _ dnp3.ServerMetrics = (*myMetrics)(nil)`, as
+`examples/observability` does). `New` logs, at debug level, which it found:
+`metrics configured` with `server_metrics`, or `request_metrics` and
+`client_metrics`.
 
 ```go
 type counters struct {
@@ -160,6 +174,46 @@ func (m *counters) OnRequestDone(_ net.Addr, _ uint16, _ app.FunctionCode, _ tim
     }
 }
 ```
+
+## Security events
+
+`server.WithSecurityEvents(func(server.SecurityEvent))` reports the
+security facts the outstation detects as typed values, an explicit option
+that no wrapper can hide. Each event names one stage, no later one:
+
+| Kind | Reported | Keys |
+|------|----------|------|
+| `EventConnectionRefused` | an accepted connection closed by `WithMasterIPs` or `WithMaxConnections` (`Err` says which, wraps `dnp3.ErrRefused`) | `Remote` |
+| `EventHandshakeFailed` | the TLS handshake of an accepted connection failed and the connection was closed | `Remote` |
+| `EventConnectionOpened`, `EventConnectionClosed` | the outstation starts serving a connection; the connection ended, after its stream was closed (`Err` why, nil for a close by the server) | `Connection`, `Remote` |
+| `EventMasterRefused` | a frame of a link address not among `WithMasters`, or beyond `WithMaxAssociations`, dropped: once per frame | `Connection`, `Remote`, `Master` |
+| `EventAuthentication` | secure authentication's verdict on a challenge reply or an aggressive mode request (`Aggressive`): `Err` nil verified, else wraps `dnp3.ErrAuthentication`. Not the request carried out | `Connection`, `Master`, `Request`, `Function` |
+| `EventDecision` | `WithAuthorizer` decided: `Err` nil allowed, else the reason (`server.ErrDecisionEnded` for a decision that came too late). Not the answer, which is decided and written after it | as above |
+| `EventCallbackExited` | application code on an association's goroutine called `runtime.Goexit`; the request in hand is not answered | as above, `Err` is `dnp3.ErrCallbackExited` |
+
+- **Keys.** `Connection` numbers the connections the servers of the
+  process serve, from 1, for the life of the process; 0 before a
+  connection is served. `Master` with `Request` (the request's number in
+  its association, from 1, also `server.Request.Number`) identifies a
+  request for the life of the server, so that its authentication, its
+  decision and the close of its connection can be joined. They are keys,
+  not metric labels.
+- **Delivery.** Synchronous: on the accept loop for refused connections and
+  failed handshakes (no connection is accepted meanwhile), on the
+  connection's goroutine for opens, closes and refused masters, and on the
+  master's association for the others (that master waits). The function
+  must return at once; an application that forwards events owns the queue,
+  its bound and its drop count. A panic in it is logged and changes nothing;
+  the event is a copy.
+- **Cost.** With no observer and no authorizer, a READ allocates what it
+  did before (`TestDispatch_AllocationBudgetUnset` pins 9 allocations per
+  class 0 READ of one point, measured on go1.27.4 darwin/arm64).
+- **Audit before execution.** An application that must record a
+  state-changing request before it runs writes the record in its
+  `WithAuthorizer` and refuses when the write fails, then records the
+  outcome where it is known, in the `Handler` for a control; an
+  `EventDecision` is not an execution, and `ServerMetrics.OnHandled` carries
+  no request key.
 
 ## Connection state
 

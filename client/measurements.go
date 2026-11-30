@@ -220,29 +220,56 @@ func (d *dispatcher) state(s dnp3.State, err error) {
 	d.push(notice{isState: true, state: s, err: err})
 }
 
+// run delivers the notices until the client closes. When the application's
+// handler ends the goroutine (runtime.Goexit) instead of returning, the
+// notice in hand is lost, as after a panic, and the others are delivered
+// by a new goroutine, which the client's WaitGroup counts before this one
+// ends.
 func (d *dispatcher) run() {
 	defer d.c.wg.Done()
-	for {
+	var rest []notice
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		d.c.log.Error("callback ended its goroutine: the notice in hand is lost, delivery goes on", "error", dnp3.ErrCallbackExited)
+		d.mu.Lock()
+		d.queue = append(rest, d.queue...)
+		d.mu.Unlock()
+		d.c.wg.Add(1)
+		go d.run()
+	}()
+	d.loop(&rest)
+	returned = true
+}
+
+// loop is run's loop; *rest holds the notices taken from the queue and not
+// yet handed over.
+func (d *dispatcher) loop(rest *[]notice) {
+	drain := func() int {
 		d.mu.Lock()
 		q := d.queue
 		d.queue = nil
 		d.mu.Unlock()
-		for _, n := range q {
-			d.deliver(n)
+		n := len(q)
+		for len(q) > 0 {
+			next := q[0]
+			q = q[1:]
+			*rest = q
+			d.deliver(next)
 		}
-		if len(q) > 0 {
+		*rest = nil
+		return n
+	}
+	for {
+		if drain() > 0 {
 			continue
 		}
 		select {
 		case <-d.signal:
 		case <-d.c.closeCh:
-			d.mu.Lock()
-			q := d.queue
-			d.queue = nil
-			d.mu.Unlock()
-			for _, n := range q {
-				d.deliver(n)
-			}
+			drain()
 			return
 		}
 	}

@@ -155,6 +155,9 @@ func (c *Client) release() { <-c.turn }
 // two-step exchange, such as a time synchronization, then fails with
 // dnp3.ErrBusy.
 func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Header) (*Result, error) {
+	if err := c.allows(fc); err != nil {
+		return nil, err
+	}
 	if isAutomatic(ctx) && c.handlerFull() {
 		return nil, fmt.Errorf("%w: handler queue full: automatic %s request not sent", dnp3.ErrBusy, fc)
 	}
@@ -517,4 +520,23 @@ func (c *Client) request(ctx context.Context, fc app.FunctionCode, idempotent bo
 		return err
 	})
 	return res, err
+}
+
+// allows returns the error of a request of a function code
+// WithAllowedFunctions does not list, or nil.
+func (c *Client) allows(fcs ...app.FunctionCode) error {
+	if c.opts.allowed == nil {
+		return nil
+	}
+	for _, fc := range fcs {
+		switch fc {
+		case app.FuncConfirm, app.FuncAuthRequest, app.FuncAuthRequestNoAck:
+			continue
+		default:
+		}
+		if !c.opts.allowed[fc] {
+			return fmt.Errorf("%w: %s is not among WithAllowedFunctions: not sent", dnp3.ErrRefused, fc)
+		}
+	}
+	return nil
 }

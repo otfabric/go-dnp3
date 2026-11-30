@@ -107,11 +107,13 @@ func (g *Group) Serve(l net.Listener) error {
 		if !g.masterIPAllowed(remote) {
 			g.servers[0].log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
+			g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
 			continue
 		}
 		if !g.acquire() {
 			g.servers[0].log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", g.limit())
 			_ = c.Close()
+			g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
 			continue
 		}
 		if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {
@@ -128,8 +130,20 @@ func (g *Group) Serve(l net.Listener) error {
 // when the connection ends.
 func (g *Group) serveAccepted(c net.Conn, remote net.Addr, handshake func(net.Conn) error) {
 	defer g.release()
-	if err := handshake(c); err != nil {
+	handshaken := false
+	defer func() {
+		if !handshaken {
+			// A tls.Config callback ended the goroutine (runtime.Goexit).
+			_ = c.Close()
+			g.servers[0].log.Error("callback ended its goroutine during the TLS handshake: connection closed", "remote", addrString(remote))
+			g.servers[0].observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: dnp3.ErrCallbackExited})
+		}
+	}()
+	err := handshake(c)
+	handshaken = true
+	if err != nil {
 		g.servers[0].log.Warn("TLS handshake failed", "remote", addrString(remote), "error", err)
+		g.servers[0].observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: err})
 		return
 	}
 	_ = g.ServeConn(c, remote)
