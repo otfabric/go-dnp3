@@ -132,11 +132,16 @@ func TestSpec5_1_1_1_2_Rule2_SessionKeysFirst(t *testing.T) {
 	p := newPair(t, fullDatabase, []server.Option{server.WithUnsolicited(server.Unsolicited{Enabled: true}), server.WithHandler(r), sa},
 		client.WithSecureAuthentication(secauth.User{Number: 1, UpdateKey: updateKey}),
 		client.WithMetrics(log), client.WithAutoIntegrity(true))
-	// The restart of the first response is answered first.
-	waitUntil(t, "the startup procedures", func() bool {
-		res, err := p.c.Read(ctx(t), app.AllObjects(app.G80V1))
-		return err == nil && !res.IIN.Has(app.IINDeviceRestart)
-	})
+	// The restart of the first response is answered first: the session
+	// keys of connect, then the restart procedure clears IIN1.7 and polls.
+	// Its integrity poll follows the WRITE that clears IIN1.7, so IIN1.7
+	// cleared does not mean the procedure has ended: the second restart
+	// waits for its last request, so that the requests after n are those
+	// that answer the second restart only.
+	log.waitAfter(t, 0, app.FuncAuthRequest, app.FuncWrite, app.FuncRead)
+	if res, err := p.c.Read(ctx(t), app.AllObjects(app.G80V1)); err != nil || res.IIN.Has(app.IINDeviceRestart) {
+		t.Fatalf("restart of the first response not cleared: %v %v", res, err)
+	}
 	n := len(log.requests())
 	p.srv.Restart()
 	log.waitAfter(t, n, app.FuncAuthRequest, app.FuncWrite, app.FuncRead)
