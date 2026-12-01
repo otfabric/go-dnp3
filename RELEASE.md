@@ -1,5 +1,27 @@
 # go-dnp3 Releases
 
+## v1.18.1
+
+**Date:** 2026-12-01
+**Previous release:** v1.18.0
+
+A spec fix in the master's restart procedure under secure authentication. IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 step 1, as this repository cites it (p. 102), requires the master to set the session keys before it clears IIN1.7. A restart reported while a restart procedure was already running (IIN1.7 newly set after the procedure began, or reported at the moment it began) could have the WRITE that clears IIN1.7 sent before the session key change that restart calls for (clause 7.5.4.2): the outstation, which lost its keys, failed that WRITE's authentication, and the keys were changed afterwards. The citation is the repository's; the text of the standard was not available for this change. No exported identifier changes.
+
+## Changes
+
+### Fixed
+
+- client: the internal indications of a response and the session key change a restart in them calls for are recorded together, one response at a time, so that a procedure that sees IIN1.7 also sees the key change that is due (`client/auto.go`, `procState.report`).
+- client: the clear step of the restart procedure and of the startup sequence takes a session key change that became due since the procedure began, and changes the keys before it sends the WRITE that clears IIN1.7; when that key change fails, IIN1.7 is not cleared and the change is asked for again, as for the procedure's first step (`clearRestartStep`).
+
+### Tests
+
+- `TestSpec5_1_1_1_2_Rule2_RestartDuringProcedure`: an outstation restart reported between the restart procedure's session key step and its clear step, placed there through an unexported test seam; the master sends g120v4 and g120v6 before the WRITE. Before the fix: READ, WRITE, then the key change.
+- `TestRestartReportedWithKeyChange`: while the key change of a newly reported restart is being decided, IIN1.7 of that report is not yet visible to the procedures.
+- `TestClearRestartStepKeyChangeFails`: the error path of the key change before the clear step.
+
+---
+
 ## v1.18.0
 
 **Date:** 2026-12-01

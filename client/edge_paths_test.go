@@ -104,7 +104,7 @@ func TestConnectClosedWhileDialing(t *testing.T) {
 // for again.
 func TestRestartProcedureKeyChangeFails(t *testing.T) {
 	c := authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey})
-	c.proc.restarted(true, c.currentKey())
+	c.proc.report(app.IINDeviceRestart, true, true, c.currentKey())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := c.restartProcedure(ctx); err == nil {

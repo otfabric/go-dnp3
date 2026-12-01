@@ -24,6 +24,11 @@ type procState struct {
 	// asks for precedes the next request (clause 4.3 Rule 13).
 	sendMu sync.Mutex
 
+	// reportMu is held while the internal indications of a response are
+	// reported (Client.onIIN), so that the reports are recorded one at a
+	// time, each with the session key change it calls for.
+	reportMu sync.Mutex
+
 	mu sync.Mutex
 	// iin are the internal indications of the outstation's latest response.
 	iin app.IIN
@@ -48,6 +53,12 @@ type procState struct {
 	restartAt time.Time
 	rekey     bool
 	rekeyKey  []byte
+
+	// beforeClear, when set, is called by the restart procedure after its
+	// session key change and before its clear step: a test seam, set
+	// before the client connects and kept across channels. Nil outside
+	// tests.
+	beforeClear func()
 }
 
 // reset starts the state of a new channel.
@@ -59,18 +70,6 @@ func (p *procState) reset(sync TimeSync, auto bool) {
 	p.sync, p.auto = sync, auto
 	p.enabled = time.Time{}
 	p.restartAt, p.rekey, p.rekeyKey = time.Time{}, false, nil
-}
-
-func (p *procState) lastIIN() app.IIN {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.iin
-}
-
-func (p *procState) setIIN(iin app.IIN) {
-	p.mu.Lock()
-	p.iin = iin
-	p.mu.Unlock()
 }
 
 func (p *procState) timeSync() (TimeSync, bool) {
@@ -97,15 +96,23 @@ func (p *procState) setEnabled() {
 	p.mu.Unlock()
 }
 
-// restarted records a report of a restart; rekey, with the session key
-// in use, when it calls for a session key change.
-func (p *procState) restarted(rekey bool, key []byte) {
+// report records the internal indications of a response and, when they
+// report a restart that the restart procedure answers, the restart: with
+// rekey, the session key change it calls for and the session key in use.
+// Both under one lock, so that a reader that sees IIN1.7 of a report also
+// sees the session key change it calls for (IEEE 1815-2012 clause
+// 5.1.1.1.2 Rule 2 step 1).
+func (p *procState) report(iin app.IIN, restart, rekey bool, key []byte) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.iin = iin
+	if !restart {
+		return
+	}
 	p.restartAt = time.Now()
 	if rekey {
 		p.rekey, p.rekeyKey = true, key
 	}
-	p.mu.Unlock()
 }
 
 // lastRestart returns when the latest report of a restart was received,
@@ -117,6 +124,21 @@ func (p *procState) lastRestart() (at time.Time, rekey bool, key []byte) {
 	at, rekey, key = p.restartAt, p.rekey, p.rekeyKey
 	p.rekey, p.rekeyKey = false, nil
 	return at, rekey, key
+}
+
+// restartToClear reports whether the outstation's latest response
+// reports a restart (IIN1.7) and, when it does, takes the session key
+// change waiting for the restart procedure, as lastRestart does: whether
+// one is due, and the session key in use when it was reported.
+func (p *procState) restartToClear() (restart, rekey bool, key []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.iin.Has(app.IINDeviceRestart) {
+		return false, false, nil
+	}
+	rekey, key = p.rekey, p.rekeyKey
+	p.rekey, p.rekeyKey = false, nil
+	return true, rekey, key
 }
 
 // autoTimeSync returns the automatic time synchronization procedure of a
@@ -258,14 +280,16 @@ func (c *Client) hasRestartSteps() bool {
 func (c *Client) restartProcedure(ctx context.Context) error {
 	detected, rekey, key := c.proc.lastRestart()
 	o := c.opts
-	if rekey && sameKey(c.currentKey(), key) {
-		if err := c.changeSessionKeys(ctx); err != nil {
-			c.rekeySoon()
+	if rekey {
+		if err := c.restartKeyChange(ctx, key); err != nil {
 			return err
 		}
 	}
-	if o.autoClearRestart && c.proc.lastIIN().Has(app.IINDeviceRestart) {
-		if err := c.procedureStep("restart", "clear restart", c.ClearRestart(ctx)); err != nil {
+	if h := c.proc.beforeClear; h != nil {
+		h()
+	}
+	if o.autoClearRestart {
+		if err := c.clearRestartStep(ctx, "restart"); err != nil {
 			return err
 		}
 	}
@@ -287,6 +311,38 @@ func (c *Client) restartProcedure(ctx context.Context) error {
 		c.proc.setEnabled()
 	}
 	return nil
+}
+
+// restartKeyChange changes the session keys a restart calls for, unless
+// they were changed since it was reported: key is the session key in use
+// then. When the change fails, it is asked for again (rekeySoon).
+func (c *Client) restartKeyChange(ctx context.Context, key []byte) error {
+	if !sameKey(c.currentKey(), key) {
+		return nil
+	}
+	if err := c.changeSessionKeys(ctx); err != nil {
+		c.rekeySoon()
+		return err
+	}
+	return nil
+}
+
+// clearRestartStep clears IIN1.7 while the outstation's latest response
+// reports it. A restart reported since the procedure began that calls for
+// a session key change has it first: the WRITE that clears IIN1.7 never
+// precedes a session key change that is due (IEEE 1815-2012 clause
+// 5.1.1.1.2 Rule 2 step 1).
+func (c *Client) clearRestartStep(ctx context.Context, procedure string) error {
+	restart, rekey, key := c.proc.restartToClear()
+	if !restart {
+		return nil
+	}
+	if rekey {
+		if err := c.restartKeyChange(ctx, key); err != nil {
+			return err
+		}
+	}
+	return c.procedureStep(procedure, "clear restart", c.ClearRestart(ctx))
 }
 
 // procedureStep returns the error of a step that ends a procedure: an
