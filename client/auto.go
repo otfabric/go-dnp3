@@ -177,18 +177,26 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 // for.
 func (c *Client) onIIN(iin app.IIN) {
 	o := c.opts
-	c.proc.setIIN(iin)
+	restart := iin.Has(app.IINDeviceRestart) && c.hasRestartSteps()
 	// With secure authentication, IIN1.7 newly set calls for a session key
 	// change (IEEE 1815-2012 clause 7.5.4.2): the first step of the
 	// restart procedure, not a task of its own, so that the keys are set
-	// before IIN1.7 is cleared (clause 5.1.1.1.2 Rule 2).
+	// before IIN1.7 is cleared (clause 5.1.1.1.2 Rule 2). The report is
+	// recorded with the key change it calls for, one report at a time: a
+	// procedure that sees IIN1.7 also sees the key change that is due.
+	c.proc.reportMu.Lock()
 	rekey := c.restartRekey(iin)
+	var key []byte
+	if restart {
+		key = c.currentKey()
+	}
+	c.proc.report(iin, restart, rekey, key)
+	c.proc.reportMu.Unlock()
 	c.needTime.Store(iin.Has(app.IINNeedTime))
-	if iin.Has(app.IINDeviceRestart) && c.hasRestartSteps() {
+	if restart {
 		// IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 and Table 6-3 rows 4 and
 		// 8. A detection while the procedure is queued is answered by it:
 		// it works from the latest one.
-		c.proc.restarted(rekey, c.currentKey())
 		c.enqueue(task{name: "restart", run: c.restartProcedure})
 	}
 	if iin.Has(app.IINNeedTime) {
@@ -271,8 +279,8 @@ func (c *Client) runStartup(ctx context.Context) error {
 			return err
 		}
 	}
-	if c.opts.autoClearRestart && c.proc.lastIIN().Has(app.IINDeviceRestart) {
-		if err := c.startupStep("clear restart", c.ClearRestart(ctx)); err != nil {
+	if c.opts.autoClearRestart {
+		if err := c.clearRestartStep(ctx, "startup"); err != nil {
 			return err
 		}
 	}
