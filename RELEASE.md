@@ -1,5 +1,35 @@
 # go-dnp3 Releases
 
+## v1.20.0
+
+**Date:** 2026-12-04
+**Previous release:** v1.19.0
+
+The master's dual end point gives each source a fair share of the decisions of `WithDualEndpoint`'s `allow`. Of the 8 decisions that may be in progress at once, connections from one source (one IPv4 address, or one IPv6 /64 prefix) hold at most 2, and the last place is kept for the outstation's own address: the IP address given to `New`, or else that of the last connection the client dialled. Connections from one source whose decisions stall therefore no longer take every place, and the outstation's own connection is still decided. No exported identifier changes; the refusals change, which makes this a minor release (see Breaking).
+
+## Upgrading
+
+### Breaking
+
+- A connection to the dual end point is closed without asking `allow` while 2 decisions are in progress for its source: one IPv4 address (also when mapped into IPv6), or one IPv6 /64 prefix, whose addresses share the budget. Logged at warn level, `outstation connection refused: too many decisions of allow in progress for its address`, with `limit` 2. Before, one source could hold all 8.
+- The last of the 8 places is kept for the outstation's own address: a connection from any other address is closed while 7 decisions are in progress (logged as before, `outstation connection refused: too many decisions of allow in progress`, with `limit` 7). A connection from exactly the outstation's address may take any free place, beyond its source's share. The outstation's address is the IP address given to `New`, or, when `New` was given a host name, that of the last connection the client dialled; until the first dial succeeds there is none.
+- A connection whose remote address is not an IP address has no source: it counts against the places only.
+
+## Changes
+
+### Changed
+
+- client: the decisions of `allow` are counted per source as well (`maxDecisionsPerSource`, 2), and released with their place when `allow` returns or ends its goroutine; the place kept for the outstation is taken only by a connection from its address.
+
+### Tests
+
+- `TestDualEndpointDecisionsShareBySource`: eight connections from one address whose decisions stall, then a connection from another address, which is decided. Before the change: the ninth connection is closed without a decision.
+- `TestDualEndpointDecisionShareCounts`: 2 decisions per IPv4 address, the addresses of one IPv6 /64 counted together and another /64 apart, the last place for the outstation's address only, which is decided beyond its source's share, and no source counted afterwards.
+- `TestDualEndpointOutstationBeyondItsShare`, `TestDualEndpointLearnsTheOutstationsAddress` (the outstation's address from a host name, by the dialled connection), `TestSourceOf`.
+- `TestDualEndpointDecisionsBounded`: now 7 decisions for connections without the outstation's address.
+
+---
+
 ## v1.19.0
 
 **Date:** 2026-12-04

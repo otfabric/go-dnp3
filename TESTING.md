@@ -145,11 +145,12 @@ DNP-9, the staged `Database.Batch`), are not covered yet.
 
 | Row | Tests |
 |---|---|
-| C1 | `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked `SecurityEvents`, server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
+| C1 | `TestDualEndpointDecisionsShareBySource` (client: decisions of `allow` that stall for one address leave a decision for another), `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked `SecurityEvents`, server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
 | C2 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricBehindAutomaticPoll`, `TestRequestFromMetricsOfARequest`, `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError`, `TestRequestFromOnDecodeErrorOfADroppedResponse` (client); `TestOnFrameSentAfterSessionLock` (internal/channel). Missing: `Get` and `Update` inside `Database.Batch` (staged), `Restart` from `RestartHandler` (DNP-6) |
 | C3 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricsOfARequest` (client); `TestLoggerReadsStateOnAuthenticationPaths` (client: a logger that calls `State` under secure authentication) |
 | C4 | `TestCloseFromOnDisconnect` (internal/channel), `TestCloseConnectionsFromOnDisconnect` (server). Missing: `Close` from a callback without a self-wait (DNP-2; `TestHandlerStartsClose` pins `go Close()`) |
-| C5, C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
+| C5 | `TestDualEndpointDecisionsBounded`, `TestDualEndpointDecisionShareCounts`, `TestDualEndpointOutstationBeyondItsShare` (client: the decisions of `allow`, 8 in all, 2 per IPv4 address or IPv6 /64, the last place kept for the outstation's address). Missing: the other shared workers (DNP-5) |
+| C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
 | C7 | the late allow of `WithAuthorizer`: `TestAuthorizer_LateAllowRefuses` (server) |
 | C9 | not applicable: no persistence store |
 | C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestStreamWriteGoexitUnlocksWrites` (internal/channel); `TestDualEndpointDecisionsBounded` (client, `allow` off the accept loop); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |

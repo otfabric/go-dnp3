@@ -82,13 +82,17 @@ func TestDualEndpointAllowOffAcceptLoop(t *testing.T) {
 }
 
 // TestDualEndpointDecisionsBounded: at most maxDecisions calls of allow
-// are in progress; a connection that arrives meanwhile is closed without
+// are in progress, the last place kept for the outstation's own address;
+// a connection that arrives meanwhile is closed without
 // asking allow. An allow that ends its goroutine gives its place back, and
 // the next connection is decided again.
 func TestDualEndpointDecisionsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var conns, peers []net.Conn
-		for range maxDecisions + 1 {
+		// The connections have no IP address: the last place, kept for
+		// the outstation's own address, is not theirs.
+		const held = maxDecisions - 1
+		for range held + 1 {
 			c, p := net.Pipe()
 			conns, peers = append(conns, c), append(peers, p)
 		}
@@ -116,13 +120,13 @@ func TestDualEndpointDecisionsBounded(t *testing.T) {
 		c.mu.Unlock()
 		startAccept(c)
 		synctest.Wait()
-		if n := c.dual.decisions(); n != maxDecisions {
-			t.Fatalf("%d decisions in progress, want %d", n, maxDecisions)
+		if n := c.dual.decisions(); n != held {
+			t.Fatalf("%d decisions in progress, want %d", n, held)
 		}
-		if n := calls.Load(); n != maxDecisions {
-			t.Fatalf("allow called %d times, want %d", n, maxDecisions)
+		if n := calls.Load(); n != held {
+			t.Fatalf("allow called %d times, want %d", n, held)
 		}
-		if !closedByClient(peers[maxDecisions]) {
+		if !closedByClient(peers[held]) {
 			t.Fatal("the connection beyond the limit was not closed")
 		}
 		close(release) // every allow in progress ends its goroutine
@@ -130,7 +134,7 @@ func TestDualEndpointDecisionsBounded(t *testing.T) {
 		if n := c.dual.decisions(); n != 0 {
 			t.Fatalf("%d decisions in progress after allow ended", n)
 		}
-		for i := range maxDecisions {
+		for i := range held {
 			if !closedByClient(peers[i]) {
 				t.Fatalf("connection %d not closed after allow ended its goroutine", i)
 			}
