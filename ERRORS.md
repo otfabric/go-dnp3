@@ -87,7 +87,8 @@ repeated (Table 9-6).
 On the outstation, a connection ends with:
 
 - `ErrClosed` when its master is already connected over another
-  connection that answers a link status request (13.2.3.3);
+  connection that answers a link status request (13.2.3.3), or over UDP
+  and heard within the keep-alive interval and the link timeout;
 - `ErrConnectionLost`, "replaced by a new connection", for the old
   connection that did not answer it;
 - `ErrTimeout` when no master sent a frame within the keep-alive interval

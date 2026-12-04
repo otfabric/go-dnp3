@@ -88,7 +88,10 @@ type Session struct {
 	reasm     *transport.Reassembler
 	reasmDest link.Address // destination of the segments of the partial fragment
 
-	lastRx  atomic.Int64
+	lastRx atomic.Int64
+	// heard is when the last frame addressed to this station, not a
+	// broadcast, came from the peer (UnixNano); 0 before the first.
+	heard   atomic.Int64
 	queue   chan delivery
 	removed chan struct{}
 	rmOnce  sync.Once
@@ -126,6 +129,18 @@ func (s *Session) Remote() link.Address { return s.cfg.Remote }
 
 // Channel returns the channel of the session.
 func (s *Session) Channel() *Channel { return s.ch }
+
+// Heard returns when the last frame addressed to this station came from
+// the peer: a request, a confirmation or the answer to a keep-alive.
+// Broadcasts do not count: a master sends them to every outstation. It is
+// the zero time before the first such frame.
+func (s *Session) Heard() time.Time {
+	n := s.heard.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
 
 // Remove stops the session's goroutines; frames for its address pair are
 // then handed to Accept again.
@@ -438,7 +453,8 @@ func (s *Session) alive(ctx context.Context) error {
 
 // handleFrame processes a frame on the reader goroutine.
 func (s *Session) handleFrame(f link.Frame) {
-	s.lastRx.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	s.lastRx.Store(now)
 	log := s.ch.cfg.Log
 	if f.Dir == s.cfg.Master {
 		// Receivers should ignore the DIR bit (clause 9.2.4.1.3.1): the
@@ -450,6 +466,9 @@ func (s *Session) handleFrame(f link.Frame) {
 		return
 	}
 	broadcast := f.Dest.Broadcast()
+	if !broadcast {
+		s.heard.Store(now)
+	}
 	if broadcast && s.cfg.Master {
 		log.Debug("broadcast frame to a master ignored", "frame", f.String())
 		return

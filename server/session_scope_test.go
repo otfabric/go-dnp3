@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-dnp3/app"
@@ -231,68 +232,58 @@ func TestKeyStatusRequestOtherUserKeepsKSQ(t *testing.T) {
 
 // TestSessionWatcherBounded: the association watches its current session
 // with one goroutine. A master that alternates between a TCP connection
-// and a long-lived UDP socket does not add one per switch.
+// and a long-lived UDP socket does not add one per switch. Each TCP
+// connection comes once the master has been silent on UDP for the
+// keep-alive interval and the link timeout, so that it takes over.
 func TestSessionWatcherBounded(t *testing.T) {
-	srv, err := New(WithMasters(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = srv.ServeUDP(pc) }()
-	go func() { _ = srv.Serve(l) }()
-	uconn, err := net.Dial("udp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	usess, in := udpMaster(t, uconn)
-	seq := uint8(0)
-	read := func() {
-		t.Helper()
-		seq = app.NextSeq(seq)
-		b, _ := req(seq, app.FuncRead, app.ClassHeaders(0)...).Encode()
-		if err := usess.Send(context.Background(), b); err != nil {
-			t.Fatal(err)
-		}
-		recvResponse(t, in)
-	}
-	a := srv.association(1)
-	current := func() *channel.Session {
-		return onAssoc(t, a, func() *channel.Session { return a.sess })
-	}
-	wait := func(what string, cond func() bool) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for !cond() {
-			if time.Now().After(deadline) {
-				t.Fatal(what)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	read()
-	const cycles = 20
-	for range cycles {
-		c, err := net.Dial("tcp", l.Addr().String())
+	synctest.Test(t, func(t *testing.T) {
+		const keepAlive, timeout = 10 * time.Second, time.Second
+		srv, err := New(WithMasters(1), WithLink(Link{KeepAlive: keepAlive, Timeout: timeout}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		wait("TCP connection not taken", func() bool { s := current(); return s != nil && !s.Channel().Datagram() })
-		_ = c.Close()
-		wait("TCP connection not forgotten", func() bool { return current() == nil })
+		pc := newPacketConn()
+		served := make(chan struct{})
+		go func() { defer close(served); _ = srv.ServeUDP(pc) }()
+		m := newDatagramMaster(t, pc)
+		seq := uint8(0)
+		read := func() {
+			t.Helper()
+			seq = app.NextSeq(seq)
+			m.poll(seq)
+		}
+		a := srv.association(1)
+		current := func() *channel.Session {
+			synctest.Wait()
+			return onAssoc(t, a, func() *channel.Session { return a.sess })
+		}
 		read()
-		wait("UDP session not taken", func() bool { s := current(); return s != nil && s.Channel().Datagram() })
-		wait("watchers not bounded", func() bool { return a.watchers.Load() == 1 })
-	}
-	_ = srv.Close()
-	wait("watchers left after Close", func() bool { return a.watchers.Load() == 0 })
+		const cycles = 20
+		for i := range cycles {
+			time.Sleep(keepAlive + 2*timeout)
+			p := dialStream(t, srv, 51000+i)
+			if s := current(); s == nil || s.Channel().Datagram() {
+				t.Fatal("TCP connection not taken")
+			}
+			_ = p.conn.Close()
+			if current() != nil {
+				t.Fatal("TCP connection not forgotten")
+			}
+			read()
+			if s := current(); s == nil || !s.Channel().Datagram() {
+				t.Fatal("UDP session not taken")
+			}
+			if n := a.watchers.Load(); n != 1 {
+				t.Fatalf("%d watchers, want 1", n)
+			}
+		}
+		_ = srv.Close()
+		<-served
+		synctest.Wait()
+		if n := a.watchers.Load(); n != 0 {
+			t.Fatalf("%d watchers left after Close", n)
+		}
+	})
 }
 
 // TestUnsolicitedTakesOneFragment: an unsolicited response is one

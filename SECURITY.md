@@ -34,6 +34,7 @@ Plain DNP3 carries no authentication and no encryption: anyone who can reach an 
 - **Keep plain DNP3 traffic on isolated, trusted networks**; never expose port 20000 to the Internet
 - **Use TLS across untrusted networks** (`client.WithTLS`, `server.WithTLS`), or put a VPN or secured gateway in front of the outstation
 - **Restrict the masters** an outstation answers with `server.WithMasters`. A link address is not an authentication: it only keeps a misconfigured master out
+- **A master on UDP keeps its association while it is heard.** When an outstation serves TCP and UDP, a stream connection with the link address of a master that was heard on its UDP socket within the keep-alive interval and the link timeout (`server.Link`) is closed; it takes over the association only once that master is silent. On the UDP socket itself a datagram from another address still takes over: `server.WithMasterIPs` and `ServeUDPFixed` limit who may send
 
 ### Restricting the addresses a station connects to
 
