@@ -29,8 +29,14 @@ import (
 //     priority on the creation of TCP connections.
 //
 // allow, when not nil, validates the outstation's address (clause
-// 13.2.3.1.4 b): a connection from an address it refuses is closed. The
-// end point listens from the first Connect; Close closes l. With WithTLS,
+// 13.2.3.1.4 b): a connection from an address it refuses is closed. It is
+// called on a goroutine of its own for each connection, not on the end
+// point's accept loop, so calls may overlap and allow must be safe for
+// concurrent use. At most 8 decisions are in progress at once: a
+// connection that arrives while 8 are is closed at once, without asking
+// allow. Close waits for the decisions in progress, and a connection allow
+// accepts after Close is closed. The end point listens from the first
+// Connect; Close closes l. With WithTLS,
 // give a listener of tls.NewListener: the client is the TLS server of the
 // connections it takes. WithStream excludes the option.
 //
@@ -45,6 +51,10 @@ func WithDualEndpoint(l net.Listener, allow func(net.Addr) bool) Option {
 		return nil
 	}
 }
+
+// maxDecisions bounds the calls of WithDualEndpoint's allow in progress at
+// once.
+const maxDecisions = 8
 
 // dualEndpoint holds the listening side of WithDualEndpoint.
 type dualEndpoint struct {
@@ -63,6 +73,10 @@ type dualEndpoint struct {
 	// in use, waiting to be taken.
 	queued net.Conn
 	closed bool
+	// deciding counts the calls of allow in progress, at most
+	// maxDecisions: each holds a place from before it starts until it
+	// returns or ends its goroutine.
+	deciding int
 }
 
 // woken returns the channel a reconnect wait selects on: never ready
@@ -156,12 +170,13 @@ func (d *dualEndpoint) release() {
 }
 
 // accept takes the connections the outstation establishes, until l is
-// closed.
+// closed. It calls the application's listener; allow runs on goroutines of
+// its own (decide).
 //
-// When the listener or allow ends the goroutine (runtime.Goexit) instead
-// of returning, the connection in hand is closed and the loop goes on in
-// a new goroutine after a pause, which the client's WaitGroup counts
-// before this one ends.
+// When the listener ends the goroutine (runtime.Goexit) instead of
+// returning, the connection in hand is closed and the loop goes on in a
+// new goroutine after a pause, which the client's WaitGroup counts before
+// this one ends.
 func (d *dualEndpoint) accept() {
 	defer d.c.wg.Done()
 	returned := false
@@ -191,9 +206,8 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 	var delay time.Duration
 	for {
 		*inHand = nil
-		// The listener and allow are the application's: an Accept that does
-		// not return normally is an Accept error, an allow that does not
-		// refuses the connection.
+		// The listener is the application's: an Accept that does not return
+		// normally is an Accept error.
 		conn, err := logx.Call(d.c.log, "net.Listener.Accept", d.l.Accept)
 		if err != nil {
 			d.mu.Lock()
@@ -214,34 +228,99 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 		delay = 0
 		*inHand = conn
 		remote := conn.RemoteAddr()
-		if d.allow != nil && !d.allowed(remote) {
-			d.c.log.Warn("outstation connection refused: address not allowed", "remote_addr", remote.String())
-			_ = conn.Close()
+		if d.allow != nil {
+			// allow is the application's and may take its time: it is
+			// asked on a goroutine of its own, so that the next connection
+			// is accepted meanwhile.
+			*inHand = nil
+			d.startDecision(conn, remote)
 			continue
 		}
-		d.mu.Lock()
-		switch {
-		case d.closed:
-			d.mu.Unlock()
-			_ = conn.Close()
-			continue
-		case d.inUse:
-			// Only one connection to the same device at a time (clause
-			// 13.2.3.1.3; Figure 13-7, "reject S'IN").
-			d.mu.Unlock()
-			d.c.log.Warn("outstation connection refused: already connected", "remote_addr", remote.String())
-			_ = conn.Close()
-			continue
-		}
-		old := d.queued
-		d.queued = conn
-		*inHand = nil
-		d.mu.Unlock()
-		if old != nil {
-			_ = old.Close() // the newer connection replaces one not yet taken
-		}
-		d.c.takeIncoming()
+		d.offer(conn, remote, inHand)
 	}
+}
+
+// startDecision asks allow about conn on a goroutine of its own, which the
+// client's WaitGroup counts, or closes conn when the end point is closed
+// or maxDecisions calls of allow are in progress.
+func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
+	d.mu.Lock()
+	switch {
+	case d.closed:
+		d.mu.Unlock()
+		_ = conn.Close()
+		return
+	case d.deciding >= maxDecisions:
+		d.mu.Unlock()
+		d.c.log.Warn("outstation connection refused: too many decisions of allow in progress",
+			"remote_addr", remote.String(), "limit", maxDecisions)
+		_ = conn.Close()
+		return
+	}
+	d.deciding++
+	// The accept loop is counted in the WaitGroup while it runs: this Add
+	// is not one from zero, and Close's Wait sees it.
+	d.c.wg.Add(1)
+	d.mu.Unlock()
+	go d.decide(conn, remote)
+}
+
+// decide asks allow about conn and offers the connection it accepts. An
+// allow that does not return normally refuses it; one that ends the
+// goroutine (runtime.Goexit) refuses it too, and is logged. Either way the
+// place among maxDecisions is given back.
+func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr) {
+	defer d.c.wg.Done()
+	returned := false
+	defer func() {
+		d.mu.Lock()
+		d.deciding--
+		d.mu.Unlock()
+		if !returned {
+			_ = conn.Close()
+			d.c.log.Error("callback ended its goroutine: outstation connection refused",
+				"remote_addr", remote.String(), "error", dnp3.ErrCallbackExited)
+		}
+	}()
+	ok := d.allowed(remote)
+	returned = true
+	if !ok {
+		d.c.log.Warn("outstation connection refused: address not allowed", "remote_addr", remote.String())
+		_ = conn.Close()
+		return
+	}
+	d.offer(conn, remote, nil)
+}
+
+// offer queues a connection of the outstation for the client to take,
+// unless the end point is closed or a connection is in use, and closes it
+// then. *inHand, when inHand is not nil, is set to nil once the
+// connection is queued.
+func (d *dualEndpoint) offer(conn net.Conn, remote net.Addr, inHand *net.Conn) {
+	d.mu.Lock()
+	switch {
+	case d.closed:
+		d.mu.Unlock()
+		_ = conn.Close()
+		return
+	case d.inUse:
+		// Only one connection to the same device at a time (clause
+		// 13.2.3.1.3; Figure 13-7, "reject S'IN").
+		d.mu.Unlock()
+		d.c.log.Warn("outstation connection refused: already connected", "remote_addr", remote.String())
+		_ = conn.Close()
+		return
+	}
+	old := d.queued
+	d.queued = conn
+	if inHand != nil {
+		*inHand = nil
+	}
+	d.mu.Unlock()
+	if old != nil {
+		_ = old.Close() // the newer connection replaces one not yet taken
+	}
+	d.c.takeIncoming()
 }
 
 // allowed is allow, false when allow does not return normally.

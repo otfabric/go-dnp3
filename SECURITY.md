@@ -19,10 +19,10 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 | Version | Supported |
 |---------|-----------|
+| 1.19.x | Yes |
 | 1.18.x | Yes |
-| 1.17.x | Yes |
-| 1.4.x – 1.16.x | No: upgrade to 1.18.x |
-| 1.0.x – 1.3.x | No: upgrade to 1.18.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
+| 1.4.x – 1.17.x | No: upgrade to 1.19.x |
+| 1.0.x – 1.3.x | No: upgrade to 1.19.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
 | 0.x | No |
 
 ## Security Considerations
@@ -64,7 +64,7 @@ The application enforces its own admission and access rules at the library's bou
 | `server.WithAuthorizer` | every request of a function code the outstation serves, before anything of it is carried out | the master's association: that master's requests, confirmations and unsolicited responses wait, the other masters go on | its association and its connection's place | one request |
 | `Handler.Select`, `Handler.Operate`, `RestartHandler.Restart`, `ApplicationHandler`, `WriteHandler`, `AttributeSetWriteHandler`, `FileServer` | the operation itself, with the status or IIN bits the standard defines for it | the master's association | as above | the operation |
 | `client.WithAllowedFunctions` (table) | the function codes the master sends, automatic requests included | the caller's goroutine | nothing | each request |
-| `client.WithDualEndpoint`'s `allow` | admission of an outstation's connection to the master, by address (clause 13.2.3.1.4 b) | the dual end point's accept loop | nothing | the connection |
+| `client.WithDualEndpoint`'s `allow` | admission of an outstation's connection to the master, by address (clause 13.2.3.1.4 b) | a goroutine of its own per connection, at most 8 at once; beyond that a connection is closed without a decision | one of the 8 places | the connection |
 
 `WithAuthorizer` in detail (its doc comment has the full contract):
 
@@ -137,7 +137,7 @@ The library bounds what a peer can make it hold:
 
 Application code the library calls (handlers, the file server, metrics, the logger, streams, listeners, dialers, stream openers, `tls.Config` callbacks, the function of `Database.Batch`, the readers and writers of file transfers) that does not return normally is recovered where the library calls it and logged with its stack (`callback did not return normally`, or the error entries of the handlers in [OBSERVABILITY.md](OBSERVABILITY.md)). The request, connection attempt or transfer in hand fails or goes unanswered; the other associations and channels, and the process, go on. The logged `value` is what the code ended with: keep secrets out of it.
 
-Code that calls `runtime.Goexit`, which `recover` does not see, is handled by deferred cleanup on the goroutines the library owns: on an association's goroutine the request in hand goes unanswered and the association goes on (`EventCallbackExited`); in a `tls.Config` callback of an accepted connection's handshake the connection is closed and its `WithMaxConnections` place given back; on a channel's reader or session goroutine (a stream, metrics) the connection is closed with `dnp3.ErrCallbackExited`; in the master's `Handler` the notice in hand is lost and delivery goes on; in the dual end point's `allow` or listener the connection in hand is closed and accepting goes on; in a `Dialer` or `StreamOpener` during a reconnection the client is left disconnected with `dnp3.ErrCallbackExited`. A `Goexit` on a goroutine of the application's (the caller of `Serve`, `DialAndServe` or a request method) ends that goroutine, as it would anywhere.
+Code that calls `runtime.Goexit`, which `recover` does not see, is handled by deferred cleanup on the goroutines the library owns: on an association's goroutine the request in hand goes unanswered and the association goes on (`EventCallbackExited`); in a `tls.Config` callback of an accepted connection's handshake the connection is closed and its `WithMaxConnections` place given back; on a channel's reader or session goroutine (a stream, metrics) the connection is closed with `dnp3.ErrCallbackExited`; in the master's `Handler` the notice in hand is lost and delivery goes on; in the dual end point's `allow` the connection is refused and its place among the 8 decisions given back, in its listener the connection in hand is closed and accepting goes on; in a `Dialer` or `StreamOpener` during a reconnection the client is left disconnected with `dnp3.ErrCallbackExited`. A `Goexit` on a goroutine of the application's (the caller of `Serve`, `DialAndServe` or a request method) ends that goroutine, as it would anywhere.
 
 ### File Transfer
 

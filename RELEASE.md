@@ -1,21 +1,44 @@
 # go-dnp3 Releases
 
-## v1.18.2
+## v1.19.0
 
 **Date:** 2026-12-04
 **Previous release:** v1.18.1
 
-Deadlock fixes from the policy 1.8 review of go-dnp3 (otfabric/engineering `audit/reviews/policy-1.8/go-dnp3.md`), priority P0: application code the library called while holding one of its own locks could deadlock the master, a connection's close, or the outstation's database. The library now calls the master's metrics after releasing its turn and its send lock, a channel's `Stream.Close` and `OnDisconnect` after the `sync.Once` that picks the first close, and the master's secure authentication log entries after its state lock; a `Database.Batch` function that ends its goroutine no longer leaves the database locked. No exported identifier changes, and no documented contract changes: `Batch` now does what its documentation said.
+This release folds in the fixes prepared as v1.18.2, which was not released, from the policy 1.8 review of go-dnp3 (otfabric/engineering `audit/reviews/policy-1.8/go-dnp3.md`). Two kinds of change:
+
+- The fix for GHSA-73cp-hfqh-r7hr. The master's dual end point no longer calls `WithDualEndpoint`'s `allow` on its accept loop. Each decision runs on a goroutine of its own, at most 8 at once, so a decision that takes its time no longer holds up the connections that arrive after it.
+- Deadlock fixes, priority P0. Application code the library called while holding one of its own locks could deadlock the master, a connection's close, a connection's writes, or the outstation's database. The library now calls:
+  - the master's metrics after it releases its turn and its send lock;
+  - a channel's `Stream.Close` and `OnDisconnect` after the `sync.Once` that picks the first close;
+  - the master's secure authentication log entries after it releases its state lock.
+
+  A `Database.Batch` function that ends its goroutine no longer leaves the database locked.
+
+Changing how `allow` is called makes this a minor release (see Breaking). No exported identifier changes.
 
 What this release closes, mitigates and leaves open, by finding of the review:
 
+- **DNP-5, the dual end point's `allow` (GHSA-73cp-hfqh-r7hr), closed:** `allow` runs off the accept loop, bounded at 8 decisions and counted. A connection that arrives at the bound is refused. Open: DNP-5's other shared workers, the server's accept loop (`SecurityEvents` of refusals) and a connection's reader (metrics, logger), have no bounded delivery yet. A metric or logger that blocks there still holds that goroutine.
 - **DNP-1, mitigated (containment):** a `Batch` function that calls `runtime.Goexit` leaves the database unlocked. The function still runs with the database's write lock held: a function that calls `Database.Get` or `Update`, or waits for a master's READ, still deadlocks the outstation (documented on `Batch`). The staged `Batch` with the function outside the lock is a later minor release with migration notes.
 - **DNP-3, closed:** a `Close` from `OnDisconnect` or a blocking `Stream.Close` no longer waits in the channel's `sync.Once`. `CloseConnections` from `OnDisconnect` returns. Not closed by it: `Server.Close` (with `Serve`) and `Client.Close` called synchronously from `OnDisconnect` on the connection's reader still wait for that reader; that is DNP-2, open: call `go Close()` there.
-- **DNP-4, closed:** a request made from a client metric, `OnLateResponse` or `OnTaskDropped` no longer waits on a lock its own goroutine holds, and an application request waits for the send lock only within its context. A metric that blocks still holds the goroutine it runs on (DNP-5, open): a request from `OnFragmentReceived` or `OnDecodeError` cannot be answered while it holds the session goroutine and ends with its context or `dnp3.ErrTimeout`.
+- **DNP-4, closed:** a request made from a client metric, `OnLateResponse` or `OnTaskDropped` no longer waits on a lock its own goroutine holds, and an application request waits for the send lock only within its context. A metric that blocks still holds the goroutine it runs on (DNP-5, open for the reader): a request from `OnFragmentReceived` or `OnDecodeError` cannot be answered while it holds the session goroutine and ends with its context or `dnp3.ErrTimeout`.
 - **DNP-9, the `c.mu` part closed:** a logger that reads `Client.State` no longer deadlocks the master on an authentication failure or an outstation restart under secure authentication. Open: the logger still runs under the master's turn and send lock, the session's send lock and the server's listener close (DNP-9, the rest).
-- Open, not touched here: DNP-2, DNP-5, DNP-6, DNP-7, DNP-8, DNP-10. The policy pin stays at 1.7.
+- Open, not touched here: DNP-2, DNP-6, DNP-7, DNP-8, DNP-10, and DNP-5 apart from `allow`. The policy pin stays at 1.7.
+
+## Upgrading
+
+### Breaking
+
+- `WithDualEndpoint`'s `allow` may now be called for several connections at once, from goroutines other than the accept loop: make it safe for concurrent use. Before, the calls never overlapped.
+- While 8 decisions are in progress, a connection that arrives is closed without asking `allow` (logged at warn level, `outstation connection refused: too many decisions of allow in progress`). Before, it waited in the listener's queue.
+- `Client.Close` waits for the decisions in progress, as it waited for the one on the accept loop before; a connection `allow` accepts after `Close` began is closed.
 
 ## Changes
+
+### Changed
+
+- client: `allow` runs on a goroutine of its own per connection, counted by the client's `WaitGroup`, at most `maxDecisions` (8) at once; the place is held until `allow` returns or ends its goroutine. An `allow` that ends its goroutine (`runtime.Goexit`) refuses the connection and gives its place back; one that panics refuses it, as before.
 
 ### Fixed
 
@@ -27,6 +50,9 @@ What this release closes, mitigates and leaves open, by finding of the review:
 
 ### Tests
 
+- `TestDualEndpointAllowOffAcceptLoop`: while `allow` decides about one connection, the next is accepted, decided and queued. Before the change: the second connection is not accepted until the first decision returns.
+- `TestDualEndpointDecisionsBounded`: 8 decisions in progress, the ninth connection closed without a decision; decisions that end their goroutine give their places back, and the next connection is decided.
+- `TestDualEndpointAllowAfterClose`: `Close` waits for a decision in progress; the connection allowed after `Close` began is closed, not queued.
 - `TestBatchGoexitUnlocksDatabase` (C10): a `Batch` function ends its goroutine while a master's READ waits; the READ is answered, the database is unlocked, no event is reported, the exit is logged. Before the fix: the READ is never answered.
 - `TestCloseFromOnDisconnect` (C4), `TestCloseConnectionsFromOnDisconnect` (C4), `TestBlockingStreamCloseHoldsNoOtherCloser` (C1): `Close` and `CloseConnections` from `OnDisconnect` return and leave no goroutine (synctest); a second `Close` returns while the application's `Stream.Close` blocks. Before the fix: each waits for ever.
 - `TestRequestFromOnFragmentReceived` (C2, C3; the self-deadlock on the send lock), `TestBlockedMetricDoesNotHoldRequestPastItsContext` and `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (C1; the turn and send-lock inversion), `TestRequestFromMetricBehindAutomaticPoll` (C2): the four scenarios of the deterministic reproduction of DNP-4, in a synctest bubble with barriers in the application's callbacks, public API only. Before the fix: the nested request waits for ever and `Close` does not return, or the poll overruns its deadline.
@@ -37,6 +63,8 @@ What this release closes, mitigates and leaves open, by finding of the review:
 
 ### Docs
 
+- `WithDualEndpoint`, API.md, SECURITY.md (decision points; `runtime.Goexit`), OBSERVABILITY.md: where `allow` runs, the limit of 8, and what `Close` waits for.
+- SECURITY.md: 1.19.x and 1.18.x supported.
 - `dnp3.Metrics`, `ClientMetrics.OnLateResponse`, `OnTaskDropped`, OBSERVABILITY.md: no library lock is held across the metrics; which goroutine a method holds, what a request from it can expect, and `go Close()` from `OnDisconnect`.
 - `Database.Batch`: a function that ends its goroutine; the function must not call the `Database`.
 - TESTING.md: the callback regression rows (C1 to C12) these tests cover, and those still missing.

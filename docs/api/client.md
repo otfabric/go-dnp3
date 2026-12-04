@@ -690,7 +690,7 @@ WithDualEndpoint makes the client a TCP dual end point (IEEE 1815-2012 clause 13
   - A connection the outstation establishes while the client has none is used: at once when the client is idle or waits to reconnect, and by a Connect in progress when its own dial fails.
   - One that arrives while the client is connected is closed. So is one that arrives while the client's own dial succeeds: the master has priority on the creation of TCP connections.
 
-allow, when not nil, validates the outstation's address (clause 13.2.3.1.4 b): a connection from an address it refuses is closed. The end point listens from the first Connect; Close closes l. With WithTLS, give a listener of tls.NewListener: the client is the TLS server of the connections it takes. WithStream excludes the option.
+allow, when not nil, validates the outstation's address (clause 13.2.3.1.4 b): a connection from an address it refuses is closed. It is called on a goroutine of its own for each connection, not on the end point's accept loop, so calls may overlap and allow must be safe for concurrent use. At most 8 decisions are in progress at once: a connection that arrives while 8 are is closed at once, without asking allow. Close waits for the decisions in progress, and a connection allow accepts after Close is closed. The end point listens from the first Connect; Close closes l. With WithTLS, give a listener of tls.NewListener: the client is the TLS server of the connections it takes. WithStream excludes the option.
 
 	l, _ := net.Listen("tcp", ":20000")
 	c, err := client.New("192.0.2.10:20000", client.WithDualEndpoint(l, nil))

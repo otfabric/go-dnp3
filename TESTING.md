@@ -138,7 +138,7 @@ bubble, never for a sleep.
 ## Callback regression evidence
 
 The rows C1 to C12 of otfabric/engineering `standards/concurrency.md` that
-the tests hold for the priority P0 fixes of the policy 1.8 review (v1.18.2).
+the tests hold for the priority P0 fixes of the policy 1.8 review (v1.19.0).
 The repository's policy pin stays at 1.7: the rows marked missing, and the
 open findings of the review (DNP-2, DNP-5 to DNP-8, DNP-10, the rest of
 DNP-9, the staged `Database.Batch`), are not covered yet.
