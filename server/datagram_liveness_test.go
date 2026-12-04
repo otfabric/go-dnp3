@@ -371,3 +371,201 @@ func TestStreamGetsNothingMeantForDatagramMaster(t *testing.T) {
 		p.noUserData()
 	})
 }
+
+// broadcastNoise sends a REQUEST_LINK_STATUS to the broadcast address with
+// the master's link address from the master's UDP address every second,
+// until the test ends: frames that anyone can send with that source
+// address. It returns the number sent so far.
+func broadcastNoise(t *testing.T, pc *packetConn, from net.Addr) func() int {
+	t.Helper()
+	stop := make(chan struct{})
+	sent := make(chan int, 1)
+	sent <- 0
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Second):
+			}
+			select {
+			case pc.in <- packet{encodeFrames(t, link.Frame{Dir: true, Function: link.PrimaryRequestLinkStatus, Dest: link.BroadcastNoConfirm, Src: 1}), from}:
+			case <-stop:
+				return
+			}
+			sent <- <-sent + 1
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+	return func() int { n := <-sent; sent <- n; return n }
+}
+
+// linkResponder answers the outstation's keep-alives for the master on pc
+// while answering is set, counts them, and passes the master's other
+// fragments on to fragments.
+type linkResponder struct {
+	answering chan bool // holds the current setting
+	probes    chan int  // holds the number of keep-alives received
+	fragments chan *app.Fragment
+}
+
+func respondLinks(t *testing.T, m *datagramMaster, answer bool) *linkResponder {
+	t.Helper()
+	r := &linkResponder{answering: make(chan bool, 1), probes: make(chan int, 1), fragments: make(chan *app.Fragment, 64)}
+	r.answering <- answer
+	r.probes <- 0
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			var p packet
+			select {
+			case p = <-m.pc.out:
+			case <-stop:
+				return
+			}
+			f, _, err := link.Decode(p.b)
+			if err != nil {
+				continue
+			}
+			if f.Function == link.PrimaryUnconfirmedUserData {
+				if frag, err := app.Decode(f.Data[1:]); err == nil {
+					r.fragments <- frag
+				}
+				continue
+			}
+			if f.Function == link.PrimaryRequestLinkStatus {
+				r.probes <- <-r.probes + 1
+				a := <-r.answering
+				r.answering <- a
+				if a {
+					select {
+					case m.pc.in <- packet{encodeFrames(t, link.Frame{Dir: true, Function: link.SecondaryLinkStatus, Dest: 10, Src: 1}), m.addr}:
+					case <-stop:
+						return
+					}
+				}
+			}
+		}
+	}()
+	return r
+}
+
+func (r *linkResponder) probed() int { n := <-r.probes; r.probes <- n; return n }
+
+// poll sends a READ of the internal indications and waits for its
+// response, which the responder passes on.
+func (r *linkResponder) poll(t *testing.T, m *datagramMaster, seq uint8) {
+	t.Helper()
+	m.send(readIIN(seq))
+	for {
+		select {
+		case f := <-r.fragments:
+			if f.Function == app.FuncResponse && f.Control.Seq == seq {
+				return
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no response to poll %d over UDP", seq)
+		}
+	}
+}
+
+// TestDatagramMasterLiveDespiteBroadcastNoise: a master on UDP that polls
+// every 5 minutes, far less often than the keep-alive interval, while
+// broadcasts with its addresses arrive every second. The broadcasts do not
+// delay the outstation's keep-alive: the master is asked every interval,
+// answers, and stays connected, so a stream connection at any time is
+// closed and the master's polls are answered.
+func TestDatagramMasterLiveDespiteBroadcastNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const keepAlive, timeout = 10 * time.Second, time.Second
+		srv := newSyncServer(t, WithMasters(1), WithLink(Link{KeepAlive: keepAlive, Timeout: timeout}))
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		m := newDatagramMaster(t, pc)
+		r := respondLinks(t, m, true)
+		r.poll(t, m, 1)
+		noise := broadcastNoise(t, pc, m.addr)
+
+		for i := range 3 {
+			start := time.Now()
+			for j, at := range []time.Duration{keepAlive + timeout/2, time.Minute, 4*time.Minute + 50*time.Second} {
+				time.Sleep(time.Until(start.Add(at)))
+				p := dialStream(t, srv, 52000+10*i+j)
+				synctest.Wait()
+				p.rejected()
+				p.noUserData()
+			}
+			time.Sleep(time.Until(start.Add(5 * time.Minute)))
+			r.poll(t, m, uint8(i+2))
+		}
+		if n := noise(); n < 899 {
+			t.Errorf("%d broadcasts sent, want one a second", n)
+		}
+		if n := r.probed(); n < 60 {
+			t.Errorf("%d keep-alives in 15 minutes, want one per interval of silence", n)
+		}
+	})
+}
+
+// TestStreamTakesOverFromSilentMasterDespiteBroadcastNoise: the same
+// broadcasts every second, and a master that answers the keep-alive for
+// two minutes and then no longer does. It counts as connected until its
+// last answer is older than the keep-alive interval and the link timeout;
+// then a stream connection takes the association and is answered.
+func TestStreamTakesOverFromSilentMasterDespiteBroadcastNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const keepAlive, timeout = 10 * time.Second, time.Second
+		srv := newSyncServer(t, WithMasters(1), WithLink(Link{KeepAlive: keepAlive, Timeout: timeout}))
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		m := newDatagramMaster(t, pc)
+		r := respondLinks(t, m, true)
+		r.poll(t, m, 1)
+		broadcastNoise(t, pc, m.addr)
+
+		time.Sleep(time.Minute)
+		early := dialStream(t, srv, 53000)
+		synctest.Wait()
+		early.rejected()
+		time.Sleep(time.Minute)
+
+		// The master stops answering. Its last answer is at most one
+		// keep-alive interval old: it still counts as connected.
+		<-r.answering
+		r.answering <- false
+		stopped, asked := time.Now(), r.probed()
+		p := dialStream(t, srv, 53001)
+		synctest.Wait()
+		p.rejected()
+
+		a := srv.association(1)
+		for i := 2; ; i++ {
+			time.Sleep(time.Second)
+			p := dialStream(t, srv, 53000+i)
+			synctest.Wait()
+			select {
+			case <-p.done:
+				if time.Since(stopped) > keepAlive+2*timeout {
+					t.Fatalf("still rejected %v after the master's last answer could have come", time.Since(stopped))
+				}
+				continue
+			default:
+			}
+			if cur := onAssoc(t, a, func() bool { return a.sess != nil && !a.sess.Channel().Datagram() }); !cur {
+				t.Fatal("open stream connection is not the master's current one")
+			}
+			if waited := time.Since(stopped); waited <= timeout {
+				t.Fatalf("taken %v after the master stopped answering, within the link timeout", waited)
+			}
+			p.write(requestFrame(t, 10, readIIN(9)))
+			if f := p.response(); f.Control.Seq != 9 {
+				t.Fatalf("response %s", f)
+			}
+			break
+		}
+		if r.probed() <= asked {
+			t.Error("the silent master was not asked with a keep-alive")
+		}
+	})
+}

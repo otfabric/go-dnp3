@@ -286,7 +286,11 @@ defines no coding for it.
   and when disabled, plus `Link.Timeout` times `Link.Retries` + 1): a
   TCP or other stream connection with its address is closed meanwhile, and
   takes over only once the master is silent. A master that moves from UDP
-  to TCP is taken after that time.
+  to TCP is taken after that time. On UDP the keep-alive interval runs
+  from the last frame addressed to the outstation alone: broadcasts, whose
+  source address anyone can give, do not postpone the keep-alive, so a
+  master that polls less often than the interval is asked every interval
+  and stays connected by its answers.
 - **The master drops broadcast frames it receives**: clauses 4 to 6 define
   broadcast only for requests to outstations.
 - **The link layer's primary role is minimal**: it resets the link with

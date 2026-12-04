@@ -51,6 +51,10 @@ type SessionConfig struct {
 	// A peer that does not answer closes the channel, except on a
 	// datagram channel, which has no connection to close: there the
 	// failure is logged and the socket keeps serving. Zero disables it.
+	// On a stream any frame received ends the idle time; on a datagram
+	// channel only one addressed to this station alone (see Heard): a
+	// datagram's source address is not checked by anything, and a
+	// broadcast from it does not show that the peer is there.
 	KeepAlive time.Duration
 
 	// MaxFragment is the largest fragment reassembled; zero means
@@ -188,7 +192,7 @@ func (s *Session) serve() {
 				s.cfg.OnFragment(d.frag, d.dest)
 			}
 		case <-keepAlive:
-			idle := time.Since(time.Unix(0, s.lastRx.Load()))
+			idle := time.Since(time.Unix(0, s.idleSince()))
 			if idle < s.cfg.KeepAlive || probing {
 				timer.Reset(max(s.cfg.KeepAlive-idle, time.Millisecond))
 				continue
@@ -221,6 +225,17 @@ func (s *Session) serve() {
 			return
 		}
 	}
+}
+
+// idleSince returns when the keep-alive's idle time started (UnixNano):
+// the last frame received on a stream; on a datagram channel the last
+// frame addressed to this station alone, 0 before the first, so that a
+// peer heard of only through broadcasts is asked.
+func (s *Session) idleSince() int64 {
+	if s.ch.datagram {
+		return s.heard.Load()
+	}
+	return s.lastRx.Load()
 }
 
 // drain delivers the fragments still queued. The reader has stopped by
