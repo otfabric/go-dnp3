@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -32,11 +33,23 @@ import (
 // 13.2.3.1.4 b): a connection from an address it refuses is closed. It is
 // called on a goroutine of its own for each connection, not on the end
 // point's accept loop, so calls may overlap and allow must be safe for
-// concurrent use. At most 8 decisions are in progress at once: a
-// connection that arrives while 8 are is closed at once, without asking
-// allow. Close waits for the decisions in progress, and a connection allow
-// accepts after Close is closed. The end point listens from the first
-// Connect; Close closes l. With WithTLS,
+// concurrent use. At most 8 decisions are in progress at once, and each
+// source has a share of them: one at a time for connections from one IPv4
+// address, or from one IPv6 /64 prefix (the addresses of one /64 share
+// one budget). The last of the 8 places is kept for the outstation's own
+// address: the IP address given to New, or else that of the last
+// connection the client dialled. A connection from exactly that address
+// may take any free place, beyond its source's share. Until the client has
+// dialled once (New given a host name), or when the outstation connects
+// from another address, its connection competes for the other 7 places,
+// which 7 sources with stalled decisions can fill. A connection that
+// arrives while its source holds its share, or while no place is free for
+// it, is closed at once, without asking allow;
+// connections from other sources are still decided. A connection whose
+// remote address is not an IP address has no source and counts against
+// the 8 only. Close waits for the decisions in progress, and a connection
+// allow accepts after Close is closed. The end point listens from the
+// first Connect; Close closes l. With WithTLS,
 // give a listener of tls.NewListener: the client is the TLS server of the
 // connections it takes. WithStream excludes the option.
 //
@@ -53,8 +66,13 @@ func WithDualEndpoint(l net.Listener, allow func(net.Addr) bool) Option {
 }
 
 // maxDecisions bounds the calls of WithDualEndpoint's allow in progress at
-// once.
-const maxDecisions = 8
+// once; maxDecisionsPerSource those for connections of one source
+// (sourceOf), except the outstation's own address, for which the last
+// place is kept.
+const (
+	maxDecisions          = 8
+	maxDecisionsPerSource = 1
+)
 
 // dualEndpoint holds the listening side of WithDualEndpoint.
 type dualEndpoint struct {
@@ -75,8 +93,13 @@ type dualEndpoint struct {
 	closed bool
 	// deciding counts the calls of allow in progress, at most
 	// maxDecisions: each holds a place from before it starts until it
-	// returns or ends its goroutine.
-	deciding int
+	// returns or ends its goroutine. decidingBy counts them by source.
+	deciding   int
+	decidingBy map[netip.Prefix]int
+	// expected is the IP address of the outstation: the one given to New,
+	// and then that of the client's last connection it dialled; not valid
+	// while New was given a host name and no dial succeeded.
+	expected netip.Addr
 }
 
 // woken returns the channel a reconnect wait selects on: never ready
@@ -114,6 +137,11 @@ func (d *dualEndpoint) open(ctx context.Context) (channel.Stream, net.Addr, erro
 			return nil, nil, dnp3.ErrClosed
 		}
 		d.inUse = true
+		if ip, ok := ipOf(conn.RemoteAddr()); ok {
+			// The outstation's address as dialled: its place among the
+			// decisions follows it (startDecision).
+			d.expected = ip
+		}
 		q := d.queued
 		d.queued = nil
 		d.mu.Unlock()
@@ -241,40 +269,64 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 }
 
 // startDecision asks allow about conn on a goroutine of its own, which the
-// client's WaitGroup counts, or closes conn when the end point is closed
-// or maxDecisions calls of allow are in progress.
+// client's WaitGroup counts, or closes conn when the end point is closed,
+// when no place among maxDecisions is free for it (the last is kept for
+// the outstation's own address), or when its source holds
+// maxDecisionsPerSource places.
 func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
+	src, hasSource := sourceOf(remote)
+	ip, _ := ipOf(remote)
 	d.mu.Lock()
+	outstation := d.expected.IsValid() && ip == d.expected
+	places := maxDecisions
+	if !outstation {
+		places--
+	}
 	switch {
 	case d.closed:
 		d.mu.Unlock()
 		_ = conn.Close()
 		return
-	case d.deciding >= maxDecisions:
+	case d.deciding >= places:
 		d.mu.Unlock()
 		d.c.log.Warn("outstation connection refused: too many decisions of allow in progress",
-			"remote_addr", remote.String(), "limit", maxDecisions)
+			"remote_addr", remote.String(), "limit", places)
+		_ = conn.Close()
+		return
+	case !outstation && hasSource && d.decidingBy[src] >= maxDecisionsPerSource:
+		d.mu.Unlock()
+		d.c.log.Warn("outstation connection refused: too many decisions of allow in progress for its address",
+			"remote_addr", remote.String(), "limit", maxDecisionsPerSource)
 		_ = conn.Close()
 		return
 	}
 	d.deciding++
+	if hasSource {
+		d.decidingBy[src]++
+	}
 	// The accept loop is counted in the WaitGroup while it runs: this Add
 	// is not one from zero, and Close's Wait sees it.
 	d.c.wg.Add(1)
 	d.mu.Unlock()
-	go d.decide(conn, remote)
+	go d.decide(conn, remote, src)
 }
 
 // decide asks allow about conn and offers the connection it accepts. An
 // allow that does not return normally refuses it; one that ends the
 // goroutine (runtime.Goexit) refuses it too, and is logged. Either way the
-// place among maxDecisions is given back.
-func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr) {
+// place among maxDecisions, and that of its source src (when valid), is
+// given back.
+func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) {
 	defer d.c.wg.Done()
 	returned := false
 	defer func() {
 		d.mu.Lock()
 		d.deciding--
+		if src.IsValid() {
+			if d.decidingBy[src]--; d.decidingBy[src] == 0 {
+				delete(d.decidingBy, src)
+			}
+		}
 		d.mu.Unlock()
 		if !returned {
 			_ = conn.Close()

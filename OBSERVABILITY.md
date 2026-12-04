@@ -78,6 +78,7 @@ identifiers.
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
 | warn | `connection refused: limit reached` | `remote`, `limit` |
+| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress) | `remote_addr`, `limit` |
 | warn | `accept failed` (the listener keeps accepting after a pause) | `error` |
 | warn | `TLS handshake failed` (also when it took longer than 10 s) | `remote`, `error` |
 | warn | `fragment dropped` | `error` |

@@ -177,6 +177,15 @@ defines no coding for it.
 
 ## Behaviour to plan for
 
+- **Dual end point decisions**: `WithDualEndpoint`'s `allow` decides at
+  most 8 connections at once, one per source (an IPv4 address, or an IPv6
+  /64 prefix), the last place kept for the outstation's address (the IP
+  address given to `New`, or that of the last connection the client
+  dialled). Until the client has dialled once, or when the outstation
+  connects from another address, 7 sources with stalled decisions can
+  fill the places, and a connection beyond them is closed without a
+  decision.
+
 - **Dialers**: `client.WithDialer` covers the client's TCP and TLS
   connections, its reconnects and its own dial of the dual end point;
   `server.WithDialer` covers `DialAndServe`. A `WithStream` opener opens
