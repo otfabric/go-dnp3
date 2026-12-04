@@ -246,9 +246,9 @@ func TestSendAllocationsWithoutMetrics(t *testing.T) {
 	}
 }
 
-// TestFailedWriteReportsNothing: a frame that does not encode, and one
-// written on a session of a channel that is closing, fail and are not
-// reported to OnFrameSent.
+// TestFailedWriteReportsNothing: a frame that does not encode, and one,
+// unconfirmed or waiting for its answer, written on a session of a channel
+// that is closing, fail and are not reported to OnFrameSent.
 func TestFailedWriteReportsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &sendingMetrics{}
@@ -270,6 +270,13 @@ func TestFailedWriteReportsNothing(t *testing.T) {
 		s.unlock(context.Background())
 		if !errors.Is(err, dnp3.ErrClosed) {
 			t.Fatalf("a write on a closed channel: %v, want dnp3.ErrClosed", err)
+		}
+		// A primary frame that waits for its answer fails at its write.
+		s.pmu.Lock()
+		_, err = s.transact(context.Background(), &link.Frame{Dir: true, Function: link.PrimaryRequestLinkStatus, Dest: outstationAddr, Src: masterAddr})
+		s.unlock(context.Background())
+		if !errors.Is(err, dnp3.ErrClosed) {
+			t.Fatalf("a confirmed write on a closed channel: %v, want dnp3.ErrClosed", err)
 		}
 		if n := m.frames.Load(); n != 0 {
 			t.Fatalf("%d frames reported, want none", n)
