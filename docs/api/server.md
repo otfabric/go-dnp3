@@ -304,7 +304,9 @@ AddOctetString adds an octet string (groups 110 and 111).
 func (db *Database) Batch(fn func(*Batch) error) error
 ```
 
-Batch runs fn with the database locked and then hands the events it produced to every association. When fn returns an error the updates made so far are kept but no events are reported for them. A fn that does not return normally is logged with its stack, at error level, and counts as one that returned an error, which Batch returns: the database is unlocked again.
+Batch runs fn with the database locked and then hands the events it produced to every association. When fn returns an error the updates made so far are kept but no events are reported for them. A fn that panics is logged with its stack, at error level, and counts as one that returned an error, which Batch returns. A fn that ends its goroutine (runtime.Goexit) ends the caller's too, so Batch does not return: that is logged at error level and no events are reported. Either way the database is unlocked again.
+
+fn runs with the database's write lock held: it must not call the Database (Get, Update, Batch), or wait for anything that does, such as a master's READ.
 
 #### func (Database) Get
 

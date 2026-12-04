@@ -21,8 +21,12 @@ import (
 type procState struct {
 	// sendMu is held while a request is handed to the link layer and while
 	// a received fragment is handled, so that the confirmation a fragment
-	// asks for precedes the next request (clause 4.3 Rule 13).
-	sendMu sync.Mutex
+	// asks for precedes the next request (clause 4.3 Rule 13). It is a
+	// channel semaphore (Client.lockSend), so that a request waits for it
+	// only until its context ends or the client closes. The application's
+	// metrics are not called while it is held: their calls wait in a
+	// channel.Reports until it is released.
+	sendMu chan struct{}
 
 	// reportMu is held while the internal indications of a response are
 	// reported (Client.onIIN), so that the reports are recorded one at a
@@ -182,12 +186,12 @@ func unsContradicts(f *app.Fragment) bool {
 // While the handler's queue is full (maxNotices), an unsolicited response
 // is neither processed nor confirmed, as one lost on the line: the
 // outstation keeps its events and repeats it.
-func (c *Client) receiveUnsolicited(sess *channel.Session, f *app.Fragment, data []byte) {
+func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, f *app.Fragment, data []byte) {
 	if c.opts.handler != nil && c.events.full() {
 		err := fmt.Errorf("%w: handler queue full (%d fragments), unsolicited response seq %d not taken", dnp3.ErrProtocol, maxNotices, f.Control.Seq)
 		c.log.Warn("unsolicited response dropped", "error", err)
 		if m := c.opts.metrics; m != nil {
-			m.OnDecodeError(c.remoteAddr(), err)
+			channel.ReportsFrom(ctx).Add(func() { m.OnDecodeError(c.remoteAddr(), err) })
 		}
 		return
 	}
@@ -195,7 +199,7 @@ func (c *Client) receiveUnsolicited(sess *channel.Session, f *app.Fragment, data
 		if c.opts.noUnsConfirm {
 			c.log.Debug("unsolicited response not confirmed (WithUnsolicitedConfirm)", "seq", f.Control.Seq)
 		} else {
-			c.confirmResponse(sess, f, data, true)
+			c.confirmResponse(ctx, sess, f, data, true)
 		}
 	}
 	objects := data[4:] // app.Decode accepted it: the header and the IIN are there
@@ -210,18 +214,18 @@ func (c *Client) receiveUnsolicited(sess *channel.Session, f *app.Fragment, data
 		return
 	}
 	c.events.response(f, fragmentCost(f, data), true)
-	c.onIIN(f.IIN)
+	c.onIIN(ctx, f.IIN)
 	if sameSeq && !repeat && c.opts.autoIntegrity {
 		c.log.Debug("new unsolicited response with the previous sequence number: integrity poll", "seq", f.Control.Seq)
-		c.enqueueIntegrity()
+		c.enqueueIntegrity(ctx)
 	}
 }
 
 // enqueueIntegrity queues an integrity poll, skipped when one completes
 // before it runs.
-func (c *Client) enqueueIntegrity() {
+func (c *Client) enqueueIntegrity(ctx context.Context) {
 	queued := time.Now()
-	c.enqueue(task{name: "integrity", run: func(ctx context.Context) error {
+	c.enqueue(ctx, task{name: "integrity", run: func(ctx context.Context) error {
 		// An integrity poll that completed since, by the startup sequence,
 		// the restart procedure or the application, already did what this
 		// one would.

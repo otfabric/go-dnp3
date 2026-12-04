@@ -10,6 +10,7 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/channel"
 )
 
 // task is work the client does on its own: answering internal indications,
@@ -23,7 +24,12 @@ type task struct {
 	run  func(ctx context.Context) error
 }
 
-func (c *Client) enqueue(t task) {
+// enqueue queues t unless a task of its name is queued already, or drops it
+// when the task queue is full.
+//
+// A drop is reported to ClientMetrics.OnTaskDropped through the Reports of
+// ctx: after taskMu, and after the turn or sendMu that the caller may hold.
+func (c *Client) enqueue(ctx context.Context, t task) {
 	c.taskMu.Lock()
 	dropped := false
 	if !c.queued[t.name] {
@@ -42,7 +48,8 @@ func (c *Client) enqueue(t task) {
 	// may call into the client.
 	c.log.Debug("automatic task dropped: queue full", "task", t.name)
 	if c.cm != nil {
-		c.cm.OnTaskDropped(t.name)
+		name := t.name
+		channel.ReportsFrom(ctx).Add(func() { c.cm.OnTaskDropped(name) })
 	}
 }
 
@@ -164,7 +171,7 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-timer.C:
-			c.enqueue(task{name: name, run: func(ctx context.Context) error {
+			c.enqueue(context.Background(), task{name: name, run: func(ctx context.Context) error {
 				_, err := c.Read(ctx, p.Headers...)
 				return err
 			}})
@@ -175,7 +182,9 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 
 // onIIN queues the tasks the internal indications of a response call
 // for.
-func (c *Client) onIIN(iin app.IIN) {
+//
+// The metrics it calls for wait in the Reports of ctx.
+func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
 	o := c.opts
 	restart := iin.Has(app.IINDeviceRestart) && c.hasRestartSteps()
 	// With secure authentication, IIN1.7 newly set calls for a session key
@@ -197,13 +206,13 @@ func (c *Client) onIIN(iin app.IIN) {
 		// IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 and Table 6-3 rows 4 and
 		// 8. A detection while the procedure is queued is answered by it:
 		// it works from the latest one.
-		c.enqueue(task{name: "restart", run: c.restartProcedure})
+		c.enqueue(ctx, task{name: "restart", run: c.restartProcedure})
 	}
 	if iin.Has(app.IINNeedTime) {
-		c.enqueueTimeSync()
+		c.enqueueTimeSync(ctx)
 	}
 	if o.autoIntegrity && iin.Has(app.IINEventBufferOverflow) {
-		c.enqueueIntegrity()
+		c.enqueueIntegrity(ctx)
 	}
 	if o.autoEventPoll && iin&app.IINClassEvents != 0 {
 		var classes []int
@@ -212,7 +221,7 @@ func (c *Client) onIIN(iin app.IIN) {
 				classes = append(classes, cl)
 			}
 		}
-		c.enqueue(task{name: "event-poll", run: func(ctx context.Context) error {
+		c.enqueue(ctx, task{name: "event-poll", run: func(ctx context.Context) error {
 			_, err := c.EventPoll(ctx, classes...)
 			return err
 		}})
@@ -224,8 +233,8 @@ func (c *Client) onIIN(iin app.IIN) {
 // most once per response timeout. An outstation that still reports
 // NEED_TIME right after a successful synchronization is synchronized
 // again once the response timeout has passed since, not back to back.
-func (c *Client) enqueueTimeSync() {
-	c.enqueue(task{name: "time-sync", run: func(ctx context.Context) error {
+func (c *Client) enqueueTimeSync(ctx context.Context) {
+	c.enqueue(ctx, task{name: "time-sync", run: func(ctx context.Context) error {
 		// The startup sequence or the restart procedure may have
 		// synchronized it since.
 		if !c.needTime.Load() {
@@ -254,7 +263,7 @@ func (c *Client) timeSyncAfter(d time.Duration) {
 		c.syncTimer = nil
 		c.taskMu.Unlock()
 		if !c.isClosed() && c.needTime.Load() {
-			c.enqueueTimeSync()
+			c.enqueueTimeSync(context.Background())
 		}
 	})
 }
@@ -358,12 +367,12 @@ func (c *Client) keyChangeLoop(stop <-chan struct{}) {
 			// No key change interval: only the count changes the keys.
 		case timeout && interval == 0 && keys:
 			// The key change the count asked for failed: again.
-			c.enqueue(task{name: "key-change", run: c.changeSessionKeys})
+			c.enqueue(context.Background(), task{name: "key-change", run: c.changeSessionKeys})
 		case timeout:
 			c.keyChangeTimeout()
 			fallthrough
 		default:
-			c.enqueue(task{name: "key-change", run: c.changeSessionKeys})
+			c.enqueue(context.Background(), task{name: "key-change", run: c.changeSessionKeys})
 		}
 		wait := period
 		switch {

@@ -74,6 +74,7 @@ type Session struct {
 
 	// Primary side: one transaction (and one fragment) at a time.
 	pmu       sync.Mutex
+	sent      []sentFrame // written under pmu, reported after it (unlock)
 	seg       transport.Segmenter
 	fcb       bool
 	linkReset bool
@@ -235,13 +236,13 @@ func (s *Session) Send(ctx context.Context, frag []byte) error {
 // messages of IEEE 1815-2012 clause 10.3.4.1.
 func (s *Session) SendUnconfirmed(ctx context.Context, frag []byte) error {
 	s.pmu.Lock()
-	defer s.pmu.Unlock()
+	defer s.unlock(ctx)
 	if err := s.alive(ctx); err != nil {
 		return err
 	}
 	for _, seg := range s.seg.Segment(frag) {
 		f := link.Frame{Dir: s.cfg.Master, Function: link.PrimaryUnconfirmedUserData, Dest: s.cfg.Remote, Src: s.cfg.Local, Data: seg}
-		if err := s.ch.writeFrame(&f); err != nil {
+		if err := s.write(&f); err != nil {
 			return err
 		}
 	}
@@ -259,7 +260,7 @@ func (s *Session) SendBroadcast(ctx context.Context, frag []byte, dest link.Addr
 
 func (s *Session) send(ctx context.Context, frag []byte, dest link.Address) error {
 	s.pmu.Lock()
-	defer s.pmu.Unlock()
+	defer s.unlock(ctx)
 	if err := s.alive(ctx); err != nil {
 		return err
 	}
@@ -268,7 +269,7 @@ func (s *Session) send(ctx context.Context, frag []byte, dest link.Address) erro
 		f := link.Frame{Dir: s.cfg.Master, Dest: dest, Src: s.cfg.Local, Data: seg}
 		if !confirmed {
 			f.Function = link.PrimaryUnconfirmedUserData
-			if err := s.ch.writeFrame(&f); err != nil {
+			if err := s.write(&f); err != nil {
 				return err
 			}
 			continue
@@ -327,15 +328,8 @@ func (s *Session) sendConfirmed(ctx context.Context, f *link.Frame) error {
 // An answer other than LINK_STATUS is noted as an error and the link
 // stays up (Table 9-6 rows 19 and 33).
 func (s *Session) Probe() error {
-	s.pmu.Lock()
-	defer s.pmu.Unlock()
-	f := link.Frame{Dir: s.cfg.Master, Function: link.PrimaryRequestLinkStatus, Dest: s.cfg.Remote, Src: s.cfg.Local}
-	r, err := s.transact(context.Background(), &f)
+	r, err := s.probe()
 	if err != nil {
-		// No answer: the secondary is taken as unreset (Table 9-6 rows 20
-		// and 34), so confirmed user data starts with a reset again. It
-		// matters on a datagram channel, which outlives the failure.
-		s.linkReset = false
 		return err
 	}
 	if r.Function != link.SecondaryLinkStatus {
@@ -346,6 +340,56 @@ func (s *Session) Probe() error {
 		}
 	}
 	return nil
+}
+
+// probe is Probe's exchange, under pmu: the answer is judged, and
+// reported, after the unlock.
+func (s *Session) probe() (link.Frame, error) {
+	s.pmu.Lock()
+	defer s.unlock(context.Background())
+	f := link.Frame{Dir: s.cfg.Master, Function: link.PrimaryRequestLinkStatus, Dest: s.cfg.Remote, Src: s.cfg.Local}
+	r, err := s.transact(context.Background(), &f)
+	if err != nil {
+		// No answer: the secondary is taken as unreset (Table 9-6 rows 20
+		// and 34), so confirmed user data starts with a reset again. It
+		// matters on a datagram channel, which outlives the failure.
+		s.linkReset = false
+	}
+	return r, err
+}
+
+// sentFrame is a frame written under pmu, with its length on the wire.
+type sentFrame struct {
+	f    link.Frame
+	size int
+}
+
+// write writes f; the caller holds pmu. The frame is reported by unlock.
+func (s *Session) write(f *link.Frame) error {
+	n, err := s.ch.write(f)
+	if err == nil && s.ch.cfg.Metrics != nil {
+		s.sent = append(s.sent, sentFrame{*f, n})
+	}
+	return err
+}
+
+// unlock releases pmu and then reports the frames written under it
+// (Metrics.OnFrameSent): to the Reports of ctx, which its sender makes once
+// it released its own locks too, or else at once. The metrics are the
+// application's, and may call into the client or the server that owns the
+// session.
+func (s *Session) unlock(ctx context.Context) {
+	sent := s.sent
+	s.sent = nil
+	s.pmu.Unlock()
+	if len(sent) == 0 {
+		return
+	}
+	ReportsFrom(ctx).Add(func() {
+		for i := range sent {
+			s.ch.frameSent(&sent[i].f, sent[i].size)
+		}
+	})
 }
 
 // transact writes a primary frame and waits for the secondary answer,
@@ -360,7 +404,7 @@ func (s *Session) transact(ctx context.Context, f *link.Frame) (link.Frame, erro
 		case <-s.secCh: // a stale answer
 		default:
 		}
-		if err := s.ch.writeFrame(f); err != nil {
+		if err := s.write(f); err != nil {
 			return link.Frame{}, err
 		}
 		timer.Reset(s.cfg.ResponseTimeout)

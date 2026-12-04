@@ -133,6 +133,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 		closeCh: make(chan struct{}),
 		rekey:   make(chan struct{}, 1),
 	}
+	c.proc.sendMu = make(chan struct{}, 1)
 	c.counters = newAuthCounters()
 	// The application's metrics are called guarded: a callback that does
 	// not return normally is logged, and the client goes on.
@@ -555,12 +556,40 @@ func (c *Client) Close() error {
 }
 
 // lateResponse reports a response fragment no request takes
-// (dnp3.ClientMetrics).
-func (c *Client) lateResponse(f *app.Fragment) {
+// (dnp3.ClientMetrics), through the Reports of ctx: once the client
+// released its turn and sendMu.
+func (c *Client) lateResponse(ctx context.Context, f *app.Fragment) {
 	if c.cm != nil {
-		c.cm.OnLateResponse(c.remoteAddr(), f.Function)
+		fc := f.Function
+		channel.ReportsFrom(ctx).Add(func() { c.cm.OnLateResponse(c.remoteAddr(), fc) })
 	}
 }
+
+// reports returns the Reports in which the calls of the application's
+// metrics wait while the client holds its turn or sendMu, or nil when
+// there are no metrics to call.
+func (c *Client) reports() *channel.Reports {
+	if c.opts.metrics == nil && c.cm == nil {
+		return nil
+	}
+	return &channel.Reports{}
+}
+
+// lockSend takes sendMu. A request waits for it until ctx ends or the
+// client closes, and then fails with the context's error or
+// dnp3.ErrClosed.
+func (c *Client) lockSend(ctx context.Context) error {
+	select {
+	case c.proc.sendMu <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closeCh:
+		return dnp3.ErrClosed
+	}
+}
+
+func (c *Client) unlockSend() { <-c.proc.sendMu }
 
 func (c *Client) setState(s dnp3.State, err error) {
 	c.mu.Lock()
@@ -591,24 +620,35 @@ func (c *Client) safeReceive(sess *channel.Session, frag []byte) {
 	c.receive(sess, frag)
 }
 
-// goroutine.
+// goroutine. The application's metrics it calls for are called after
+// sendMu is released: they may call into the client.
 func (c *Client) receive(sess *channel.Session, data []byte) {
+	r := c.reports()
+	c.receiveLocked(channel.WithReports(context.Background(), r), sess, data)
+	r.Flush()
+}
+
+// receiveLocked is receive with sendMu held; the metrics wait in the
+// Reports of ctx.
+func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data []byte) {
 	at := time.Now()
 	// No request goes out while a fragment is handled: the confirmation
 	// it may ask for comes first (IEEE 1815-2012 clause 4.3 Rule 13).
-	c.proc.sendMu.Lock()
-	defer c.proc.sendMu.Unlock()
+	c.proc.sendMu <- struct{}{}
+	defer c.unlockSend()
+	report := channel.ReportsFrom(ctx)
 	f, err := app.Decode(data)
 	if err != nil {
 		c.log.Debug("undecodable fragment dropped", "error", err)
 		if m := c.opts.metrics; m != nil {
-			m.OnDecodeError(c.remoteAddr(), err)
+			report.Add(func() { m.OnDecodeError(c.remoteAddr(), err) })
 		}
 		return
 	}
 	c.count(secauth.StatTotalMessagesReceived)
 	if m := c.opts.metrics; m != nil {
-		m.OnFragmentReceived(c.remoteAddr(), f, len(data))
+		n := len(data)
+		report.Add(func() { m.OnFragmentReceived(c.remoteAddr(), f, n) })
 	}
 	if c.log.DebugEnabled() {
 		c.log.Debug("fragment received", "fragment", f.String())
@@ -635,18 +675,20 @@ func (c *Client) receive(sess *channel.Session, data []byte) {
 			// is discarded, not confirmed. onStrayAuth logs it, or answers
 			// a challenge of a confirmation sent before (clause 7.5.2.3.2
 			// j).
-			c.onStrayAuth(sess, f, data)
+			c.onStrayAuth(ctx, sess, f, data)
 		}
 	case app.FuncUnsolicitedResponse:
-		c.receiveUnsolicited(sess, f, data)
+		c.receiveUnsolicited(ctx, sess, f, data)
 	default:
 		c.log.Debug("request function sent to a master ignored", "function", f.Function.String())
 	}
 }
 
 // sendConfirm sends the application confirmation f (confirmResponse makes
-// it), and keeps it: the outstation may challenge it.
-func (c *Client) sendConfirm(sess *channel.Session, f *app.Fragment) {
+// it), and keeps it: the outstation may challenge it. It is sent within
+// the response timeout whatever ctx's deadline; the metrics wait in the
+// Reports of ctx.
+func (c *Client) sendConfirm(ctx context.Context, sess *channel.Session, f *app.Fragment) {
 	data, err := f.Encode()
 	if err != nil {
 		c.log.Debug("confirmation not sent", "error", err)
@@ -655,13 +697,20 @@ func (c *Client) sendConfirm(sess *channel.Session, f *app.Fragment) {
 	c.mu.Lock()
 	c.auth.lastConfirm = data
 	c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), c.opts.responseTimeout)
+	ctx, cancel := c.ownTimeout(ctx)
 	defer cancel()
 	if err := sess.Send(ctx, data); err != nil {
 		c.log.Debug("confirmation not sent", "error", err)
 		return
 	}
-	c.sent(f, len(data))
+	c.sent(ctx, f, len(data))
+}
+
+// ownTimeout returns a context that ends after the response timeout,
+// whatever ctx's deadline, and carries only ctx's Reports: for a message
+// the client sends of its own accord.
+func (c *Client) ownTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(channel.WithReports(context.Background(), channel.ReportsFrom(ctx)), c.opts.responseTimeout)
 }
 
 func addrString(a net.Addr) string {

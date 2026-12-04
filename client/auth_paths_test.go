@@ -105,7 +105,7 @@ func TestStrayAuthResponses(t *testing.T) {
 	stat := func(c *Client, s secauth.Statistic) uint32 { return c.SecurityStatistics()[s] }
 	t.Run("not an authentication response", func(t *testing.T) {
 		c := authClient(t, secauth.User{Number: 1, Key: specKey})
-		c.onStrayAuth(nil, &app.Fragment{Control: app.SingleControl(2), Function: app.FuncResponse}, nil)
+		c.onStrayAuth(context.Background(), nil, &app.Fragment{Control: app.SingleControl(2), Function: app.FuncResponse}, nil)
 		for s, n := range c.SecurityStatistics() {
 			if n != 0 {
 				t.Fatalf("statistic %s counted", secauth.Statistic(s))
@@ -114,7 +114,7 @@ func TestStrayAuthResponses(t *testing.T) {
 	})
 	t.Run("error message", func(t *testing.T) {
 		c := authClient(t, secauth.User{Number: 1, Key: specKey})
-		c.onStrayAuth(nil, authResponse(2, authErrorHeader(app.AuthErrAuthenticationFailed)), nil)
+		c.onStrayAuth(context.Background(), nil, authResponse(2, authErrorHeader(app.AuthErrAuthenticationFailed)), nil)
 		if stat(c, secauth.StatErrorMessagesReceived) != 1 || stat(c, secauth.StatDiscardedMessages) != 0 {
 			t.Fatalf("statistics %v", c.SecurityStatistics())
 		}
@@ -133,7 +133,7 @@ func TestStrayAuthResponses(t *testing.T) {
 			c.mu.Lock()
 			c.auth.lastConfirm = tc.confirm
 			c.mu.Unlock()
-			c.onStrayAuth(nil, tc.f, nil)
+			c.onStrayAuth(context.Background(), nil, tc.f, nil)
 			if stat(c, secauth.StatUnexpectedMessages) != 1 || stat(c, secauth.StatDiscardedMessages) != 1 || stat(c, secauth.StatCriticalMessagesSent) != 0 {
 				t.Fatalf("statistics %v", c.SecurityStatistics())
 			}
@@ -144,7 +144,7 @@ func TestStrayAuthResponses(t *testing.T) {
 		c.mu.Lock()
 		c.auth.lastConfirm = []byte{0xC2, 0x00}
 		c.mu.Unlock()
-		c.onStrayAuth(closedSession(t), authResponse(2, challengeHeader(1, app.MACHMACSHA256Trunc16)), nil)
+		c.onStrayAuth(context.Background(), closedSession(t), authResponse(2, challengeHeader(1, app.MACHMACSHA256Trunc16)), nil)
 		if stat(c, secauth.StatAuthenticationFailures) != 1 || stat(c, secauth.StatCriticalMessagesSent) != 0 {
 			t.Fatalf("statistics %v", c.SecurityStatistics())
 		}
@@ -278,7 +278,7 @@ func TestConfirmChallengeNotAnswerable(t *testing.T) {
 			c := authClient(t, tc.u)
 			f := &app.Fragment{Control: app.Control{FIR: true, FIN: true, CON: true, Seq: 6}, Function: app.FuncResponse,
 				Headers: []app.Header{challengeHeader(9, tc.mac)}}
-			c.confirmResponse(closedSession(t), f, []byte{0xE6, byte(app.FuncResponse)}, false)
+			c.confirmResponse(context.Background(), closedSession(t), f, []byte{0xE6, byte(app.FuncResponse)}, false)
 			c.mu.Lock()
 			last := c.auth.lastConfirm
 			c.mu.Unlock()

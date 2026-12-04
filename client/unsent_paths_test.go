@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -74,7 +75,7 @@ func TestConfirmUnencodable(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	f := &app.Fragment{Control: app.SingleControl(3), Function: app.FuncConfirm, Headers: []app.Header{
 		{GV: app.G12V1, Qualifier: app.Qual1ByteIndexCount, Count: 1, Objects: []app.Object{{Index: 300, Value: app.CROB{}}}}}}
-	c.sendConfirm(closedSession(t), f)
+	c.sendConfirm(context.Background(), closedSession(t), f)
 	c.mu.Lock()
 	kept := c.auth.lastConfirm
 	c.mu.Unlock()

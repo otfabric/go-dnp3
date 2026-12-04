@@ -72,13 +72,14 @@ func newTransaction() *transaction {
 }
 
 // discardUnread reports the fragments t was given that its request did not
-// take before it ended: they came too late for it (dnp3.ClientMetrics).
-// t is no longer pending, so no fragment follows them.
-func (c *Client) discardUnread(t *transaction) {
+// take before it ended: they came too late for it (dnp3.ClientMetrics),
+// reported once the turn is released (the Reports of ctx). t is no longer
+// pending, so no fragment follows them.
+func (c *Client) discardUnread(ctx context.Context, t *transaction) {
 	for {
 		select {
 		case r := <-t.frags:
-			c.lateResponse(r.f)
+			c.lateResponse(ctx, r.f)
 		default:
 			return
 		}
@@ -184,24 +185,30 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 		return nil, err
 	}
 	t := newTransaction()
-	c.mu.Lock()
-	c.seq = app.NextSeq(seq)
-	c.pending = t
-	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		if c.pending == t {
 			c.pending = nil
 		}
 		c.mu.Unlock()
-		c.discardUnread(t)
+		c.discardUnread(ctx, t)
 	}()
 
 	if c.log.DebugEnabled() {
 		c.log.DebugContext(ctx, "request sent", "fragment", req.String())
 	}
 	res := &Result{request: data}
-	c.proc.sendMu.Lock()
+	// sendMu is held while a fragment is handled, for its confirmation:
+	// the request waits for it within its context.
+	if err := c.lockSend(ctx); err != nil {
+		return nil, err
+	}
+	// The sequence number is taken only now that the request is sent
+	// (IEEE 1815-2012 clause 4.3 Rule 14).
+	c.mu.Lock()
+	c.seq = app.NextSeq(seq)
+	c.pending = t
+	c.mu.Unlock()
 	res.sending = time.Now()
 	if isTimeSync(fc, hs) {
 		// IEEE 1815-2012 clause 10.3.4.1: as unconfirmed user data, with
@@ -211,11 +218,11 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 		err = sess.Send(ctx, data)
 	}
 	res.sent = time.Now()
-	c.proc.sendMu.Unlock()
+	c.unlockSend()
 	if err != nil {
 		return nil, sendError(err)
 	}
-	c.sent(req, len(data))
+	c.sent(ctx, req, len(data))
 	if fc.NoAck() {
 		if aggressive {
 			return res, nil
@@ -239,7 +246,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				// 7.5.2.3.2 j).
 				critical, ofRequest := c.challenged(f.Control.Seq, seq, data, len(res.Fragments) > 0)
 				if critical == nil {
-					c.onStrayAuth(sess, f, rf.raw)
+					c.onStrayAuth(ctx, sess, f, rf.raw)
 					continue
 				}
 				next, err := c.onAuthResponse(ctx, sess, f, rf.raw, critical)
@@ -259,7 +266,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				// AwaitFirst.
 				if f.Control.Seq != expect || !f.Control.FIR {
 					c.log.Debug("response fragment out of sequence ignored", "seq", f.Control.Seq, "want", expect)
-					c.lateResponse(f)
+					c.lateResponse(ctx, f)
 					continue
 				}
 				res.arrived = rf.at
@@ -270,7 +277,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				// Assembly.
 				if bytes.Equal(rf.raw, last) {
 					c.log.Debug("repeated response fragment", "seq", f.Control.Seq)
-					c.confirmSolicited(sess, f, rf.raw)
+					c.confirmSolicited(ctx, sess, f, rf.raw)
 					timer.Reset(c.opts.responseTimeout)
 					continue
 				}
@@ -295,14 +302,14 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				}
 				c.mu.Unlock()
 			}
-			c.confirmSolicited(sess, f, rf.raw)
+			c.confirmSolicited(ctx, sess, f, rf.raw)
 			last = rf.raw
 			res.Fragments = append(res.Fragments, f)
 			res.raw = append(res.raw, rf.raw)
 			res.IIN = f.IIN
 			c.events.response(f, cost, false)
 			if f.Control.FIN {
-				c.onIIN(f.IIN)
+				c.onIIN(ctx, f.IIN)
 				if bits := f.IIN & dnp3.IINErrorBits; bits != 0 {
 					return res, &dnp3.IINError{Function: fc, IIN: f.IIN}
 				}
@@ -324,7 +331,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 
 // confirmSolicited confirms a solicited response fragment that asks for it
 // (CON), raw as received, unless WithSolicitedConfirm turned that off.
-func (c *Client) confirmSolicited(sess *channel.Session, f *app.Fragment, raw []byte) {
+func (c *Client) confirmSolicited(ctx context.Context, sess *channel.Session, f *app.Fragment, raw []byte) {
 	if !f.Control.CON {
 		return
 	}
@@ -332,7 +339,7 @@ func (c *Client) confirmSolicited(sess *channel.Session, f *app.Fragment, raw []
 		c.log.Debug("response not confirmed (WithSolicitedConfirm)", "seq", f.Control.Seq)
 		return
 	}
-	c.confirmResponse(sess, f, raw, false)
+	c.confirmResponse(ctx, sess, f, raw, false)
 }
 
 // fits checks, with WithMaxRequestFragment, that a request fits the
@@ -432,6 +439,10 @@ func (c *Client) do(ctx context.Context, fc app.FunctionCode, idempotent bool, f
 // waits first while the handler's queue is full, and starts only with the
 // turn and room in the queue: so each automatic request starts below the
 // bound of the queue (maxNotices, maxNoticeCost).
+//
+// The calls of the application's metrics that fn makes wait in the
+// Reports of its context and are made once the turn is released: a
+// metric may then call into the client.
 func (c *Client) attempt(ctx context.Context, fn func(ctx context.Context) error) error {
 	auto := isAutomatic(ctx)
 	for {
@@ -449,8 +460,10 @@ func (c *Client) attempt(ctx context.Context, fn func(ctx context.Context) error
 		// The queue filled while waiting for the turn.
 		c.release()
 	}
+	r := c.reports()
+	defer r.Flush() // after the release
 	defer c.release()
-	return fn(ctx)
+	return fn(channel.WithReports(ctx, r))
 }
 
 // automaticKey marks the context of an automatic task (runTask).
