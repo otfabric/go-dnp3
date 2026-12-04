@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -280,6 +281,48 @@ func TestFailedWriteReportsNothing(t *testing.T) {
 		}
 		if n := m.frames.Load(); n != 0 {
 			t.Fatalf("%d frames reported, want none", n)
+		}
+	})
+}
+
+// exitingWriteStream is a stream whose Write ends the goroutine that
+// calls it (runtime.Goexit), which recover does not see.
+type exitingWriteStream struct{ net.Conn }
+
+func (exitingWriteStream) Write([]byte) (int, error) {
+	runtime.Goexit()
+	return 0, nil
+}
+
+// TestStreamWriteGoexitUnlocksWrites (C10, policy 1.8): a Stream.Write
+// that ends its goroutine leaves the channel's write lock and the
+// session's send lock unlocked, and closes the channel, as a failed write
+// does, so the next writer is not blocked for ever.
+func TestStreamWriteGoexitUnlocksWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		defer func() { _ = far.Close() }()
+		ch := New(exitingWriteStream{near}, Config{})
+		s := ch.AddSession(SessionConfig{Local: masterAddr, Remote: outstationAddr, Master: true})
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_ = s.SendUnconfirmed(context.Background(), payload(5))
+		}()
+		<-returned
+		if !ch.wmu.TryLock() {
+			t.Fatal("the channel's write lock is held after Stream.Write ended its goroutine")
+		}
+		ch.wmu.Unlock()
+		if !s.pmu.TryLock() {
+			t.Fatal("the session's send lock is held after Stream.Write ended its goroutine")
+		}
+		s.pmu.Unlock()
+		if !closed(ch.Closing()) {
+			t.Fatal("the channel is not closing")
+		}
+		if err := ch.Err(); !errors.Is(err, dnp3.ErrConnectionLost) || !errors.Is(err, dnp3.ErrCallbackExited) {
+			t.Fatalf("Err: %v, want dnp3.ErrConnectionLost and dnp3.ErrCallbackExited", err)
 		}
 	})
 }

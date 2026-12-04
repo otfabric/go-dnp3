@@ -189,3 +189,29 @@ func TestDualEndpointAllowAfterClose(t *testing.T) {
 		}
 	})
 }
+
+// TestDualEndpointNoDecisionAfterClose: a connection the accept loop takes
+// once the end point is closed is closed without asking allow.
+func TestDualEndpointNoDecisionAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		allow := func(net.Addr) bool { calls.Add(1); return true }
+		c, err := New("192.0.2.1:20000", quiet(WithDualEndpoint(newScriptedListener(), allow))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+		conn, peer := net.Pipe()
+		c.dual.startDecision(conn, conn.RemoteAddr())
+		synctest.Wait()
+		if !closedByClient(peer) {
+			t.Fatal("the connection taken after Close was not closed")
+		}
+		if n := calls.Load(); n != 0 {
+			t.Fatalf("allow called %d times after Close", n)
+		}
+		if n := c.dual.decisions(); n != 0 {
+			t.Fatalf("%d decisions in progress after Close", n)
+		}
+	})
+}

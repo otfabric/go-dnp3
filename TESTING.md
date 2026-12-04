@@ -152,7 +152,7 @@ DNP-9, the staged `Database.Batch`), are not covered yet.
 | C5, C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
 | C7 | the late allow of `WithAuthorizer`: `TestAuthorizer_LateAllowRefuses` (server) |
 | C9 | not applicable: no persistence store |
-| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |
+| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestStreamWriteGoexitUnlocksWrites` (internal/channel); `TestDualEndpointDecisionsBounded` (client, `allow` off the accept loop); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |
 | C12 | `TestReceiveAllocationsWithoutMetrics` (client), `TestSendAllocationsWithoutMetrics` (internal/channel), `TestDispatch_AllocationBudgetUnset` (server) |
 
 ## Interop
