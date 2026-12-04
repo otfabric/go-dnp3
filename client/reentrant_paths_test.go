@@ -266,3 +266,34 @@ func TestRequestWaitsForSendLockWithinItsContext(t *testing.T) {
 		c.unlockSend()
 	})
 }
+
+// TestRequestFromOnDecodeErrorOfADroppedResponse (C2; DNP-4): OnDecodeError
+// of an unsolicited response dropped while the handler's queue is full is
+// reported after sendMu, as that of a fragment the client cannot decode:
+// a READ from it does not wait for a lock its own goroutine holds, and
+// ends with the response timeout. The response is not confirmed.
+func TestRequestFromOnDecodeErrorOfADroppedResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		m := newReentrantMetrics("OnDecodeError")
+		c, o := pipeClient(t, nil, WithMetrics(m), WithHandler(HandlerFunc(func(ResponseInfo, []Measurement) { <-release })))
+		m.c.Store(c)
+		for i := range maxNotices {
+			o.send(unsolicitedNo(i, 0))
+			synctest.Wait()
+		}
+		if !c.events.full() {
+			t.Fatal("handler queue not full")
+		}
+		m.armed.Store(true)
+		o.send(unsolicitedNo(maxNotices, 0))
+		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
+			t.Fatalf("READ from OnDecodeError of a dropped response: %v, want dnp3.ErrTimeout", err)
+		}
+		synctest.Wait()
+		if got := o.confirms.Load(); got != maxNotices {
+			t.Fatalf("%d confirmations, want the %d responses the handler's queue took", got, maxNotices)
+		}
+	})
+}

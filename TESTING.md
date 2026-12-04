@@ -145,8 +145,8 @@ DNP-9, the staged `Database.Batch`), are not covered yet.
 
 | Row | Tests |
 |---|---|
-| C1 | `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked `SecurityEvents`, server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
-| C2 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricBehindAutomaticPoll`, `TestRequestFromMetricsOfARequest`, `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError` (client); `TestOnFrameSentAfterSessionLock` (internal/channel). Missing: `Get` and `Update` inside `Database.Batch` (staged), `Restart` from `RestartHandler` (DNP-6) |
+| C1 | `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked `SecurityEvents`, server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
+| C2 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricBehindAutomaticPoll`, `TestRequestFromMetricsOfARequest`, `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError`, `TestRequestFromOnDecodeErrorOfADroppedResponse` (client); `TestOnFrameSentAfterSessionLock` (internal/channel). Missing: `Get` and `Update` inside `Database.Batch` (staged), `Restart` from `RestartHandler` (DNP-6) |
 | C3 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricsOfARequest` (client); `TestLoggerReadsStateOnAuthenticationPaths` (client: a logger that calls `State` under secure authentication) |
 | C4 | `TestCloseFromOnDisconnect` (internal/channel), `TestCloseConnectionsFromOnDisconnect` (server). Missing: `Close` from a callback without a self-wait (DNP-2; `TestHandlerStartsClose` pins `go Close()`) |
 | C5, C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |

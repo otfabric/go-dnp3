@@ -245,3 +245,34 @@ func TestSendAllocationsWithoutMetrics(t *testing.T) {
 		t.Errorf("SendUnconfirmed of one segment without metrics: %v allocations, budget 3", n)
 	}
 }
+
+// TestFailedWriteReportsNothing: a frame that does not encode, and one
+// written on a session of a channel that is closing, fail and are not
+// reported to OnFrameSent.
+func TestFailedWriteReportsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &sendingMetrics{}
+		near, far := net.Pipe()
+		defer func() { _ = far.Close() }()
+		ch := New(near, Config{Metrics: m})
+		s := ch.AddSession(SessionConfig{Local: masterAddr, Remote: outstationAddr, Master: true})
+		f := link.Frame{Dir: true, Function: link.PrimaryUnconfirmedUserData, Dest: outstationAddr, Src: masterAddr}
+		s.pmu.Lock()
+		err := s.write(&link.Frame{Dir: true, Function: link.PrimaryUnconfirmedUserData, Dest: outstationAddr, Src: masterAddr, Data: make([]byte, link.MaxUserData+1)})
+		s.unlock(context.Background())
+		if err == nil {
+			t.Fatal("a frame of more than the maximum user data was written")
+		}
+		ch.Close(nil) // never started: the reader is not running
+		f.Data = segmentOf([]byte{9})
+		s.pmu.Lock()
+		err = s.write(&f)
+		s.unlock(context.Background())
+		if !errors.Is(err, dnp3.ErrClosed) {
+			t.Fatalf("a write on a closed channel: %v, want dnp3.ErrClosed", err)
+		}
+		if n := m.frames.Load(); n != 0 {
+			t.Fatalf("%d frames reported, want none", n)
+		}
+	})
+}
