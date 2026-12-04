@@ -91,13 +91,16 @@ func (r *sourceRig) close() {
 }
 
 // TestDualEndpointDecisionsShareBySource: decisions of allow that stall
-// for connections from one address do not keep a connection from another
-// address from being decided.
+// for connections from one address hold one place, and do not keep a
+// connection from another address from being decided.
 func TestDualEndpointDecisionsShareBySource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newSourceRig(t, "192.0.2.1:20000", "203.0.113.66")
 		for range 8 {
 			r.connect("203.0.113.66")
+		}
+		if n := r.c.dual.decisions(); n != 1 {
+			t.Errorf("one address holds %d decisions, want 1", n)
 		}
 		r.connect("198.51.100.7")
 		if !r.wasDecided("198.51.100.7") {

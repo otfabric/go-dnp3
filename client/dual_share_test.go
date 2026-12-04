@@ -11,28 +11,29 @@ import (
 
 // TestDualEndpointDecisionShareCounts: one IPv4 address holds at most
 // maxDecisionsPerSource decisions; the addresses of one IPv6 /64 share
-// that budget, another /64 has its own; the last place is kept for the
-// outstation's own address, which is decided beyond its source's share.
+// that budget, another /64 has its own; 7 sources fill the places not
+// kept, and the last place is the outstation's, which is decided beyond
+// its source's share.
 func TestDualEndpointDecisionShareCounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stall := []string{"203.0.113.1", "203.0.113.2", "2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2::3",
-			"2001:db8:1:3::1", "192.0.2.1"}
+		stall := []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.113.5",
+			"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:3::1", "2001:db8:1:4::1", "192.0.2.1"}
 		r := newSourceRig(t, "192.0.2.1:20000", stall...)
 		for _, step := range []struct {
 			ip       string
 			deciding int
 		}{
 			{"203.0.113.1", 1},
-			{"203.0.113.1", 2},
-			{"203.0.113.1", 2}, // its share is held
-			{"203.0.113.2", 3}, // IPv4: the exact address
-			{"2001:db8:1:2::1", 4},
-			{"2001:db8:1:2::2", 5},
-			{"2001:db8:1:2::3", 5}, // the same /64
-			{"2001:db8:1:3::1", 6}, // another /64
-			{"203.0.113.2", 7},
-			{"2001:db8:1:3::1", 7}, // the last place is the outstation's
-			{"192.0.2.1", 8},
+			{"203.0.113.1", 1}, // its share is held
+			{"203.0.113.2", 2}, // IPv4: the exact address
+			{"2001:db8:1:2::1", 3},
+			{"2001:db8:1:2::2", 3}, // the same /64
+			{"2001:db8:1:3::1", 4}, // another /64
+			{"203.0.113.3", 5},
+			{"203.0.113.4", 6},
+			{"203.0.113.5", 7}, // 7 sources fill the places not kept
+			{"2001:db8:1:4::1", 7},
+			{"192.0.2.1", 8}, // the last place is the outstation's
 			{"192.0.2.1", 8}, // every place is held
 		} {
 			r.connect(step.ip)

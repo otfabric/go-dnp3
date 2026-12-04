@@ -34,13 +34,17 @@ import (
 // called on a goroutine of its own for each connection, not on the end
 // point's accept loop, so calls may overlap and allow must be safe for
 // concurrent use. At most 8 decisions are in progress at once, and each
-// source has a share of them: at most 2 for connections from one IPv4
+// source has a share of them: one at a time for connections from one IPv4
 // address, or from one IPv6 /64 prefix (the addresses of one /64 share
 // one budget). The last of the 8 places is kept for the outstation's own
 // address: the IP address given to New, or else that of the last
 // connection the client dialled. A connection from exactly that address
-// may take any free place, beyond its source's share. A connection that arrives while its source holds its share, or
-// while no place is free for it, is closed at once, without asking allow;
+// may take any free place, beyond its source's share. Until the client has
+// dialled once (New given a host name), or when the outstation connects
+// from another address, its connection competes for the other 7 places,
+// which 7 sources with stalled decisions can fill. A connection that
+// arrives while its source holds its share, or while no place is free for
+// it, is closed at once, without asking allow;
 // connections from other sources are still decided. A connection whose
 // remote address is not an IP address has no source and counts against
 // the 8 only. Close waits for the decisions in progress, and a connection
@@ -67,7 +71,7 @@ func WithDualEndpoint(l net.Listener, allow func(net.Addr) bool) Option {
 // place is kept.
 const (
 	maxDecisions          = 8
-	maxDecisionsPerSource = 2
+	maxDecisionsPerSource = 1
 )
 
 // dualEndpoint holds the listening side of WithDualEndpoint.
