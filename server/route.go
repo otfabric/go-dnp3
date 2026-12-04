@@ -10,7 +10,6 @@ import (
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
-	"github.com/otfabric/go-dnp3/internal/logx"
 )
 
 // A Route assigns the connections of the masters whose IP address lies in
@@ -43,10 +42,12 @@ func ServeByMasterIP(l net.Listener, routes ...Route) error {
 	if err := checkRoutes(routes); err != nil {
 		return err
 	}
-	log := routes[0].log()
+	// Calls of the listener that do not return normally are reported to
+	// the first route's target; the refusals to the target of their route.
+	reports := routes[0].reports()
 	var delay time.Duration
 	for {
-		c, remote, err := acceptConn(log, l)
+		c, remote, err := acceptConn(reports, l)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return err
@@ -81,15 +82,13 @@ func checkRoutes(routes []Route) error {
 	return nil
 }
 
-// log is the logger of the route's target: the first server of a group.
-func (r Route) log() *logx.Logger {
-	switch {
-	case r.Server != nil:
-		return r.Server.log
-	case len(r.Group.servers) > 0:
-		return r.Group.servers[0].log
+// reports is how the route's target reports what an accept loop does for
+// it (acceptReports).
+func (r Route) reports() *acceptReports {
+	if r.Server != nil {
+		return r.Server.accepts
 	}
-	return nil // a Group not made by NewGroup
+	return r.Group.accepts // nil for a Group not made by NewGroup
 }
 
 // routeOf returns the first route whose prefix holds the IP address of a.
@@ -112,14 +111,12 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 			_ = c.Close()
 			return
 		case !s.opts.masterIPAllowed(remote):
-			s.log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
-			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
+			s.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			return
 		case !s.reserve():
-			s.log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", s.opts.maxConns)
 			_ = c.Close()
-			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
+			s.accepts.refused(refusedLimit, remote, s.opts.maxConns, errMaxConnections)
 			return
 		}
 		// The goroutine is one Close waits for, as Serve's are.
@@ -135,14 +132,12 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 		_ = c.Close()
 		return
 	case !g.masterIPAllowed(remote):
-		g.servers[0].log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 		_ = c.Close()
-		g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
+		g.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 		return
 	case !g.acquire():
-		g.servers[0].log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", g.limit())
 		_ = c.Close()
-		g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
+		g.accepts.refused(refusedLimit, remote, g.limit(), errMaxConnections)
 		return
 	}
 	if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {

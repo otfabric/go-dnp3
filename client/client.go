@@ -151,6 +151,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 	if o.dualListener != nil {
 		c.dual = &dualEndpoint{c: c, l: o.dualListener, allow: o.dualAllow, wake: make(chan struct{}, 1),
 			decidingBy: make(map[netip.Prefix]int), expected: expectedIP(addr)}
+		c.dual.reports = newDualReports(c.dual)
 	}
 	c.events = newDispatcher(c)
 	c.wg.Add(2)

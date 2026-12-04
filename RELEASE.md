@@ -5,21 +5,32 @@
 **Date:** 2026-12-04
 **Previous release:** v1.20.0
 
-The accept loop of the master's dual end point no longer calls the application's logger. The connections it refuses and its `Accept` errors are logged by a goroutine of its own, so that a logger that is slow to return delays these entries, not the next connection: the outstation's own connection is accepted and decided meanwhile. No exported identifier changes; the entries change (see Changed), which makes this a minor release.
+The accept loops no longer call the application's logger or its `WithSecurityEvents` function: those of the outstation (`Server.Serve`, `Group.Serve`, `server.ServeByMasterIP`) and that of the master's dual end point. The connections they refuse and their `Accept` errors are logged, and the outstation's `EventConnectionRefused` delivered, by a goroutine of their own, so that application code that is slow to return delays these reports, not the next connection: a master from `WithMasterIPs` is accepted and served, and the outstation's own connection to the dual end point is decided, meanwhile. No exported identifier changes; the reports change (see Upgrading and Changed), which makes this a minor release.
+
+## Upgrading
+
+### Breaking
+
+- `EventConnectionRefused` (`server.WithSecurityEvents`) is delivered off the accept loop, by a goroutine of the `Server` or `Group`, one event at a time and in the order of the refusals, after the connection is closed. While the function has not returned, at most 64 such events wait; one beyond is dropped and counted, and the count is logged at warn level, `security events of refused connections dropped: WithSecurityEvents did not keep up`, with `count`. Before, each was delivered on the accept loop, which accepted no connection until the function returned, and none was dropped. `Close` waits for the events that wait; after `Close` nothing more is delivered. The other events are delivered as before.
+- The entries of the accept loops are written after the connection is closed, by that goroutine, and combined while the logger is busy: one entry per kind, which carries the details of the latest occurrence and the new field `count`, the number of occurrences since the last entry of its kind. The outstation's are `connection refused: address not among WithMasterIPs`, `connection refused: limit reached` and `accept failed`; the dual end point's `outstation connection refused: too many decisions of allow in progress`, `... for its address`, `outstation connection refused: already connected` and `dual end point accept failed`; for both, `callback did not return normally` for the listener's `Accept` (and, at the outstation, a connection's `RemoteAddr` and `Close`), and at the dual end point `callback ended its goroutine: the dual end point goes on accepting`. A log pipeline that counts these entries reads `count`.
 
 ## Changes
 
 ### Changed
 
-- client: the entries of the dual end point's accept loop (`outstation connection refused: too many decisions of allow in progress`, `... for its address`, `outstation connection refused: already connected`, `dual end point accept failed`, `callback did not return normally` for `net.Listener.Accept`, and `callback ended its goroutine: the dual end point goes on accepting`) are written by a goroutine of their own, after the connection is closed rather than before. While the logger is busy, the entries of one kind are combined: the next carries the details of the latest (`remote_addr`, `limit`, `error`) and the new field `count`, the number of occurrences since the last entry of its kind, so that what waits stays bounded. The goroutine runs only while there is something to write, and `Client.Close` waits for it. A logger that ends that goroutine (`runtime.Goexit`) loses the entries in hand; the later ones are written.
+- internal/logx: `Queue`, which writes log entries (combined per kind) and delivers events (one by one, in order, bounded, drops counted) on a goroutine of its own, started when something waits and restarted when application code ends it (`runtime.Goexit`, which loses what it had in hand). The accept loops of client and server report through it; `Client.Close`, `Server.Close` and `Group.Close` wait for it.
+- OBSERVABILITY.md: section "Accept loops"; the delivery of security events; a known limitation: a logger must not block, as the master's request goroutine and the channel's reader write debug entries on their own goroutines.
 - SECURITY.md: the supported versions are 1.21.x and 1.20.x.
 
 ### Tests
 
+- `server.TestRefusalsAtAcceptLeaveMastersServed`, for `Server.Serve`, `Group.Serve` and `ServeByMasterIP` to a server and to a group, each with a logger and with a `WithSecurityEvents` function that do not return on a refusal: 10 connections from an address outside `WithMasterIPs` are refused, a master from `WithMasterIPs` is answered, and once the code returns all 10 refusals are reported. Before the change: the master is not answered in all 8 cases, the accept loop waiting in the logger or the function at the first refusal.
+- `server.TestLimitRefusalsAtAcceptLeaveMastersServed`, for the same 8 cases with `WithMaxConnections(1)`: connections beyond the limit are refused, and once the master that holds the place leaves, another master is answered. Before the change: no master is answered in all 8 cases.
+- `server.TestRefusedConnectionEventsInOrder`: 80 refusals while `WithSecurityEvents` does not return are each delivered, in order, or counted as dropped, at most 64 waiting.
 - `TestDualEndpointOutstationDecidedWhileTheLoggerWaits`: while the logger does not return, connections from one address beyond its share are refused, and a connection from the outstation's address is still decided. Before the change: the accept loop waits in the logger at the first refusal, and the outstation's connection is not decided.
 - `TestDualEndpointRefusalsCountedWhileTheLoggerWaits`: 20 connections refused while the logger does not return are each closed at once, and the entries written once it returns count all 20. Before the change: none of them is closed while the logger waits.
 - `TestDualEndpointReportsEndAtClose`: a `Close` while the logger does not return waits for it, and when it returns the entries count every connection refused before it, with no goroutine left. Before the change: they count 1 of 20, the others closed without an entry after `Close`.
-- `TestDualEndpointReportsAfterTheLoggerEndsItsGoroutine`, `TestDualEndpointReportsEachKind` (the messages and fields of each kind, with `count`).
+- `TestDualEndpointReportsAfterTheLoggerEndsItsGoroutine`, `TestDualEndpointReportsEachKind` (the messages and fields of each kind, with `count`); `internal/logx.TestQueueCombinesEntriesAndKeepsEventsInOrder`, `TestQueueAfterItsOwnerClosed`, `TestQueueAfterAWriteEndsItsGoroutine`.
 
 ---
 

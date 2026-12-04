@@ -68,6 +68,9 @@ type Server struct {
 	closeCtx    context.Context
 	cancelClose context.CancelFunc
 	wg          sync.WaitGroup
+	// accepts carries what the accept loops of Serve and ServeByMasterIP
+	// report to the logger and WithSecurityEvents, off those loops.
+	accepts *acceptReports
 }
 
 // New returns an outstation configured by opts. Add points to its
@@ -95,6 +98,11 @@ func New(opts ...Option) (*Server, error) {
 		maxAssocs: maxAssocs,
 	}
 	s.closeCtx, s.cancelClose = context.WithCancel(context.Background())
+	var observe func(SecurityEvent)
+	if o.securityEvents != nil {
+		observe = s.observe
+	}
+	s.accepts = newAcceptReports(s.log, observe, s.spawn)
 	s.initUsers()
 	// The application's metrics are called guarded: a callback that does
 	// not return normally is logged, and the outstation goes on.
@@ -265,8 +273,11 @@ func (s *Server) Serve(l net.Listener) error {
 	}()
 	s.log.Info("listening", "address", l.Addr().String())
 	var delay time.Duration
+	// The loop calls the listener and its connections, and no other code
+	// of the application: what it logs and its security events go through
+	// s.accepts.
 	for {
-		c, remote, err := acceptConn(s.log, l)
+		c, remote, err := acceptConn(s.accepts, l)
 		if err != nil {
 			if s.isClosed() {
 				return nil
@@ -276,22 +287,20 @@ func (s *Server) Serve(l net.Listener) error {
 			}
 			// Anything else, such as running out of file descriptors, may
 			// pass: keep accepting after a pause.
-			s.log.Warn("accept failed", "error", err)
+			s.accepts.acceptFailed(err)
 			delay = acceptDelay(delay)
 			time.Sleep(delay)
 			continue
 		}
 		delay = 0
 		if !s.opts.masterIPAllowed(remote) {
-			s.log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
-			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
+			s.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			continue
 		}
 		if !s.reserve() {
-			s.log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", s.opts.maxConns)
 			_ = c.Close()
-			s.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
+			s.accepts.refused(refusedLimit, remote, s.opts.maxConns, errMaxConnections)
 			continue
 		}
 		if !s.spawn(func() { s.serveAccepted(c, remote) }) {
@@ -370,17 +379,28 @@ var errNoAccept = errors.New("net.Listener.Accept returned neither a connection 
 // an Accept that does not return normally, or returns neither a
 // connection nor an error, is an Accept error, and so is a connection
 // whose RemoteAddr does not return normally, which is closed.
-func acceptConn(log *logx.Logger, l net.Listener) (net.Conn, net.Addr, error) {
-	c, err := logx.Call(log, "net.Listener.Accept", l.Accept)
+func acceptConn(r *acceptReports, l net.Listener) (net.Conn, net.Addr, error) {
+	var c net.Conn
+	fail, err := logx.Try("net.Listener.Accept", func() (err error) {
+		c, err = l.Accept()
+		return err
+	})
+	r.failure(failedAccept, fail)
 	if err != nil {
 		return nil, nil, err
 	}
 	if c == nil {
 		return nil, nil, errNoAccept
 	}
-	remote, err := logx.Call(log, "net.Conn.RemoteAddr", func() (net.Addr, error) { return c.RemoteAddr(), nil })
-	if err != nil {
-		_ = logx.Do(log, "net.Conn.Close", c.Close)
+	var remote net.Addr
+	fail, err = logx.Try("net.Conn.RemoteAddr", func() error {
+		remote = c.RemoteAddr()
+		return nil
+	})
+	if fail != nil {
+		r.failure(failedRemoteAddr, fail)
+		closeFail, _ := logx.Try("net.Conn.Close", c.Close)
+		r.failure(failedClose, closeFail)
 		return nil, nil, err
 	}
 	return c, remote, nil

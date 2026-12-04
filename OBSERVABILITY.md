@@ -8,6 +8,7 @@ Logging, metrics and state notifications of the client and the server.
 - [Metrics](#metrics)
 - [Security events](#security-events)
 - [Connection state](#connection-state)
+- [Known limitations](#known-limitations)
 
 ## Logging
 
@@ -45,20 +46,24 @@ info level. Any other logger, `NewStdLogger` and `NopLogger` included,
 receives every debug entry, one per frame and fragment; leave `WithLogger`
 out to log nothing.
 
-### The dual end point's accept loop
+### Accept loops
 
-The accept loop of the master's dual end point (`client.WithDualEndpoint`)
-calls no logger. What it reports, the connections it refuses (no place for
-a decision of `allow`, the share of the source used, a connection already
-in use), an `Accept` that fails, does not return normally or ends its
-goroutine, is written by a goroutine of its own, so that a logger that
-stalls delays these entries, not the next connection. While the logger is
-busy, what waits is bounded: one entry per kind, which carries the details
-of the latest occurrence and `count`, the number of occurrences since the
-last entry of its kind. The goroutine runs only while there is something
-to write; `Client.Close` waits for it. When the logger ends that goroutine
-(`runtime.Goexit`), the entries in hand are lost and the later ones are
-written.
+The accept loops call no logger and no other application code but the
+listener and its connections: the outstation's (`Server.Serve`,
+`Group.Serve`, `server.ServeByMasterIP`) and that of the master's dual end
+point (`client.WithDualEndpoint`). What they report, the connections they
+refuse and an `Accept` that fails, does not return normally or ends its
+goroutine, is written by a goroutine of its own (one per `Server`, `Group`
+or `Client`), so that a logger that stalls delays these entries, not the
+next connection. While the logger is busy, what waits is bounded: one entry
+per kind, which carries the details of the latest occurrence and `count`,
+the number of occurrences since the last entry of its kind. The goroutine
+runs only while there is something to write; `Close` waits for it, and
+after `Server.Close` or `Group.Close` nothing more is written. When the
+logger ends that goroutine (`runtime.Goexit`), the entries in hand are lost
+and the later ones are written. The security events of the connections the
+outstation refuses go the same way, one by one ([Security
+events](#security-events)).
 
 ### Context
 
@@ -92,9 +97,10 @@ identifiers.
 | warn | `authentication error received` | `user`, `code` |
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
-| warn | `connection refused: limit reached` | `remote`, `limit` |
-| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [The dual end point's accept loop](#the-dual-end-points-accept-loop)) | `remote_addr` (the latest), `limit`, `count` |
-| warn | `accept failed` (the listener keeps accepting after a pause) | `error` |
+| warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote` (the latest), `limit`, `count` |
+| warn | `security events of refused connections dropped: WithSecurityEvents did not keep up` (more than 64 `EventConnectionRefused` waited for the function; see [Security events](#security-events)) | `count` |
+| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote_addr` (the latest), `limit`, `count` |
+| warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `TLS handshake failed` (also when it took longer than 10 s) | `remote`, `error` |
 | warn | `fragment dropped` | `error` |
@@ -230,13 +236,20 @@ that no wrapper can hide. Each event names one stage, no later one:
   request for the life of the server, so that its authentication, its
   decision and the close of its connection can be joined. They are keys,
   not metric labels.
-- **Delivery.** Synchronous: on the accept loop for refused connections and
-  failed handshakes (no connection is accepted meanwhile), on the
-  connection's goroutine for opens, closes and refused masters, and on the
-  master's association for the others (that master waits). The function
-  must return at once; an application that forwards events owns the queue,
-  its bound and its drop count. A panic in it is logged and changes nothing;
-  the event is a copy.
+- **Delivery.** `EventConnectionRefused` is delivered off the accept loop,
+  so that a function that has not returned does not keep the next
+  connection from being accepted: by a goroutine of the `Server` or
+  `Group` of its own, one event at a time, in the order of the refusals.
+  At most 64 wait for the function; one beyond is dropped and counted, and
+  the count is logged at warn level (`security events of refused
+  connections dropped: WithSecurityEvents did not keep up`, `count`).
+  `Close` waits for the events that wait; after `Close`, nothing more is
+  delivered. The other events are synchronous: on the connection's
+  goroutine for failed handshakes, opens, closes and refused masters, and
+  on the master's association for the others (that master waits). The
+  function must return at once; an application that forwards events owns
+  the queue, its bound and its drop count. A panic in it is logged and
+  changes nothing; the event is a copy.
 - **Cost.** With no observer and no authorizer, a READ allocates what it
   did before (`TestDispatch_AllocationBudgetUnset` pins 9 allocations per
   class 0 READ of one point, measured on go1.27.4 darwin/arm64).
@@ -256,3 +269,7 @@ that caused it, nil when the application closed the client, and again with
 delivered in order, on the client's dispatcher goroutine together with the
 measurements; the last one (`StateDisconnected` from `Close`) is called by
 `Close` itself, after every earlier one, before it returns. `(*Client).State()` returns the current state at any time.
+
+## Known limitations
+
+- A logger must not block: the master's request goroutine writes its debug entry `request sent` (client/transaction.go) before it waits for the answer, and a logger that does not return holds that request past its context; the channel's reader writes `frame received` for each frame. Only the accept loops write their entries off their goroutine ([Accept loops](#accept-loops)).

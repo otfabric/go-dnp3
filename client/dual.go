@@ -108,7 +108,7 @@ type dualEndpoint struct {
 	expected netip.Addr
 	// reports carries the entries of the accept loop to the logger, off
 	// the accept loop (dual_reports.go).
-	reports dualReporter
+	reports *logx.Queue
 }
 
 // woken returns the channel a reconnect wait selects on: never ready
@@ -226,7 +226,7 @@ func (d *dualEndpoint) accept() {
 		if inHand != nil {
 			_ = inHand.Close()
 		}
-		d.report(reportAcceptExited, dualPending{})
+		d.report(reportAcceptExited, logx.Entry{})
 		d.c.wg.Add(1)
 		go func() {
 			// A pause, so that a listener that always ends the goroutine
@@ -253,7 +253,7 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 			return err
 		})
 		if fail != nil {
-			d.report(reportAcceptFailure, dualPending{fail: fail})
+			d.report(reportAcceptFailure, logx.Entry{Fail: fail})
 		}
 		if err != nil {
 			d.mu.Lock()
@@ -262,7 +262,7 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 			if closed || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			d.report(reportAcceptFailed, dualPending{err: err})
+			d.report(reportAcceptFailed, logx.Entry{Err: err})
 			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
 			select {
 			case <-d.c.closeCh:
@@ -309,12 +309,12 @@ func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
 	case d.deciding >= places:
 		d.mu.Unlock()
 		_ = conn.Close()
-		d.report(reportPlacesFull, dualPending{remote: remote.String(), limit: places})
+		d.report(reportPlacesFull, logx.Entry{Remote: remote.String(), Limit: places})
 		return
 	case !outstation && hasSource && d.decidingBy[src] >= maxDecisionsPerSource:
 		d.mu.Unlock()
 		_ = conn.Close()
-		d.report(reportShareUsed, dualPending{remote: remote.String(), limit: maxDecisionsPerSource})
+		d.report(reportShareUsed, logx.Entry{Remote: remote.String(), Limit: maxDecisionsPerSource})
 		return
 	}
 	d.deciding++
@@ -377,7 +377,7 @@ func (d *dualEndpoint) offer(conn net.Conn, remote net.Addr, inHand *net.Conn) {
 		// 13.2.3.1.3; Figure 13-7, "reject S'IN").
 		d.mu.Unlock()
 		_ = conn.Close()
-		d.report(reportInUse, dualPending{remote: remote.String()})
+		d.report(reportInUse, logx.Entry{Remote: remote.String()})
 		return
 	}
 	old := d.queued
