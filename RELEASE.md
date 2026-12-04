@@ -1,5 +1,30 @@
 # go-dnp3 Releases
 
+## v1.21.1
+
+**Date:** 2026-12-04
+**Previous release:** v1.21.0
+
+`Server.Close` and `Group.Close` close the application's listeners after they release their lock. Before, they called each listener's `Close` with the server's or the group's lock held: a listener whose `Close` takes its time held every other method that takes that lock until it returned (`ServeConn`, `SetIndications`, a master's association answering a request, a connection being accepted), and one whose `Close` ended the goroutine (`runtime.Goexit`) left the lock held for ever. No exported identifier changes, and nothing changes for a listener whose `Close` returns.
+
+## Changes
+
+### Fixed
+
+- server: `Server.Close` and `Group.Close` take the list of listeners under their lock and close them after it. A listener's `Close` that panics is logged, as before; one that ends the goroutine is logged at error level (`callback ended its goroutine`, `callback` `net.Listener.Close`), the other listeners are closed, and the connections and associations are stopped and waited for before the goroutine ends. A later `Close` returns nil.
+
+### Tests
+
+- `TestListenerCloseHoldsNoLock` (C1), for `Server` and `Group`: while a listener's `Close` has not returned, `ServeConn` returns `dnp3.ErrClosed`; `Close` and `Serve` return once it does. Before the change: `ServeConn` waits for the listener's `Close`.
+- `TestListenerCloseGoexit` (C10), for `Server` and `Group`: a listener's `Close` ends the goroutine of `Close`; the other listener's `Serve` returns, the connection served ends, the exit is logged and a later `Close` returns. Before the change: the lock stays held and `Serve` does not return.
+
+### Docs
+
+- SECURITY.md, OBSERVABILITY.md: a listener's `Close` that ends the goroutine.
+- TESTING.md: rows C1 and C10.
+
+---
+
 ## v1.21.0
 
 **Date:** 2026-12-04

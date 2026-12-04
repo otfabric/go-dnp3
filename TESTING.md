@@ -138,14 +138,14 @@ bubble, never for a sleep.
 ## Callback regression evidence
 
 The rows C1 to C12 of otfabric/engineering `standards/concurrency.md` that
-the tests hold for the priority P0 fixes of the policy 1.8 review (v1.19.0).
+the tests hold for the fixes of the policy 1.8 review (v1.19.0 and later).
 The repository's policy pin stays at 1.7: the rows marked missing, and the
 open findings of the review (DNP-2, DNP-5 to DNP-8, DNP-10, the rest of
 DNP-9, the staged `Database.Batch`), are not covered yet.
 
 | Row | Tests |
 |---|---|
-| C1 | `TestDualEndpointDecisionsShareBySource` (client: decisions of `allow` that stall for one address leave a decision for another), `TestDualEndpointOutstationDecidedWhileTheLoggerWaits` (client: a logger that does not return leaves the dual end point's accept loop running, and the outstation's connection is decided), `TestRefusalsAtAcceptLeaveMastersServed`, `TestLimitRefusalsAtAcceptLeaveMastersServed` (server: a logger or `WithSecurityEvents` function that does not return on refusals leaves `Serve`, `Group.Serve` and `ServeByMasterIP` accepting, and a master is served), `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
+| C1 | `TestDualEndpointDecisionsShareBySource` (client: decisions of `allow` that stall for one address leave a decision for another), `TestDualEndpointOutstationDecidedWhileTheLoggerWaits` (client: a logger that does not return leaves the dual end point's accept loop running, and the outstation's connection is decided), `TestRefusalsAtAcceptLeaveMastersServed`, `TestLimitRefusalsAtAcceptLeaveMastersServed` (server: a logger or `WithSecurityEvents` function that does not return on refusals leaves `Serve`, `Group.Serve` and `ServeByMasterIP` accepting, and a master is served), `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel); `TestListenerCloseHoldsNoLock` (server: a listener `Close` that has not returned holds no lock of the `Server` or `Group`). Missing: a blocked server `Metrics` on a shared worker (DNP-5) |
 | C2 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricBehindAutomaticPoll`, `TestRequestFromMetricsOfARequest`, `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError`, `TestRequestFromOnDecodeErrorOfADroppedResponse` (client); `TestOnFrameSentAfterSessionLock` (internal/channel). Missing: `Get` and `Update` inside `Database.Batch` (staged), `Restart` from `RestartHandler` (DNP-6) |
 | C3 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricsOfARequest` (client); `TestLoggerReadsStateOnAuthenticationPaths` (client: a logger that calls `State` under secure authentication) |
 | C4 | `TestCloseFromOnDisconnect` (internal/channel), `TestCloseConnectionsFromOnDisconnect` (server). Missing: `Close` from a callback without a self-wait (DNP-2; `TestHandlerStartsClose` pins `go Close()`) |
@@ -153,7 +153,7 @@ DNP-9, the staged `Database.Batch`), are not covered yet.
 | C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
 | C7 | the late allow of `WithAuthorizer`: `TestAuthorizer_LateAllowRefuses` (server) |
 | C9 | not applicable: no persistence store |
-| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestStreamWriteGoexitUnlocksWrites` (internal/channel); `TestDualEndpointDecisionsBounded` (client, `allow` off the accept loop); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0); `TestDualEndpointReportsAfterTheLoggerEndsItsGoroutine` (client: a logger that ends the goroutine writing the accept loop's entries) |
+| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestStreamWriteGoexitUnlocksWrites` (internal/channel); `TestDualEndpointDecisionsBounded` (client, `allow` off the accept loop); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0); `TestDualEndpointReportsAfterTheLoggerEndsItsGoroutine` (client: a logger that ends the goroutine writing the accept loop's entries); `TestListenerCloseGoexit` (server: a listener `Close` that ends the goroutine of `Server.Close` or `Group.Close`) |
 | C12 | `TestReceiveAllocationsWithoutMetrics` (client), `TestSendAllocationsWithoutMetrics` (internal/channel), `TestDispatch_AllocationBudgetUnset` (server) |
 
 ## Interop
