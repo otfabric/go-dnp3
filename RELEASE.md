@@ -1,5 +1,28 @@
 # go-dnp3 Releases
 
+## v1.21.0
+
+**Date:** 2026-12-04
+**Previous release:** v1.20.0
+
+The accept loop of the master's dual end point no longer calls the application's logger. The connections it refuses and its `Accept` errors are logged by a goroutine of its own, so that a logger that is slow to return delays these entries, not the next connection: the outstation's own connection is accepted and decided meanwhile. No exported identifier changes; the entries change (see Changed), which makes this a minor release.
+
+## Changes
+
+### Changed
+
+- client: the entries of the dual end point's accept loop (`outstation connection refused: too many decisions of allow in progress`, `... for its address`, `outstation connection refused: already connected`, `dual end point accept failed`, `callback did not return normally` for `net.Listener.Accept`, and `callback ended its goroutine: the dual end point goes on accepting`) are written by a goroutine of their own, after the connection is closed rather than before. While the logger is busy, the entries of one kind are combined: the next carries the details of the latest (`remote_addr`, `limit`, `error`) and the new field `count`, the number of occurrences since the last entry of its kind, so that what waits stays bounded. The goroutine runs only while there is something to write, and `Client.Close` waits for it. A logger that ends that goroutine (`runtime.Goexit`) loses the entries in hand; the later ones are written.
+- SECURITY.md: the supported versions are 1.21.x and 1.20.x.
+
+### Tests
+
+- `TestDualEndpointOutstationDecidedWhileTheLoggerWaits`: while the logger does not return, connections from one address beyond its share are refused, and a connection from the outstation's address is still decided. Before the change: the accept loop waits in the logger at the first refusal, and the outstation's connection is not decided.
+- `TestDualEndpointRefusalsCountedWhileTheLoggerWaits`: 20 connections refused while the logger does not return are each closed at once, and the entries written once it returns count all 20. Before the change: none of them is closed while the logger waits.
+- `TestDualEndpointReportsEndAtClose`: a `Close` while the logger does not return waits for it, and when it returns the entries count every connection refused before it, with no goroutine left. Before the change: they count 1 of 20, the others closed without an entry after `Close`.
+- `TestDualEndpointReportsAfterTheLoggerEndsItsGoroutine`, `TestDualEndpointReportsEachKind` (the messages and fields of each kind, with `count`).
+
+---
+
 ## v1.20.0
 
 **Date:** 2026-12-04

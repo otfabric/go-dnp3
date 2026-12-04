@@ -45,6 +45,21 @@ info level. Any other logger, `NewStdLogger` and `NopLogger` included,
 receives every debug entry, one per frame and fragment; leave `WithLogger`
 out to log nothing.
 
+### The dual end point's accept loop
+
+The accept loop of the master's dual end point (`client.WithDualEndpoint`)
+calls no logger. What it reports, the connections it refuses (no place for
+a decision of `allow`, the share of the source used, a connection already
+in use), an `Accept` that fails, does not return normally or ends its
+goroutine, is written by a goroutine of its own, so that a logger that
+stalls delays these entries, not the next connection. While the logger is
+busy, what waits is bounded: one entry per kind, which carries the details
+of the latest occurrence and `count`, the number of occurrences since the
+last entry of its kind. The goroutine runs only while there is something
+to write; `Client.Close` waits for it. When the logger ends that goroutine
+(`runtime.Goexit`), the entries in hand are lost and the later ones are
+written.
+
 ### Context
 
 When the logger implements `dnp3.ContextLogger`, entries that belong to a
@@ -78,8 +93,9 @@ identifiers.
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
 | warn | `connection refused: limit reached` | `remote`, `limit` |
-| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress) | `remote_addr`, `limit` |
+| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [The dual end point's accept loop](#the-dual-end-points-accept-loop)) | `remote_addr` (the latest), `limit`, `count` |
 | warn | `accept failed` (the listener keeps accepting after a pause) | `error` |
+| warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `TLS handshake failed` (also when it took longer than 10 s) | `remote`, `error` |
 | warn | `fragment dropped` | `error` |
 | warn | `unsolicited response dropped` (the client's handler has 64 fragments it has not taken; the response is not confirmed, and the outstation repeats it) | `error` |
