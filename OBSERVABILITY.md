@@ -90,7 +90,7 @@ identifiers.
 | error | `response does not encode` | `fragment`, `error` |
 | error | `panic while serving a request`, `panic while receiving a fragment`, `panic while delivering` (the server's handlers and `FileServer`, or the client's `Handler` or state handler, did not return normally; the request, fragment or notification is lost; the association, client and process go on) | `panic`, `stack` |
 | error | `callback did not return normally` (other application code the library calls: metrics, the logger, a stream, a listener, a dialer, a `StreamOpener`, a `tls.Config` callback, `WithDualEndpoint`'s `allow`, the state handler called by `Close`, the function of `Database.Batch`, the reader or writer of a file transfer; the library goes on as after an error of it, or as if a metrics callback or the logger had returned) | `callback` (what was called, such as `Metrics.OnFrameSent`, `Dialer.DialContext`, `net.Listener.Accept`, `TLS handshake`), `value`, `stack` |
-| error | `callback ended its goroutine: ...` (application code called `runtime.Goexit`: on an association, the request in hand is lost and the association goes on; during a TLS handshake, the connection is closed; on a channel, the channel is closed; in the master's handler, the notice is lost; in the dual end point, accepting goes on; in a reconnection, the client is disconnected) | `goroutine`, `remote`, `error` |
+| error | `callback ended its goroutine: ...` (application code called `runtime.Goexit`: on an association, the request in hand is lost and the association goes on; during a TLS handshake, the connection is closed; on a channel, also in the stream's `Write`, the channel is closed; in the master's handler, the notice is lost; in the dual end point's listener, accepting goes on; in its `allow`, the connection is refused; in a reconnection, the client is disconnected) | `goroutine` or `callback`, `remote`, `error` |
 | debug | `challenge answered` | `csq`, `user` |
 | debug | `metrics configured` (at `New`, when `WithMetrics` was given: which optional interfaces were found) | `server_metrics`; `request_metrics`, `client_metrics` |
 | debug | `frame sent`, `frame received` | `frame` |
@@ -107,7 +107,7 @@ on the protocol path, possibly from several goroutines at once: they must
 be safe for concurrent use and must not block. Embed `dnp3.NopMetrics` to
 implement only what you need.
 
-Since v1.18.2 the library calls them, and `dnp3.ClientMetrics`, with none
+Since v1.19.0 the library calls them, and `dnp3.ClientMetrics`, with none
 of its locks held: the client after it released its turn, its send lock and
 the session's, and a channel's `OnDisconnect` after the close it reports.
 A method may call into the client or the server. It still holds the

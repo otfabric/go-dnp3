@@ -138,7 +138,7 @@ bubble, never for a sleep.
 ## Callback regression evidence
 
 The rows C1 to C12 of otfabric/engineering `standards/concurrency.md` that
-the tests hold for the priority P0 fixes of the policy 1.8 review (v1.18.2).
+the tests hold for the priority P0 fixes of the policy 1.8 review (v1.19.0).
 The repository's policy pin stays at 1.7: the rows marked missing, and the
 open findings of the review (DNP-2, DNP-5 to DNP-8, DNP-10, the rest of
 DNP-9, the staged `Database.Batch`), are not covered yet.
@@ -152,7 +152,7 @@ DNP-9, the staged `Database.Batch`), are not covered yet.
 | C5, C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
 | C7 | the late allow of `WithAuthorizer`: `TestAuthorizer_LateAllowRefuses` (server) |
 | C9 | not applicable: no persistence store |
-| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |
+| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestStreamWriteGoexitUnlocksWrites` (internal/channel); `TestDualEndpointDecisionsBounded` (client, `allow` off the accept loop); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |
 | C12 | `TestReceiveAllocationsWithoutMetrics` (client), `TestSendAllocationsWithoutMetrics` (internal/channel), `TestDispatch_AllocationBudgetUnset` (server) |
 
 ## Interop

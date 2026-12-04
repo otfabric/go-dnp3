@@ -400,14 +400,19 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		return 0, err
 	}
 	c.wmu.Lock()
+	returned := false
+	defer c.exitedWrite(&returned)
 	select {
 	case <-c.closing:
+		returned = true
 		c.wmu.Unlock()
 		return 0, c.closedErr()
 	default:
 	}
-	// A write that does not return normally fails, as a failed write
-	// does, and leaves wmu unlocked; it is logged after the unlock.
+	// A write that panics fails, as a failed write does, and is logged
+	// after the unlock (logx.Try). One that ends the goroutine
+	// (runtime.Goexit), which recover does not see, is handled by
+	// exitedWrite: wmu is unlocked and the channel closed.
 	fail, err := logx.Try("Stream.Write", func() error {
 		if d, ok := c.stream.(writeDeadliner); ok {
 			_ = d.SetWriteDeadline(time.Now().Add(c.cfg.WriteTimeout))
@@ -415,6 +420,7 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		_, err := c.stream.Write(b)
 		return err
 	})
+	returned = true
 	c.wmu.Unlock()
 	c.cfg.Log.Report(fail)
 	if err != nil {
@@ -426,6 +432,20 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		c.cfg.Log.Debug("frame sent", "frame", f.String())
 	}
 	return len(b), nil
+}
+
+// exitedWrite is deferred by write, with wmu held: when the application's
+// Stream.Write ended the goroutine (runtime.Goexit) instead of returning,
+// it unlocks wmu, logs it and closes the channel, as a failed write does:
+// the stream may hold part of a frame. Before, wmu stayed locked and every
+// later write of the channel waited for ever.
+func (c *Channel) exitedWrite(returned *bool) {
+	if *returned {
+		return
+	}
+	c.wmu.Unlock()
+	c.cfg.Log.Error("callback ended its goroutine: channel closed", "callback", "Stream.Write", "error", dnp3.ErrCallbackExited)
+	c.Close(fmt.Errorf("%w: write: %w", dnp3.ErrConnectionLost, dnp3.ErrCallbackExited))
 }
 
 // closedErr returns the error for an operation on a stopped channel.
