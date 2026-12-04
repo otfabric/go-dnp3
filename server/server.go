@@ -695,13 +695,13 @@ func (s *Server) Close() error {
 		f.timer.Stop()
 	}
 	clear(s.freezes)
-	// Under s.mu: a Close of the application's listener that does not
-	// return normally is logged after the unlock, and Close goes on.
-	var failed []*logx.Failure
+	// The listeners may be the application's: they are closed after the
+	// unlock, so that a Close of theirs that takes its time holds no other
+	// method of the server. A Serve that has not registered its listener
+	// yet sees closed and closes it itself.
+	listeners := make([]net.Listener, 0, len(s.listeners))
 	for l := range s.listeners {
-		if fail, _ := logx.Try("net.Listener.Close", l.Close); fail != nil {
-			failed = append(failed, fail)
-		}
+		listeners = append(listeners, l)
 	}
 	chans := make([]*channel.Channel, 0, len(s.channels))
 	for ch := range s.channels {
@@ -712,17 +712,39 @@ func (s *Server) Close() error {
 		assocs = append(assocs, a)
 	}
 	s.mu.Unlock()
-	for _, fail := range failed {
-		s.log.Report(fail)
-	}
-	for _, ch := range chans {
-		ch.Close(nil)
-	}
-	for _, a := range assocs {
-		a.close()
-	}
-	s.wg.Wait()
+	// Deferred, so that it runs also when a listener's Close ends the
+	// goroutine (runtime.Goexit): the connections and associations stop
+	// and Close waits for them before the goroutine ends.
+	defer func() {
+		for _, ch := range chans {
+			ch.Close(nil)
+		}
+		for _, a := range assocs {
+			a.close()
+		}
+		s.wg.Wait()
+	}()
+	closeListeners(s.log, listeners)
 	return nil
+}
+
+// closeListeners closes ls, which may be the application's listeners. A
+// Close that panics is logged; one that ends the goroutine
+// (runtime.Goexit) does not leave the listeners after it open.
+func closeListeners(log *logx.Logger, ls []net.Listener) {
+	for i, l := range ls {
+		returned := false
+		func() {
+			defer func() {
+				if !returned {
+					log.Error("callback ended its goroutine", "callback", "net.Listener.Close", "error", dnp3.ErrCallbackExited)
+					closeListeners(log, ls[i+1:])
+				}
+			}()
+			_ = logx.Do(log, "net.Listener.Close", l.Close)
+			returned = true
+		}()
+	}
 }
 
 func addrString(a net.Addr) string {

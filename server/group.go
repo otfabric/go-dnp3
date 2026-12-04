@@ -12,7 +12,6 @@ import (
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
-	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -248,21 +247,22 @@ func (g *Group) Close() error {
 		return nil
 	}
 	g.closed = true
-	// A Close of the application's listener that does not return normally
-	// is logged after the unlock.
-	var failed []*logx.Failure
+	// The listeners may be the application's: they are closed after the
+	// unlock, so that a Close of theirs that takes its time holds no other
+	// method of the group.
+	listeners := make([]net.Listener, 0, len(g.listeners))
 	for l := range g.listeners {
-		if fail, _ := logx.Try("net.Listener.Close", l.Close); fail != nil {
-			failed = append(failed, fail)
-		}
+		listeners = append(listeners, l)
 	}
 	g.mu.Unlock()
-	for _, fail := range failed {
-		g.servers[0].log.Report(fail)
-	}
-	for _, s := range g.servers {
-		_ = s.Close()
-	}
-	g.wg.Wait()
+	// Deferred, so that it runs also when a listener's Close ends the
+	// goroutine (runtime.Goexit).
+	defer func() {
+		for _, s := range g.servers {
+			_ = s.Close()
+		}
+		g.wg.Wait()
+	}()
+	closeListeners(g.servers[0].log, listeners)
 	return nil
 }
