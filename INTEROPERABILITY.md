@@ -29,8 +29,8 @@ of a device profile, and how it has been verified.
 | UDP (13.2.3.2) | ✅ connected socket (`UDP`), from a given local port (`UDPFrom`), through a caller's dialer (`UDPWithDialer`); every frame of a datagram is decoded | ✅ one master per socket. Table 13-1 case 2, reply to the request's port: `ServeUDP`, `ServeUDPTo`; case 1, a fixed master port: `ServeUDPFixed`. While the master is on TCP, its broadcasts over UDP are taken without disturbing the TCP connection |
 | Serial, any byte stream | ✅ `WithStream` | ✅ `ServeConn` |
 | Dual end point (13.2.3.1.3) | ✅ `WithDualEndpoint`: dials the outstation and takes the outstation's connections, one connection at a time, the master's own first, with address validation; `client.Accept` only listens, again after each loss with `WithReconnect` | ✅ `DialAndServe`: connects, serves, reconnects with backoff and optional jitter (`Redial`), through the dialer of `server.WithDialer`, and does not dial while the master is connected; TLS with the outstation as TLS client |
-| A second connection of a connected master (13.2.3.3) | — | ✅ rejected while the first answers a link status request; a broken first connection is replaced, and the requests the new connection sent meanwhile are answered |
-| Keep-alive (13.2.3.3.1) | ✅ `Link.KeepAlive`, default 60 s, any positive duration; disabling it is for testing | ✅ the same; a TCP connection on which no master sends a frame within one interval and the link timeout is closed |
+| A second connection of a connected master (13.2.3.3) | — | ✅ rejected while the first answers a link status request; a broken first connection is replaced, and the requests the new connection sent meanwhile are answered. A stream connection of a master on UDP is rejected while the master was heard within the keep-alive interval and the link timeout, and takes over once it is silent |
+| Keep-alive (13.2.3.3.1) | ✅ `Link.KeepAlive`, default 60 s, any positive duration; disabling it is for testing | ✅ the same; a TCP connection on which no master sends a frame within one interval and the link timeout is closed. On UDP the interval runs from the last frame addressed to the outstation alone; broadcasts do not postpone the keep-alive |
 | IP address validation (13.2.3.1.4, 13.2.3.2.2 d, 13.3.1) | ✅ `allow` of `WithDualEndpoint` | ✅ `WithMasterIPs`, TCP and UDP |
 | Multiple masters (13.2.3.5) | — | ✅ per master address on one listener; method 1, by the master's IP address: `ServeByMasterIP`; method 2, a port per master: a listener per `Server` or `Group` |
 
@@ -269,8 +269,11 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 - **Associations are per master address.** A master that connects again
   while its old connection stands is rejected when the old one answers a
   link status request, and replaces it when it does not (13.2.3.3, NOTE
-  2). Events, unsolicited classes and selections belong to the
-  association, not to the connection.
+  2). A master on UDP is connected while it is heard within the
+  keep-alive interval and the link timeout; a stream connection takes
+  over its association only when it is silent. Events, unsolicited
+  classes and selections belong to the association, not to the
+  connection.
 - **DEVICE_RESTART** is set per association when it is created, so that
   every master sees it once.
 - **`Unsolicited.Classes`** enables unsolicited reporting of those classes

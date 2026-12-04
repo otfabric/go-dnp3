@@ -463,8 +463,8 @@ func (l *failingListener) Addr() net.Addr {
 // not return normally is logged, and Close of the server or group returns.
 func TestListenerThatDoesNotReturnNormally(t *testing.T) {
 	route := netip.MustParsePrefix("0.0.0.0/0")
-	if (Route{Masters: route, Group: &Group{}}).log() != nil {
-		t.Fatal("a Group not made by NewGroup has a logger")
+	if (Route{Masters: route, Group: &Group{}}).reports() != nil {
+		t.Fatal("a Group not made by NewGroup reports")
 	}
 	for _, tc := range []struct {
 		name string

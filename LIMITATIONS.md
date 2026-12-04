@@ -201,7 +201,9 @@ defines no coding for it.
 
 - **UDP outstation**: one socket serves one master at a time; a master
   behind another address takes it over when it sends. `WithMasterIPs` and
-  `ServeUDPFixed` limit who may.
+  `ServeUDPFixed` limit who may. A stream connection does not take over
+  from a master that is heard on the socket (see the associations per
+  master address above).
 - **Multi-fragment requests** are not reassembled by the outstation: a
   request is one fragment.
 - **A READ plans at most four reads of the database**: each header is
@@ -277,7 +279,18 @@ defines no coding for it.
   answers a link status request (13.2.3.3); a broken old connection is
   replaced. The probe takes up to the link timeout (`Link.Timeout`, 2 s by
   default, with `Link.Retries`), during which the new connection waits:
-  its requests are held, and answered once it is taken.
+  its requests are held, and answered once it is taken. A master on UDP
+  counts as connected while it was heard (a request, a confirmation or the
+  answer to the outstation's keep-alive) within the keep-alive interval
+  and the link timeout of each attempt (`Link.KeepAlive`, 60 s by default
+  and when disabled, plus `Link.Timeout` times `Link.Retries` + 1): a
+  TCP or other stream connection with its address is closed meanwhile, and
+  takes over only once the master is silent. A master that moves from UDP
+  to TCP is taken after that time. On UDP the keep-alive interval runs
+  from the last frame addressed to the outstation alone: broadcasts, whose
+  source address anyone can give, do not postpone the keep-alive, so a
+  master that polls less often than the interval is asked every interval
+  and stays connected by its answers.
 - **The master drops broadcast frames it receives**: clauses 4 to 6 define
   broadcast only for requests to outstations.
 - **The link layer's primary role is minimal**: it resets the link with

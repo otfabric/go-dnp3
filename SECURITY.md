@@ -19,10 +19,10 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 | Version | Supported |
 |---------|-----------|
-| 1.19.x | Yes |
-| 1.18.x | Yes |
-| 1.4.x – 1.17.x | No: upgrade to 1.19.x |
-| 1.0.x – 1.3.x | No: upgrade to 1.19.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
+| 1.21.x | Yes |
+| 1.20.x | Yes |
+| 1.4.x – 1.19.x | No: upgrade to 1.21.x |
+| 1.0.x – 1.3.x | No: upgrade to 1.21.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
 | 0.x | No |
 
 ## Security Considerations
@@ -34,6 +34,7 @@ Plain DNP3 carries no authentication and no encryption: anyone who can reach an 
 - **Keep plain DNP3 traffic on isolated, trusted networks**; never expose port 20000 to the Internet
 - **Use TLS across untrusted networks** (`client.WithTLS`, `server.WithTLS`), or put a VPN or secured gateway in front of the outstation
 - **Restrict the masters** an outstation answers with `server.WithMasters`. A link address is not an authentication: it only keeps a misconfigured master out
+- **A master on UDP keeps its association while it is heard.** When an outstation serves TCP and UDP, a stream connection with the link address of a master that was heard on its UDP socket within the keep-alive interval and the link timeout (`server.Link`) is closed; it takes over the association only once that master is silent. Broadcasts do not count as heard and do not postpone the keep-alive on UDP, so broadcasts with a master's source address neither keep it connected nor stop the outstation from asking it. On the UDP socket itself a datagram from another address still takes over: `server.WithMasterIPs` and `ServeUDPFixed` limit who may send
 
 ### Restricting the addresses a station connects to
 
@@ -127,7 +128,8 @@ The library bounds what a peer can make it hold:
 - The outstation limits connections (`server.WithMaxConnections`, 16 by default, counted from accept, during a TLS handshake too), associations (`server.WithMaxAssociations`: one per master link address, the number of `WithMasters` by default, else 16; a frame of another master address beyond them is dropped before anything is kept for it, and an association ends when the server is closed), controls per request (`WithMaxControls`, each point of a pattern control block counted), open files per master (16) and scheduled FREEZE_AT_TIME requests (`server.MaxScheduledFreezes`, 16, counted across all associations; a periodic interval below 100 ms is served as 100 ms)
 - A READ plans at most four times the points of the database, plus 1024: each header is charged with the points it selects, headers that are not of points (device attributes g0, file blocks g70v5, IIN bits g80, statistics g121) with the objects they produce, file blocks before the file is read, and a request beyond that is answered with IIN2.2. Event headers are bounded by the event buffer limits: each event is reported at most once per response. Splitting a response into fragments costs time in proportion to its objects
 - `server.Close` ends the TLS handshakes in progress
-- The master's dual end point (`client.WithDualEndpoint`) has at most 8 decisions of `allow` in progress, and each source a share of them: one decision at a time for connections from one IPv4 address, or from one IPv6 /64 prefix, whose addresses share one budget. The last place is kept for the outstation's own address: the IP address given to `New`, or else that of the last connection the client dialled; a connection from exactly that address may take any free place. Connections from one source whose decisions stall therefore hold one place, and the outstation's own connection is still decided. Until the client has dialled once (`New` given a host name), or when the outstation connects from another address, 7 sources with stalled decisions can fill the places; give the dual end point a listener that only the outstation's network reaches
+- The master's dual end point (`client.WithDualEndpoint`) has at most 8 decisions of `allow` in progress, and each source a share of them: one decision at a time for connections from one IPv4 address, or from one IPv6 /64 prefix, whose addresses share one budget. The last place is kept for the outstation's own address: the IP address given to `New`, or else that of the last connection the client dialled; a connection from exactly that address may take any free place. Connections from one source whose decisions stall therefore hold one place, and the outstation's own connection is still decided. Until the client has dialled once (`New` given a host name), or when the outstation connects from another address, 7 sources with stalled decisions can fill the places; give the dual end point a listener that only the outstation's network reaches. Its accept loop calls no logger: the connections it refuses and its `Accept` errors are logged by a goroutine of its own, one entry per kind with a `count` while the logger is busy, so that a logger that stalls does not keep the outstation's connection from being accepted (OBSERVABILITY.md)
+- The outstation's accept loops (`Server.Serve`, `Group.Serve`, `ServeByMasterIP`) call no application code but the listener and its connections: the connections refused by `WithMasterIPs` or `WithMaxConnections` are logged, one entry per kind with a `count` while the logger is busy, and reported as `EventConnectionRefused`, one by one and in order, at most 64 waiting (drops counted and logged), by a goroutine of their own. A logger or `WithSecurityEvents` function that stalls while connections are refused delays these reports, not a master's connection (OBSERVABILITY.md)
 - The master holds at most 64 fragments or 4 MiB (each fragment counted as at least 48 octets per decoded object) for a `Handler` that falls behind: beyond them it does not take unsolicited responses (the outstation repeats them) and every automatic task waits (time synchronization, restart handling, key changes, polls). The bound is exceeded by at most one unsolicited fragment and one automatic response that began below it
 - A directory listing (`client.ListDirectory`) is collected up to 16 MiB, each decoded entry counted with 48 octets; a longer one is refused with `dnp3.ErrProtocol`
 - `client.ReadFile` refuses file data beyond the size the outstation announced in its OPEN_FILE answer

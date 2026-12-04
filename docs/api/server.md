@@ -532,7 +532,11 @@ FileServer serves file transfer (group 70). Its methods are called on the gorout
 
 ```go
 type Group struct {
-	// contains filtered or unexported fields
+
+	// accepts carries what the accept loops of Serve and ServeByMasterIP
+	// report to the first server's logger and WithSecurityEvents, off
+	// those loops.
+
 }
 ```
 
@@ -916,7 +920,7 @@ WithSecureAuthentication enables Secure Authentication: critical requests are ex
 func WithSecurityEvents(f func(SecurityEvent)) Option
 ```
 
-WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. f is called synchronously: on the goroutine of the accept loop for refused connections and failed handshakes (while it runs, no connection is accepted), of the connection for opens and closes, and of the master's association for the others (that master waits). It must return at once; an application that forwards the events owns the queue and counts what it drops. A panic in f is logged and changes nothing the outstation does; the event is a copy.
+WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. The connections an accept loop refuses (EventConnectionRefused) are reported off that loop, so that the next connection is accepted while f runs: by a goroutine of the Server, or of its Group, one event at a time and in the order of the refusals. At most 64 of them wait for f; one beyond is dropped, and the drops are counted and logged. Close waits for those that wait. The other events are reported synchronously: on the goroutine of the connection for failed handshakes, opens and closes, and of the master's association for the others (that master waits). f must return at once; an application that forwards the events owns the queue and counts what it drops. A panic in f is logged and changes nothing the outstation does; the event is a copy.
 
 #### func WithSelectTimeout
 
@@ -1425,6 +1429,9 @@ type Server struct {
 
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
+
+	// accepts carries what the accept loops of Serve and ServeByMasterIP
+	// report to the logger and WithSecurityEvents, off those loops.
 
 }
 ```

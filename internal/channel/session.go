@@ -51,6 +51,10 @@ type SessionConfig struct {
 	// A peer that does not answer closes the channel, except on a
 	// datagram channel, which has no connection to close: there the
 	// failure is logged and the socket keeps serving. Zero disables it.
+	// On a stream any frame received ends the idle time; on a datagram
+	// channel only one addressed to this station alone (see Heard): a
+	// datagram's source address is not checked by anything, and a
+	// broadcast from it does not show that the peer is there.
 	KeepAlive time.Duration
 
 	// MaxFragment is the largest fragment reassembled; zero means
@@ -88,7 +92,10 @@ type Session struct {
 	reasm     *transport.Reassembler
 	reasmDest link.Address // destination of the segments of the partial fragment
 
-	lastRx  atomic.Int64
+	lastRx atomic.Int64
+	// heard is when the last frame addressed to this station, not a
+	// broadcast, came from the peer (UnixNano); 0 before the first.
+	heard   atomic.Int64
 	queue   chan delivery
 	removed chan struct{}
 	rmOnce  sync.Once
@@ -126,6 +133,18 @@ func (s *Session) Remote() link.Address { return s.cfg.Remote }
 
 // Channel returns the channel of the session.
 func (s *Session) Channel() *Channel { return s.ch }
+
+// Heard returns when the last frame addressed to this station came from
+// the peer: a request, a confirmation or the answer to a keep-alive.
+// Broadcasts do not count: a master sends them to every outstation. It is
+// the zero time before the first such frame.
+func (s *Session) Heard() time.Time {
+	n := s.heard.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
 
 // Remove stops the session's goroutines; frames for its address pair are
 // then handed to Accept again.
@@ -173,7 +192,7 @@ func (s *Session) serve() {
 				s.cfg.OnFragment(d.frag, d.dest)
 			}
 		case <-keepAlive:
-			idle := time.Since(time.Unix(0, s.lastRx.Load()))
+			idle := time.Since(time.Unix(0, s.idleSince()))
 			if idle < s.cfg.KeepAlive || probing {
 				timer.Reset(max(s.cfg.KeepAlive-idle, time.Millisecond))
 				continue
@@ -206,6 +225,17 @@ func (s *Session) serve() {
 			return
 		}
 	}
+}
+
+// idleSince returns when the keep-alive's idle time started (UnixNano):
+// the last frame received on a stream; on a datagram channel the last
+// frame addressed to this station alone, 0 before the first, so that a
+// peer heard of only through broadcasts is asked.
+func (s *Session) idleSince() int64 {
+	if s.ch.datagram {
+		return s.heard.Load()
+	}
+	return s.lastRx.Load()
 }
 
 // drain delivers the fragments still queued. The reader has stopped by
@@ -438,7 +468,8 @@ func (s *Session) alive(ctx context.Context) error {
 
 // handleFrame processes a frame on the reader goroutine.
 func (s *Session) handleFrame(f link.Frame) {
-	s.lastRx.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	s.lastRx.Store(now)
 	log := s.ch.cfg.Log
 	if f.Dir == s.cfg.Master {
 		// Receivers should ignore the DIR bit (clause 9.2.4.1.3.1): the
@@ -450,6 +481,9 @@ func (s *Session) handleFrame(f link.Frame) {
 		return
 	}
 	broadcast := f.Dest.Broadcast()
+	if !broadcast {
+		s.heard.Store(now)
+	}
 	if broadcast && s.cfg.Master {
 		log.Debug("broadcast frame to a master ignored", "frame", f.String())
 		return

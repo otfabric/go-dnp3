@@ -30,6 +30,10 @@ type Group struct {
 	conns     int
 	closed    bool
 	wg        sync.WaitGroup
+	// accepts carries what the accept loops of Serve and ServeByMasterIP
+	// report to the first server's logger and WithSecurityEvents, off
+	// those loops.
+	accepts *acceptReports
 }
 
 // NewGroup returns a group of servers, which must have distinct
@@ -49,7 +53,14 @@ func NewGroup(servers ...*Server) (*Group, error) {
 		}
 		seen[s.opts.address] = true
 	}
-	return &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}}, nil
+	g := &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}}
+	first := g.servers[0]
+	var observe func(SecurityEvent)
+	if first.opts.securityEvents != nil {
+		observe = first.observe
+	}
+	g.accepts = newAcceptReports(first.log, observe, g.spawn)
+	return g, nil
 }
 
 // Servers returns the servers of the group, in the order given.
@@ -89,8 +100,10 @@ func (g *Group) Serve(l net.Listener) error {
 		g.mu.Unlock()
 	}()
 	var delay time.Duration
+	// As Server.Serve's, the loop calls no code of the application but
+	// the listener and its connections (g.accepts).
 	for {
-		c, remote, err := acceptConn(g.servers[0].log, l)
+		c, remote, err := acceptConn(g.accepts, l)
 		if err != nil {
 			if g.isClosed() {
 				return nil
@@ -98,22 +111,20 @@ func (g *Group) Serve(l net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return err
 			}
-			g.servers[0].log.Warn("accept failed", "error", err)
+			g.accepts.acceptFailed(err)
 			delay = acceptDelay(delay)
 			time.Sleep(delay)
 			continue
 		}
 		delay = 0
 		if !g.masterIPAllowed(remote) {
-			g.servers[0].log.Warn("connection refused: address not among WithMasterIPs", "remote", addrString(remote))
 			_ = c.Close()
-			g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errNotMasterIP})
+			g.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			continue
 		}
 		if !g.acquire() {
-			g.servers[0].log.Warn("connection refused: limit reached", "remote", addrString(remote), "limit", g.limit())
 			_ = c.Close()
-			g.servers[0].observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: errMaxConnections})
+			g.accepts.refused(refusedLimit, remote, g.limit(), errMaxConnections)
 			continue
 		}
 		if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {

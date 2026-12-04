@@ -47,7 +47,13 @@ import (
 // it, is closed at once, without asking allow;
 // connections from other sources are still decided. A connection whose
 // remote address is not an IP address has no source and counts against
-// the 8 only. Close waits for the decisions in progress, and a connection
+// the 8 only. The end point's accept loop calls no logger: its entries
+// (connections refused there, Accept errors) are written by a goroutine of
+// their own, so that a logger that stalls delays them but not the
+// connections. While the logger is busy, the entries of one kind are
+// combined: the next carries the details of the latest and count, the
+// number since the last entry of its kind. Close waits for the decisions
+// in progress and for these entries, and a connection
 // allow accepts after Close is closed. The end point listens from the
 // first Connect; Close closes l. With WithTLS,
 // give a listener of tls.NewListener: the client is the TLS server of the
@@ -100,6 +106,9 @@ type dualEndpoint struct {
 	// and then that of the client's last connection it dialled; not valid
 	// while New was given a host name and no dial succeeded.
 	expected netip.Addr
+	// reports carries the entries of the accept loop to the logger, off
+	// the accept loop (dual_reports.go).
+	reports *logx.Queue
 }
 
 // woken returns the channel a reconnect wait selects on: never ready
@@ -198,8 +207,9 @@ func (d *dualEndpoint) release() {
 }
 
 // accept takes the connections the outstation establishes, until l is
-// closed. It calls the application's listener; allow runs on goroutines of
-// its own (decide).
+// closed. It calls the application's listener, and nothing else of the
+// application's: allow runs on goroutines of its own (decide), and what the
+// loop logs is written by another (d.report).
 //
 // When the listener ends the goroutine (runtime.Goexit) instead of
 // returning, the connection in hand is closed and the loop goes on in a
@@ -216,7 +226,7 @@ func (d *dualEndpoint) accept() {
 		if inHand != nil {
 			_ = inHand.Close()
 		}
-		d.c.log.Error("callback ended its goroutine: the dual end point goes on accepting", "error", dnp3.ErrCallbackExited)
+		d.report(reportAcceptExited, logx.Entry{})
 		d.c.wg.Add(1)
 		go func() {
 			// A pause, so that a listener that always ends the goroutine
@@ -235,8 +245,16 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 	for {
 		*inHand = nil
 		// The listener is the application's: an Accept that does not return
-		// normally is an Accept error.
-		conn, err := logx.Call(d.c.log, "net.Listener.Accept", d.l.Accept)
+		// normally is an Accept error. Nothing on this loop calls the
+		// application's logger: what it reports goes through d.report.
+		var conn net.Conn
+		fail, err := logx.Try("net.Listener.Accept", func() (err error) {
+			conn, err = d.l.Accept()
+			return err
+		})
+		if fail != nil {
+			d.report(reportAcceptFailure, logx.Entry{Fail: fail})
+		}
 		if err != nil {
 			d.mu.Lock()
 			closed := d.closed
@@ -244,7 +262,7 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 			if closed || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			d.c.log.Warn("dual end point accept failed", "error", err)
+			d.report(reportAcceptFailed, logx.Entry{Err: err})
 			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
 			select {
 			case <-d.c.closeCh:
@@ -272,7 +290,8 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 // client's WaitGroup counts, or closes conn when the end point is closed,
 // when no place among maxDecisions is free for it (the last is kept for
 // the outstation's own address), or when its source holds
-// maxDecisionsPerSource places.
+// maxDecisionsPerSource places. A refusal is reported off the accept loop
+// (d.report).
 func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
 	src, hasSource := sourceOf(remote)
 	ip, _ := ipOf(remote)
@@ -289,15 +308,13 @@ func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
 		return
 	case d.deciding >= places:
 		d.mu.Unlock()
-		d.c.log.Warn("outstation connection refused: too many decisions of allow in progress",
-			"remote_addr", remote.String(), "limit", places)
 		_ = conn.Close()
+		d.report(reportPlacesFull, logx.Entry{Remote: remote.String(), Limit: places})
 		return
 	case !outstation && hasSource && d.decidingBy[src] >= maxDecisionsPerSource:
 		d.mu.Unlock()
-		d.c.log.Warn("outstation connection refused: too many decisions of allow in progress for its address",
-			"remote_addr", remote.String(), "limit", maxDecisionsPerSource)
 		_ = conn.Close()
+		d.report(reportShareUsed, logx.Entry{Remote: remote.String(), Limit: maxDecisionsPerSource})
 		return
 	}
 	d.deciding++
@@ -359,8 +376,8 @@ func (d *dualEndpoint) offer(conn net.Conn, remote net.Addr, inHand *net.Conn) {
 		// Only one connection to the same device at a time (clause
 		// 13.2.3.1.3; Figure 13-7, "reject S'IN").
 		d.mu.Unlock()
-		d.c.log.Warn("outstation connection refused: already connected", "remote_addr", remote.String())
 		_ = conn.Close()
+		d.report(reportInUse, logx.Entry{Remote: remote.String()})
 		return
 	}
 	old := d.queued

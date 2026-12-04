@@ -239,14 +239,26 @@ func (a *association) attach(sess *channel.Session) {
 // answered, the new connection is rejected (closed; a datagram socket
 // is left open, only not used for this master); not answered, the current
 // connection is closed as broken (Table 13-2 row 4) and the new one taken.
-// A datagram socket has no connection to probe: a new connection takes
-// over from it, and the socket stays open.
+//
+// A datagram socket has no connection to probe, and stays open. A master
+// that speaks on it is connected while it is heard (see datagramLive): a
+// new stream connection is rejected then, and takes over only once the
+// master is silent. Another datagram socket takes over at once, as a
+// datagram from another address does on the same socket (ServeUDP).
 func (a *association) take(sess *channel.Session) {
 	if a.sess == sess || closing(sess.Channel()) {
 		return
 	}
 	old := a.sess
-	if old == nil || closing(old.Channel()) || old.Channel() == sess.Channel() || old.Channel().Datagram() {
+	if old == nil || closing(old.Channel()) || old.Channel() == sess.Channel() {
+		a.use(sess)
+		return
+	}
+	if old.Channel().Datagram() {
+		if !sess.Channel().Datagram() && a.datagramLive(old, time.Now()) {
+			a.reject(sess)
+			return
+		}
 		a.use(sess)
 		return
 	}
@@ -277,6 +289,32 @@ func (a *association) take(sess *channel.Session) {
 			a.release(sess)
 		})
 	}()
+}
+
+// datagramLive reports whether the master of sess, a datagram session,
+// was heard at now within its keep-alive interval and the time its
+// keep-alive exchange may take: the link timeout for each attempt
+// (Link.Timeout, Link.Retries). The outstation's keep-alive asks a master
+// that has been idle for an interval (IEEE 1815-2012 clause 13.2.3.3.1),
+// so a master that is there is heard again within that time, and one that
+// is not heard is gone, as one whose TCP connection did not answer the
+// keep-alive would be. A disabled keep-alive counts as the default
+// interval of 60 seconds: the master's own frames are then what is heard.
+func (a *association) datagramLive(sess *channel.Session, now time.Time) bool {
+	heard := sess.Heard()
+	if heard.IsZero() {
+		return false
+	}
+	l := a.srv.opts.link
+	ka := l.KeepAlive
+	if ka <= 0 {
+		ka = 60 * time.Second
+	}
+	to := l.Timeout
+	if to <= 0 {
+		to = 2 * time.Second
+	}
+	return now.Sub(heard) <= ka+time.Duration(max(l.Retries, 0)+1)*to
 }
 
 // maxHeld bounds the fragments held for a connection during a probe: a
