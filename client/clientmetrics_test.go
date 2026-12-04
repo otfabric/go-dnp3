@@ -78,7 +78,7 @@ func TestClientMetricsTaskDropped(t *testing.T) {
 	m := newDroppedMetrics()
 	c, _ := pipeClient(t, nil, WithMetrics(m))
 	running, release := make(chan struct{}), make(chan struct{})
-	c.enqueue(task{name: "blocker", run: func(context.Context) error {
+	c.enqueue(context.Background(), task{name: "blocker", run: func(context.Context) error {
 		close(running)
 		<-release
 		return nil
@@ -86,11 +86,11 @@ func TestClientMetricsTaskDropped(t *testing.T) {
 	<-running // the task goroutine holds it: the queue is empty
 	nop := func(context.Context) error { return nil }
 	for i := range cap(c.tasks) {
-		c.enqueue(task{name: fmt.Sprintf("queued-%d", i), run: nop})
+		c.enqueue(context.Background(), task{name: fmt.Sprintf("queued-%d", i), run: nop})
 	}
-	c.enqueue(task{name: "queued-0", run: nop}) // queued already
-	c.enqueue(task{name: "event-poll", run: nop})
-	c.enqueue(task{name: "time-sync", run: nop})
+	c.enqueue(context.Background(), task{name: "queued-0", run: nop}) // queued already
+	c.enqueue(context.Background(), task{name: "event-poll", run: nop})
+	c.enqueue(context.Background(), task{name: "time-sync", run: nop})
 	close(release)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -114,7 +114,7 @@ func (m *callbackMetrics) OnTaskDropped(string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.c.Load().enqueue(task{name: "queued-0", run: func(context.Context) error { return nil }})
+		m.c.Load().enqueue(context.Background(), task{name: "queued-0", run: func(context.Context) error { return nil }})
 	}()
 	select {
 	case <-done:
@@ -135,7 +135,7 @@ func TestClientMetricsTaskDroppedCallsBack(t *testing.T) {
 	m.c.Store(c)
 	running, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
-	c.enqueue(task{name: "blocker", run: func(ctx context.Context) error {
+	c.enqueue(context.Background(), task{name: "blocker", run: func(ctx context.Context) error {
 		close(running)
 		select {
 		case <-release:
@@ -146,9 +146,9 @@ func TestClientMetricsTaskDroppedCallsBack(t *testing.T) {
 	<-running // the task goroutine holds it: the queue is empty
 	nop := func(context.Context) error { return nil }
 	for i := range cap(c.tasks) {
-		c.enqueue(task{name: fmt.Sprintf("queued-%d", i), run: nop})
+		c.enqueue(context.Background(), task{name: fmt.Sprintf("queued-%d", i), run: nop})
 	}
-	c.enqueue(task{name: "event-poll", run: nop}) // dropped: the hook runs
+	c.enqueue(context.Background(), task{name: "event-poll", run: nop}) // dropped: the hook runs
 	select {
 	case ok := <-m.returned:
 		if !ok {
@@ -217,9 +217,9 @@ func TestClientMetricsLateResponse(t *testing.T) {
 	t.Run("secure authentication", func(t *testing.T) {
 		m := newDroppedMetrics()
 		c := authClient(t, secauth.User{Number: 1, Key: specKey}, WithMetrics(m))
-		c.onStrayAuth(nil, &app.Fragment{Control: app.SingleControl(2), Function: app.FuncResponse}, nil)
-		c.onStrayAuth(nil, authResponse(2), nil) // no objects: discarded
-		c.onStrayAuth(nil, authResponse(2, authErrorHeader(app.AuthErrAuthenticationFailed)), nil)
+		c.onStrayAuth(context.Background(), nil, &app.Fragment{Control: app.SingleControl(2), Function: app.FuncResponse}, nil)
+		c.onStrayAuth(context.Background(), nil, authResponse(2), nil) // no objects: discarded
+		c.onStrayAuth(context.Background(), nil, authResponse(2, authErrorHeader(app.AuthErrAuthenticationFailed)), nil)
 		if late := m.waitLate(t, 2); !slices.Equal(late, []app.FunctionCode{app.FuncResponse, app.FuncAuthResponse}) {
 			t.Fatalf("OnLateResponse(%v), want RESPONSE and AUTH_RESPONSE; an error message is not late", late)
 		}
@@ -235,14 +235,14 @@ func TestClientMetricsLateResponse(t *testing.T) {
 				t.Fatal("fragment not taken")
 			}
 		}
-		c.discardUnread(tr)
+		c.discardUnread(context.Background(), tr)
 		if late := m.waitLate(t, 2); len(late) != 2 {
 			t.Fatalf("OnLateResponse(%v), want the 2 fragments the request did not take", late)
 		}
 	})
 	t.Run("without ClientMetrics", func(t *testing.T) {
 		c := authClient(t, secauth.User{Number: 1, Key: specKey}, WithMetrics(dnp3.NopMetrics{}))
-		c.onStrayAuth(nil, authResponse(2), nil)
+		c.onStrayAuth(context.Background(), nil, authResponse(2), nil)
 		if c.cm != nil {
 			t.Fatal("metrics without ClientMetrics are taken as ClientMetrics")
 		}

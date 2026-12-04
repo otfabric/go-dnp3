@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,6 +182,105 @@ func TestBatchThatDoesNotReturnNormally(t *testing.T) {
 	if err := zero.Batch(func(*Batch) error { panic("batch function of the application") }); !errors.As(err, &ce) {
 		t.Fatalf("Batch of the zero Database: %v, want the CallbackError of the function", err)
 	}
+}
+
+// readSeen is a Metrics that closes seen when the outstation receives a
+// READ, on the association's goroutine, before it handles it.
+type readSeen struct {
+	dnp3.NopMetrics
+	once sync.Once
+	seen chan struct{}
+}
+
+func (m *readSeen) OnFragmentReceived(_ net.Addr, f *app.Fragment, _ int) {
+	if f.Function == app.FuncRead {
+		m.once.Do(func() { close(m.seen) })
+	}
+}
+
+// TestBatchGoexitUnlocksDatabase (C10, policy 1.8 DNP-1): a Database.Batch
+// function that ends its goroutine (runtime.Goexit) while a master's READ
+// waits for the database leaves the database unlocked: the READ is
+// answered with the value the function set, the next Batch and Get go
+// through, no event is reported for the batch, and the exit is logged.
+func TestBatchGoexitUnlocksDatabase(t *testing.T) {
+	logs := newCallbackLog()
+	m := &readSeen{seen: make(chan struct{})}
+	srv, err := New(WithLogger(logs.logger()), WithMetrics(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := srv.Database()
+	if err := db.AddBinaryInput(0, PointConfig{Class: 1}, app.Binary{Flags: app.FlagOnline}); err != nil {
+		t.Fatal(err)
+	}
+	masters := newPipeMasters(t, srv)
+	a := srv.association(1)
+
+	inFn, exit, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exited)
+		_ = db.Batch(func(b *Batch) error {
+			_ = b.Update(BinaryInput, 0, app.Binary{Value: true, Flags: app.FlagOnline}, EventOnChange)
+			close(inFn)
+			<-exit
+			runtime.Goexit()
+			return nil
+		})
+		t.Error("Batch returned after its function ended the goroutine")
+	}()
+	<-inFn // the database is locked
+	read := make(chan *app.Fragment, 1)
+	go func() {
+		masters.send(1, 0)
+		read <- <-masters.inbox(1)
+	}()
+	<-m.seen // the READ is on its way to the locked database
+	close(exit)
+	<-exited
+
+	select {
+	case f := <-read:
+		if f.IIN&dnp3.IINErrorBits != 0 {
+			t.Fatalf("READ answered with %s", f.IIN)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the READ was not answered: the database is still locked")
+	}
+	if !db.mu.TryLock() {
+		t.Fatal("the database is still locked after the batch function ended its goroutine")
+	}
+	db.mu.Unlock()
+	if n := a.events.pending(1 << 1); n != 0 {
+		t.Errorf("%d events reported for the batch whose function ended its goroutine", n)
+	}
+	if v, ok := db.Get(BinaryInput, 0); !ok || !v.(app.Binary).Value {
+		t.Fatalf("point after the batch: %v %t, want the value the function set", v, ok)
+	}
+	if err := db.Batch(func(b *Batch) error {
+		return b.Update(BinaryInput, 0, app.Binary{Flags: app.FlagOnline}, EventOnChange)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logs.mu.Lock()
+	_, logged := logs.stack["Database.Batch function"]
+	logs.mu.Unlock()
+	if !logged {
+		t.Error("the batch function that ended its goroutine was not logged")
+	}
+
+	// A Database of no Server, the zero value, has no logger: unlocked too.
+	var zero Database
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = zero.Batch(func(*Batch) error { runtime.Goexit(); return nil })
+	}()
+	<-done
+	if !zero.mu.TryLock() {
+		t.Fatal("the zero Database is still locked")
+	}
+	zero.mu.Unlock()
 }
 
 // closeFailingFile is an open file whose Close does not return normally.

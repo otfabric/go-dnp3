@@ -12,6 +12,7 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/channel"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -100,19 +101,23 @@ func (c *Client) Broadcast(ctx context.Context, dest link.Address, fc app.Functi
 		if lim := c.opts.maxTxFragment; lim > 0 && len(data) > lim {
 			return invalidOption("%s broadcast of %d octets exceeds the request fragment limit of %d (WithMaxRequestFragment)", fc, len(data), lim)
 		}
+		if err := c.lockSend(ctx); err != nil {
+			return err
+		}
 		// The sequence number is taken only for a request that is sent
 		// (IEEE 1815-2012 clause 4.3 Rule 14).
 		c.mu.Lock()
 		c.seq = app.NextSeq(seq)
 		c.mu.Unlock()
-		c.proc.sendMu.Lock()
 		err = sess.SendBroadcast(ctx, data, dest)
-		c.proc.sendMu.Unlock()
+		c.unlockSend()
 		if err != nil {
 			return sendError(err)
 		}
 		if m := c.opts.metrics; m != nil {
-			m.OnFragmentSent(c.remoteAddr(), req, len(data))
+			// Once the turn is released (attempt).
+			n := len(data)
+			channel.ReportsFrom(ctx).Add(func() { m.OnFragmentSent(c.remoteAddr(), req, n) })
 		}
 		c.log.DebugContext(ctx, "broadcast sent", "fragment", req.String(), "dest", dest)
 		return nil

@@ -135,6 +135,26 @@ bubble, never for a sleep.
 | L15 | Shutdown(ctx) | not applicable: no `Shutdown` method |
 | L16 | Close racing a reconnect | `TestCloseWhileWaitingToReconnect`, `TestCloseDuringConnectLeavesNoGoroutine` (client); `TestDialAndServeEndsWhileWaiting` (server) |
 
+## Callback regression evidence
+
+The rows C1 to C12 of otfabric/engineering `standards/concurrency.md` that
+the tests hold for the priority P0 fixes of the policy 1.8 review (v1.18.2).
+The repository's policy pin stays at 1.7: the rows marked missing, and the
+open findings of the review (DNP-2, DNP-5 to DNP-8, DNP-10, the rest of
+DNP-9, the staged `Database.Batch`), are not covered yet.
+
+| Row | Tests |
+|---|---|
+| C1 | `TestBlockedMetricDoesNotHoldRequestPastItsContext`, `TestBlockedMetricWithDeadlineDoesNotExtendPoll` (client: a blocked `OnFragmentReceived` does not hold a poll past its deadline), `TestRequestWaitsForSendLockWithinItsContext` (client); `TestBlockingStreamCloseHoldsNoOtherCloser` (internal/channel). Missing: a blocked `SecurityEvents`, server `Metrics` or listener `Close` on a shared worker (DNP-5, DNP-9) |
+| C2 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricBehindAutomaticPoll`, `TestRequestFromMetricsOfARequest`, `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError`, `TestRequestFromOnDecodeErrorOfADroppedResponse` (client); `TestOnFrameSentAfterSessionLock` (internal/channel). Missing: `Get` and `Update` inside `Database.Batch` (staged), `Restart` from `RestartHandler` (DNP-6) |
+| C3 | `TestRequestFromOnFragmentReceived`, `TestRequestFromMetricsOfARequest` (client); `TestLoggerReadsStateOnAuthenticationPaths` (client: a logger that calls `State` under secure authentication) |
+| C4 | `TestCloseFromOnDisconnect` (internal/channel), `TestCloseConnectionsFromOnDisconnect` (server). Missing: `Close` from a callback without a self-wait (DNP-2; `TestHandlerStartsClose` pins `go Close()`) |
+| C5, C6, C8, C11 | missing (DNP-2, DNP-5 to DNP-8) |
+| C7 | the late allow of `WithAuthorizer`: `TestAuthorizer_LateAllowRefuses` (server) |
+| C9 | not applicable: no persistence store |
+| C10 | `TestBatchGoexitUnlocksDatabase` (server); `TestHandlerGoexit`, `TestTLSCallbackGoexit`, `TestReaderGoexitClosesChannel`, `TestReconnectDialerGoexit`, `TestDualEndpointAllowGoexit` (v1.17.0) |
+| C12 | `TestReceiveAllocationsWithoutMetrics` (client), `TestSendAllocationsWithoutMetrics` (internal/channel), `TestDispatch_AllocationBudgetUnset` (server) |
+
 ## Interop
 
 The suite in `interop/` is behind the `interop` build tag, and consumes the

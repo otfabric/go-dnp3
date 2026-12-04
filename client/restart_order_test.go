@@ -59,7 +59,7 @@ func TestSpec5_1_1_1_2_Rule2_RestartDuringProcedure(t *testing.T) {
 	})
 	n := len(sent.fragments())
 	armed.Store(true)
-	c.enqueue(task{name: "restart", run: c.restartProcedure})
+	c.enqueue(context.Background(), task{name: "restart", run: c.restartProcedure})
 	eventually(t, "restart cleared after the second restart", func() bool {
 		if armed.Load() {
 			return false
@@ -103,7 +103,7 @@ func TestRestartReportedWithKeyChange(t *testing.T) {
 		}
 	})
 	c = authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey}, WithLogger(log))
-	c.onIIN(app.IINDeviceRestart)
+	c.onIIN(context.Background(), app.IINDeviceRestart)
 	if !decided.Load() {
 		t.Fatal("no session key change decided for IIN1.7 newly set")
 	}

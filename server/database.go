@@ -448,13 +448,22 @@ func (b *Batch) Update(t PointType, index uint32, v app.Value, mode EventMode) e
 // Batch runs fn with the database locked and then hands the events it
 // produced to every association. When fn returns an error the updates
 // made so far are kept but no events are reported for them. A fn that
-// does not return normally is logged with its stack, at error level, and
-// counts as one that returned an error, which Batch returns: the database
-// is unlocked again.
+// panics is logged with its stack, at error level, and counts as one that
+// returned an error, which Batch returns. A fn that ends its goroutine
+// (runtime.Goexit) ends the caller's too, so Batch does not return: that
+// is logged at error level and no events are reported. Either way the
+// database is unlocked again.
+//
+// fn runs with the database's write lock held: it must not call the
+// Database (Get, Update, Batch), or wait for anything that does, such as a
+// master's READ.
 func (db *Database) Batch(fn func(*Batch) error) error {
 	db.mu.Lock()
 	b := &Batch{db: db}
+	returned := false
+	defer db.exited(&returned)
 	fail, err := logx.Try("Database.Batch function", func() error { return fn(b) })
+	returned = true
 	db.mu.Unlock()
 	if fail != nil && db.srv != nil { // a Database of no Server has no logger
 		db.srv.log.Report(fail)
@@ -463,6 +472,21 @@ func (db *Database) Batch(fn func(*Batch) error) error {
 		db.srv.publish(b.events)
 	}
 	return err
+}
+
+// exited unlocks the database when Batch's fn ended the goroutine
+// (runtime.Goexit, which recover does not see) instead of returning, and
+// then logs that: the updates fn made are kept, without events, as for a
+// fn that returned an error.
+func (db *Database) exited(returned *bool) {
+	if *returned {
+		return
+	}
+	db.mu.Unlock()
+	if db.srv != nil {
+		db.srv.log.Error("callback ended its goroutine: database unlocked, no events reported",
+			"callback", "Database.Batch function", "error", dnp3.ErrCallbackExited)
+	}
 }
 
 func (db *Database) newEvent(t PointType, p *point, v app.Value) event {

@@ -137,8 +137,8 @@ type ClientMetrics interface {
 	// because the client's task queue (8 tasks) was full. name is the
 	// task: "restart", "time-sync", "integrity", "event-poll",
 	// "key-change", or "poll-<n>" for the n-th client.WithPoll, counted
-	// from 0. It is called after the client released its task queue, so
-	// it may call into the client.
+	// from 0. It is called after the client released its task queue, its
+	// turn and its send lock, so it may call into the client.
 	OnTaskDropped(name string)
 
 	// OnLateResponse is called for each response fragment the client
@@ -149,6 +149,11 @@ type ClientMetrics interface {
 	// progress awaits: another sequence number, or no FIR (rows 3 and 5).
 	// fc is the fragment's function code: app.FuncResponse, or
 	// app.FuncAuthResponse with secure authentication.
+	//
+	// It is called after the client released its turn and its send lock:
+	// on the goroutine of the request the fragment reached, before that
+	// request returns, or else on the goroutine that delivers responses
+	// (see Metrics). It may call into the client.
 	OnLateResponse(remote net.Addr, fc app.FunctionCode)
 }
 ```
@@ -345,6 +350,8 @@ type Metrics interface {
 Metrics is an optional callback interface for observing the channels and the traffic of a client or a server. A nil Metrics disables collection.
 
 The methods are called synchronously on the protocol path, possibly from several goroutines at once; implementations must be safe for concurrent use and must not block (increment a counter, send on a buffered channel). Frames and fragments passed to them must not be retained or modified. A method that does not return normally is logged with its stack, at error level, and the protocol goes on as if it had returned.
+
+The library calls them with none of its locks held: a client's methods after it released its turn, its send lock and the session's, so they may call into the client or the server. A method still runs on a goroutine of the protocol, and holds it while it runs: OnFragmentReceived, OnDecodeError, and the OnFrameSent and OnFragmentSent of a confirmation, run on the goroutine that delivers the client's responses, so a request they make waits for its response in vain and ends with its context or ErrTimeout; start such a request on a goroutine of your own. OnDisconnect may call CloseConnections; a Close of the client or of the server that owns the connection waits for the goroutine that reports it when that is the connection's reader, so call go Close() there.
 
 Embed [NopMetrics](#type-nopmetrics) to implement only the callbacks you need and to stay compatible when methods are added.
 

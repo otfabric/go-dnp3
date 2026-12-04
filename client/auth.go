@@ -126,22 +126,34 @@ func (c *Client) SecurityStatistics() []uint32 {
 // key change count (clause 7.6.1.4.4). The change stays due until one
 // succeeds: after one that failed, the next message asks again
 // (keyChangeFailedLocked), and so does the key change loop. The caller
-// holds c.mu.
-func (c *Client) authMessageLocked() {
+// holds c.mu. It returns the count when this message reached it, else 0:
+// the caller logs that (countReached) after releasing c.mu.
+func (c *Client) authMessageLocked() (reached uint32) {
 	if c.auth.count < math.MaxUint32 {
 		c.auth.count++
 	}
 	if c.auth.count < c.opts.keyChangeCount || len(c.opts.auth.UpdateKey) == 0 {
-		return
+		return 0
 	}
 	if !c.auth.countDue {
-		c.log.Debug("key change count reached", "messages", c.auth.count)
+		reached = c.auth.count
 		c.auth.countDue = true
 		c.keyChangeTimeoutLocked()
 	}
 	if !c.auth.countAsked {
 		c.auth.countAsked = true
 		c.rekeySoon()
+	}
+	return reached
+}
+
+// countReached logs what authMessageLocked returned, without c.mu: the
+// logger is the application's, and may call into the client.
+func (c *Client) countReached(counts ...uint32) {
+	for _, n := range counts {
+		if n > 0 {
+			c.log.Debug("key change count reached", "messages", n)
+		}
 	}
 }
 
@@ -180,12 +192,14 @@ func (c *Client) onAuthResponse(ctx context.Context, sess *channel.Session, f *a
 		for _, o := range h.Objects {
 			switch v := o.Value.(type) {
 			case app.AuthError:
+				var reached uint32
 				c.mu.Lock()
 				if c.opts.auth != nil {
 					c.countLocked(secauth.StatErrorMessagesReceived)
-					c.authMessageLocked()
+					reached = c.authMessageLocked()
 				}
 				c.mu.Unlock()
+				c.countReached(reached)
 				c.log.WarnContext(ctx, "authentication error received", "code", v.Code.String(), "user", v.User, "csq", v.CSQ)
 				return 0, &dnp3.AuthError{Code: v.Code, User: v.User, Text: string(v.Text)}
 			case app.AuthChallenge:
@@ -237,23 +251,25 @@ func (c *Client) answerChallenge(ctx context.Context, sess *channel.Session, seq
 	// mode waits until the response shows the reply was accepted.
 	c.auth.lastChallenge, c.auth.lastMAC, c.auth.csq, c.auth.replied = append([]byte(nil), raw...), v.MAC, v.CSQ, false
 	c.countLocked(secauth.StatCriticalMessagesSent) // clause 7.5.3.2
-	c.authMessageLocked()                           // the challenge
-	c.authMessageLocked()                           // the reply
+	challenge := c.authMessageLocked()
+	reply2 := c.authMessageLocked()
 	c.mu.Unlock()
+	c.countReached(challenge, reply2)
 	if err := sess.Send(ctx, data); err != nil {
 		return 0, sendError(err)
 	}
-	c.sent(reply, len(data))
+	c.sent(ctx, reply, len(data))
 	c.log.DebugContext(ctx, "challenge answered", "csq", v.CSQ, "user", u.Number)
 	return int(seq), nil
 }
 
-// sent reports a fragment sent: to the metrics, and as a message sent to
-// the security statistics.
-func (c *Client) sent(f *app.Fragment, n int) {
+// sent reports a fragment sent: as a message sent to the security
+// statistics, and to the metrics through the Reports of ctx, once the
+// client released its turn and sendMu.
+func (c *Client) sent(ctx context.Context, f *app.Fragment, n int) {
 	c.count(secauth.StatTotalMessagesSent)
 	if m := c.opts.metrics; m != nil {
-		m.OnFragmentSent(c.remoteAddr(), f, n)
+		channel.ReportsFrom(ctx).Add(func() { m.OnFragmentSent(c.remoteAddr(), f, n) })
 	}
 }
 
@@ -350,8 +366,9 @@ func (c *Client) aggressive(req *app.Fragment) (bool, error) {
 	c.mu.Lock()
 	c.auth.csq = csq + 1
 	c.countLocked(secauth.StatCriticalMessagesSent) // clause 7.5.3.3
-	c.authMessageLocked()
+	reached := c.authMessageLocked()
 	c.mu.Unlock()
+	c.countReached(reached)
 	return true, nil
 }
 
@@ -395,10 +412,21 @@ func aggressiveFragment(f *app.Fragment, alg app.MACAlgorithm, key, last []byte,
 // failed) changes the session keys, unless Rekeys Due to Authentication
 // Failure reached Max Authentication Rekeys without a key change for
 // another reason since (Table 7-6 #4).
+//
+// What it logs, it logs after releasing c.mu: the logger is the
+// application's, and may call into the client (Client.State takes c.mu).
 func (c *Client) onAuthFailure(fc app.FunctionCode, aggressive bool, err error) {
 	if fc == app.FuncAuthRequest || c.opts.auth == nil {
 		return
 	}
+	if msg := c.authFailed(aggressive, err); msg != "" {
+		c.log.Warn(msg)
+	}
+}
+
+// authFailed is onAuthFailure under c.mu; it returns the warning to log
+// once c.mu is released, or "".
+func (c *Client) authFailed(aggressive bool, err error) (warning string) {
 	ae, isAuthError := errors.AsType[*dnp3.AuthError](err)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -407,25 +435,24 @@ func (c *Client) onAuthFailure(fc app.FunctionCode, aggressive bool, err error) 
 	}
 	if isAuthError && ae.Code == app.AuthErrAggressiveModeNotSupported {
 		if !c.auth.noAggressive {
-			c.log.Warn("the outstation does not support aggressive mode: not used again on this connection")
+			warning = "the outstation does not support aggressive mode: not used again on this connection"
 		}
 		c.auth.noAggressive = true
-		return
+		return warning
 	}
 	if len(c.opts.auth.UpdateKey) == 0 {
-		return
+		return ""
 	}
 	if !isAuthError {
 		if c.auth.sessionKey == nil && errors.Is(err, dnp3.ErrAuthentication) {
 			c.rekeySoon() // challenged before the session keys were changed
 		}
-		return
+		return ""
 	}
 	if ae.Code != app.AuthErrAuthenticationFailed {
-		return
+		return ""
 	}
 	if c.counters.stats[secauth.StatRekeysDueToAuthFailure] >= c.counters.maxAuthRekeys {
-		c.log.Warn("authentication failed: max authentication rekeys reached, session keys not changed")
 		// Over TCP the connection is closed as well (Table 7-8 row 11): the
 		// key change of the next connection, one for another reason, lifts
 		// the limit.
@@ -433,11 +460,12 @@ func (c *Client) onAuthFailure(fc app.FunctionCode, aggressive bool, err error) 
 			c.auth.authRekey = false
 			go c.ch.Close(fmt.Errorf("%w: max authentication rekeys exceeded", dnp3.ErrAuthentication))
 		}
-		return
+		return "authentication failed: max authentication rekeys reached, session keys not changed"
 	}
 	c.countLocked(secauth.StatRekeysDueToAuthFailure)
 	c.auth.authRekey = true
 	c.rekeySoon()
+	return ""
 }
 
 // keysChanged records a successful session key change (Table 7-13): the
@@ -511,20 +539,33 @@ func (c *Client) restartRekey(iin app.IIN) bool {
 	if c.opts.auth == nil || len(c.opts.auth.UpdateKey) == 0 {
 		return false
 	}
+	rekey, limited := c.restartRekeyLocked(iin)
+	// After c.mu: the logger is the application's, and may call into the
+	// client.
+	switch {
+	case limited:
+		c.log.Warn("outstation restarted: max rekeys due to restarts reached, session keys not changed")
+	case rekey:
+		c.log.Info("outstation restarted: changing the session keys")
+	}
+	return rekey
+}
+
+// restartRekeyLocked is restartRekey under c.mu; limited reports a restart
+// that Max Rekeys Due to Restarts keeps from changing the keys.
+func (c *Client) restartRekeyLocked(iin app.IIN) (rekey, limited bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	was := c.auth.restart
 	c.auth.restart = iin.Has(app.IINDeviceRestart)
 	if !c.auth.restart || was {
-		return false
+		return false, false
 	}
 	if c.counters.stats[secauth.StatRekeysDueToRestarts] >= c.counters.maxRestartRekeys {
-		c.log.Warn("outstation restarted: max rekeys due to restarts reached, session keys not changed")
-		return false
+		return false, true
 	}
 	c.countLocked(secauth.StatRekeysDueToRestarts)
-	c.log.Info("outstation restarted: changing the session keys")
-	return true
+	return true, false
 }
 
 // noAckChallenge waits, after a no-ack request (0x06, 0x08, 0x0A, 0x0C) was
@@ -543,7 +584,7 @@ func (c *Client) noAckChallenge(ctx context.Context, sess *channel.Session, t *t
 		case rf := <-t.frags:
 			f := rf.f
 			if f.Function != app.FuncAuthResponse || f.Control.Seq != seq {
-				c.onStrayAuth(sess, f, rf.raw)
+				c.onStrayAuth(ctx, sess, f, rf.raw)
 				continue
 			}
 			next, err := c.onAuthResponse(ctx, sess, f, rf.raw, request)
@@ -575,7 +616,7 @@ var errNoConfirmKey = errors.New("no session key or MAC algorithm for it")
 // aggressive mode is enabled or not (IEEE 1815-2012 clauses 7.5.2.3.2 e-f,
 // 7.5.3.2, 7.6.1.4.7): a g120v3 object with the challenge's CSQ and a MAC
 // over the challenge fragment and the confirmation (Table A-9).
-func (c *Client) confirmResponse(sess *channel.Session, f *app.Fragment, raw []byte, uns bool) {
+func (c *Client) confirmResponse(ctx context.Context, sess *channel.Session, f *app.Fragment, raw []byte, uns bool) {
 	cf := &app.Fragment{Control: app.Control{FIR: true, FIN: true, UNS: uns, Seq: f.Control.Seq}, Function: app.FuncConfirm}
 	if ch, ok := trailingChallenge(f); ok && c.opts.auth != nil {
 		err := errNoConfirmKey
@@ -589,12 +630,13 @@ func (c *Client) confirmResponse(sess *channel.Session, f *app.Fragment, raw []b
 			c.mu.Lock()
 			c.auth.lastChallenge, c.auth.lastMAC, c.auth.csq = append([]byte(nil), raw...), ch.MAC, ch.CSQ
 			c.countLocked(secauth.StatCriticalMessagesSent)
-			c.authMessageLocked() // the challenge
-			c.authMessageLocked() // the aggressive mode confirmation
+			challenge := c.authMessageLocked()
+			confirm := c.authMessageLocked() // the aggressive mode confirmation
 			c.mu.Unlock()
+			c.countReached(challenge, confirm)
 		}
 	}
-	c.sendConfirm(sess, cf)
+	c.sendConfirm(ctx, sess, cf)
 }
 
 // trailingChallenge returns the challenge that ends a response, if any.
@@ -613,10 +655,11 @@ func trailingChallenge(f *app.Fragment) (app.AuthChallenge, bool) {
 // onStrayAuth handles a response no request waits for. A challenge of the
 // last CONFIRM sent is answered (clause 7.5.2.3.2 j, Figure 7-25); an
 // authentication error is counted and logged; anything else is discarded.
-func (c *Client) onStrayAuth(sess *channel.Session, f *app.Fragment, raw []byte) {
+// The metrics wait in the Reports of ctx.
+func (c *Client) onStrayAuth(ctx context.Context, sess *channel.Session, f *app.Fragment, raw []byte) {
 	if f.Function != app.FuncAuthResponse || c.opts.auth == nil {
 		c.log.Debug("response nobody waits for ignored", "seq", f.Control.Seq)
-		c.lateResponse(f)
+		c.lateResponse(ctx, f)
 		return
 	}
 	c.mu.Lock()
@@ -631,7 +674,7 @@ func (c *Client) onStrayAuth(sess *channel.Session, f *app.Fragment, raw []byte)
 				return
 			case app.AuthChallenge:
 				if len(confirm) > 0 && confirm[0]&0x0F == f.Control.Seq {
-					ctx, cancel := context.WithTimeout(context.Background(), c.opts.responseTimeout)
+					ctx, cancel := c.ownTimeout(ctx)
 					defer cancel()
 					if _, err := c.answerChallenge(ctx, sess, f.Control.Seq, v, raw, confirm); err != nil {
 						c.log.Warn("challenge of a confirmation not answered", "error", err)
@@ -642,7 +685,7 @@ func (c *Client) onStrayAuth(sess *channel.Session, f *app.Fragment, raw []byte)
 		}
 	}
 	c.log.Debug("authentication response nobody waits for discarded", "seq", f.Control.Seq)
-	c.lateResponse(f)
+	c.lateResponse(ctx, f)
 	c.mu.Lock()
 	c.countLocked(secauth.StatUnexpectedMessages)
 	c.countLocked(secauth.StatDiscardedMessages)

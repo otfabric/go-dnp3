@@ -181,7 +181,7 @@ func TestPollsWaitForHandler(t *testing.T) {
 			synctest.Wait()
 		}
 		before := o.requests.Load()
-		c.onIIN(app.IINClass1Events) // as a response reporting class 1 events would
+		c.onIIN(context.Background(), app.IINClass1Events) // as a response reporting class 1 events would
 		synctest.Wait()
 		if got := o.requests.Load(); got != before {
 			t.Errorf("%d requests sent by the event poll while the handler's queue was full", got-before)

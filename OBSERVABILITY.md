@@ -107,6 +107,18 @@ on the protocol path, possibly from several goroutines at once: they must
 be safe for concurrent use and must not block. Embed `dnp3.NopMetrics` to
 implement only what you need.
 
+Since v1.18.2 the library calls them, and `dnp3.ClientMetrics`, with none
+of its locks held: the client after it released its turn, its send lock and
+the session's, and a channel's `OnDisconnect` after the close it reports.
+A method may call into the client or the server. It still holds the
+goroutine it runs on: a request made from `OnFragmentReceived`,
+`OnDecodeError` or the `OnFrameSent` of a confirmation runs on the
+goroutine that delivers the client's responses and ends with its context or
+`dnp3.ErrTimeout`, so start it on a goroutine of your own. `OnDisconnect`
+may call `CloseConnections`; a `Close` of the client or of a server that
+accepted the connection with `Serve` waits for the connection's reader,
+which may be the goroutine that reports it, so call `go Close()` there.
+
 | Callback | When |
 |----------|------|
 | `OnConnect(remote)` | A channel started |

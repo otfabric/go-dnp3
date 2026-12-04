@@ -224,19 +224,30 @@ func (c *Channel) Err() error {
 
 // Close stops the channel with reason err (nil for an orderly close by the
 // application) and closes the stream. It does not wait; use Done.
+//
+// The first call closes the stream and reports Metrics.OnDisconnect, both
+// after the Once that picks it: the stream and the metrics may be the
+// application's, and a Close they make, directly or through the owner's
+// Close or CloseConnections, or a Close of another goroutine while they
+// run, returns at once instead of waiting for the Once.
 func (c *Channel) Close(err error) {
+	first := false
 	c.once.Do(func() {
 		c.mu.Lock()
 		c.err = err
 		c.mu.Unlock()
 		close(c.closing)
-		// The stream may be the application's: one whose Close does not
-		// return normally is logged (logx.Do), and the channel stops.
-		_ = logx.Do(c.cfg.Log, "Stream.Close", c.stream.Close)
-		if c.cfg.Metrics != nil {
-			c.cfg.Metrics.OnDisconnect(c.cfg.Remote, err)
-		}
+		first = true
 	})
+	if !first {
+		return
+	}
+	// The stream may be the application's: one whose Close does not
+	// return normally is logged (logx.Do), and the channel stops.
+	_ = logx.Do(c.cfg.Log, "Stream.Close", c.stream.Close)
+	if c.cfg.Metrics != nil {
+		c.cfg.Metrics.OnDisconnect(c.cfg.Remote, err)
+	}
 }
 
 // AddSession adds a session for the address pair of cfg and starts its
@@ -363,17 +374,36 @@ func (c *Channel) readFrames() {
 	}
 }
 
-// writeFrame encodes and writes f.
+// writeFrame encodes and writes f, and reports it (Metrics.OnFrameSent):
+// for a writer that holds no lock of its own.
 func (c *Channel) writeFrame(f *link.Frame) error {
+	n, err := c.write(f)
+	if err == nil {
+		c.frameSent(f, n)
+	}
+	return err
+}
+
+// frameSent reports a frame written: n is its length on the wire.
+func (c *Channel) frameSent(f *link.Frame, n int) {
+	if c.cfg.Metrics != nil {
+		c.cfg.Metrics.OnFrameSent(c.cfg.Remote, f, n)
+	}
+}
+
+// write encodes and writes f, and returns its length on the wire. It does
+// not report the frame: frameSent does, once the caller released its own
+// locks.
+func (c *Channel) write(f *link.Frame) (int, error) {
 	b, err := f.Encode()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	c.wmu.Lock()
 	select {
 	case <-c.closing:
 		c.wmu.Unlock()
-		return c.closedErr()
+		return 0, c.closedErr()
 	default:
 	}
 	// A write that does not return normally fails, as a failed write
@@ -390,15 +420,12 @@ func (c *Channel) writeFrame(f *link.Frame) error {
 	if err != nil {
 		err = fmt.Errorf("%w: write: %w", dnp3.ErrConnectionLost, err)
 		c.Close(err)
-		return err
-	}
-	if c.cfg.Metrics != nil {
-		c.cfg.Metrics.OnFrameSent(c.cfg.Remote, f, len(b))
+		return 0, err
 	}
 	if c.cfg.Log.DebugEnabled() {
 		c.cfg.Log.Debug("frame sent", "frame", f.String())
 	}
-	return nil
+	return len(b), nil
 }
 
 // closedErr returns the error for an operation on a stopped channel.
