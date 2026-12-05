@@ -24,10 +24,22 @@ Docs: README.md, API.md (public API), ARCHITECTURE.md, ERRORS.md (error semantic
 ## Constants
 
 ```go
+const DefaultDecisionTimeout = 5 * time.Second
+```
+
+DefaultDecisionTimeout is the bound of a decision hook by default: the server's WithAuthorizer and SecureAuth.Classify, the client's WithDualEndpoint allow (server.WithDecisionTimeout, client.WithDecisionTimeout). Since v1.24.0.
+
+```go
 const IINErrorBits = app.IINNoFuncCodeSupport | app.IINObjectUnknown | app.IINParameterError | app.IINAlreadyExecuting
 ```
 
 IINErrorBits are the internal indications that make a response an [IINError](#type-iinerror).
+
+```go
+const MaxDecisionTimeout = time.Minute
+```
+
+MaxDecisionTimeout is the longest bound a decision hook takes. Since v1.24.0.
 
 ## Variables
 
@@ -103,6 +115,12 @@ var (
 ```
 
 Sentinel errors shared by the client and the server. They are usually wrapped with detail; test with errors.Is.
+
+```go
+var ErrDecisionTimedOut = errors.New("dnp3: the decision hook did not return within its bound")
+```
+
+ErrDecisionTimedOut is matched by the error of a decision the library made without the application's decision hook: the hook did not return within its bound, or was not called because a call of it that had not returned within its bound still ran (a \*[DecisionError](#type-decisionerror)). Such a decision fails closed: the request or the connection is refused. Since v1.24.0.
 
 ## Types
 
@@ -205,6 +223,62 @@ type ContextLogger interface {
 ```
 
 ContextLogger extends [Logger](#type-logger) with context-aware structured logging, so that a handler can pick trace and span identifiers out of the context. When the Logger also implements ContextLogger, entries that belong to a request are logged with the context the request was called with.
+
+### type DecisionError
+
+```go
+type DecisionError struct {
+	// Hook names the decision hook, such as "Authorizer".
+	Hook string
+	// Timeout is the hook's bound.
+	Timeout time.Duration
+	// NotCalled says that the hook was not called: a call of it that did
+	// not return within Timeout still ran.
+	NotCalled bool
+}
+```
+
+DecisionError is the error of a decision made without its hook. It matches ErrDecisionTimedOut. Since v1.24.0.
+
+#### func (DecisionError) Error
+
+```go
+func (e *DecisionError) Error() string
+```
+
+#### func (DecisionError) Is
+
+```go
+func (e *DecisionError) Is(target error) bool
+```
+
+Is reports whether target is ErrDecisionTimedOut.
+
+### type DecisionStats
+
+```go
+type DecisionStats struct {
+	// Running is the number of calls of the hook that have not returned,
+	// those the library stopped waiting for included.
+	Running int
+	// Abandoned is the number of calls the library stopped waiting for
+	// (at the hook's bound, or because the server or client closed) that
+	// have not returned.
+	Abandoned int
+	// AbandonedTotal counts the calls the library stopped waiting for,
+	// whether or not they have returned since. It never decreases.
+	AbandonedTotal uint64
+	// Late counts the calls that returned after the library had stopped
+	// waiting for them: their decision was discarded.
+	Late uint64
+	// NotCalled counts the decisions made without calling the hook,
+	// because a call of it the library stopped waiting for still ran for
+	// the same master: they failed closed.
+	NotCalled uint64
+}
+```
+
+DecisionStats counts the calls of one decision hook of the application (see ErrDecisionTimedOut). Since v1.24.0.
 
 ### type FieldLogger
 

@@ -124,7 +124,9 @@ func (m *frameGate) OnFrameReceived(net.Addr, *link.Frame, int) {
 func TestReceiveMetricsHoldNoRequest(t *testing.T) {
 	m := &frameGate{entered: make(chan struct{}), release: make(chan struct{})}
 	c, o := pipeClient(t, binaryInput0, WithMetrics(m), WithCloseTimeout(100*time.Millisecond))
-	defer close(m.release)
+	var relOnce sync.Once
+	release := func() { relOnce.Do(func() { close(m.release) }) }
+	defer release()
 	m.armed.Store(true)
 	go o.send(unsolicitedNo(0, 0))
 	<-m.entered
@@ -181,7 +183,9 @@ func TestCloseBoundedWhileOpenerBlocks(t *testing.T) {
 func TestCloseAbandonsBlockedMetrics(t *testing.T) {
 	m := &frameGate{entered: make(chan struct{}), release: make(chan struct{})}
 	c, o := pipeClient(t, binaryInput0, WithMetrics(m), WithCloseTimeout(100*time.Millisecond))
-	defer close(m.release)
+	var relOnce sync.Once
+	release := func() { relOnce.Do(func() { close(m.release) }) }
+	defer release()
 	m.armed.Store(true)
 	go o.send(unsolicitedNo(0, 0))
 	<-m.entered
@@ -197,23 +201,29 @@ func TestCloseAbandonsBlockedMetrics(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close did not return while a metric blocks")
 	}
-	if c.Abandoned() != 1 {
-		t.Fatalf("Abandoned %d, want 1", c.Abandoned())
+	if c.Abandoned() != 1 || c.AbandonedRunning() != 1 {
+		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", c.Abandoned(), c.AbandonedRunning())
 	}
 	if obs := c.Observations(); obs.Discarded == 0 || obs.Dropped != 0 {
 		t.Fatalf("observations %+v, want the waiting ones discarded", obs)
 	}
+	release()
+	c.lane.Settle()
+	if c.AbandonedRunning() != 0 {
+		t.Fatalf("AbandonedRunning %d after the metric returned", c.AbandonedRunning())
+	}
 }
 
 // TestCloseFromHandler (C4): Close called from the Handler returns
-// without waiting for the goroutine it is called on, and delivers the
-// last state change.
+// without waiting for the goroutine it is called on, which it counts as
+// abandoned (since v1.24.0), and that goroutine delivers the last state
+// change once the Handler returns.
 func TestCloseFromHandler(t *testing.T) {
 	var c *Client
 	closed := make(chan struct{})
 	var states []dnp3.State
 	var mu sync.Mutex
-	c, _ = pipeClient(t, binaryInput0, WithCloseTimeout(time.Hour),
+	c, _ = pipeClient(t, binaryInput0, WithCloseTimeout(MaxCloseTimeout),
 		WithHandler(HandlerFunc(func(ResponseInfo, []Measurement) {
 			_ = c.Close()
 			close(closed)
@@ -227,8 +237,15 @@ func TestCloseFromHandler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close from the Handler waited for its own goroutine")
 	}
-	if c.Abandoned() != 0 {
-		t.Fatalf("Abandoned %d", c.Abandoned())
+	if c.Abandoned() != 1 {
+		t.Fatalf("Abandoned %d, want 1", c.Abandoned())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for c.AbandonedRunning() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := c.AbandonedRunning(); n != 0 {
+		t.Fatalf("AbandonedRunning %d after the Handler returned", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()

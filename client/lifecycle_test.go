@@ -179,8 +179,9 @@ func TestHandlerIssuesRequest(t *testing.T) {
 }
 
 // TestHandlerStartsClose (L10): a handler, or the state handler, that
-// wants the client closed starts Close on another goroutine (Close waits
-// for the handler): Close completes once the handler has returned.
+// starts Close on another goroutine (it may also call Close itself:
+// TestCloseFromHandler): that Close waits for the handler within
+// WithCloseTimeout, and completes once the handler has returned.
 func TestHandlerStartsClose(t *testing.T) {
 	for _, state := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

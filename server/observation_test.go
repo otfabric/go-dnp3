@@ -207,17 +207,26 @@ func TestObservationsBoundedAndCounted(t *testing.T) {
 	if o.Dropped == 0 || o.Discarded == 0 || o.Delivered != 0 || o.Dropped+o.Discarded != 2999 {
 		t.Fatalf("Observations %+v: want drops and discards summing to 2999", o)
 	}
-	if srv.Abandoned() != 1 {
-		t.Fatalf("Abandoned %d, want 1", srv.Abandoned())
+	if srv.Abandoned() != 1 || srv.AbandonedRunning() != 1 {
+		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", srv.Abandoned(), srv.AbandonedRunning())
+	}
+	g.open()
+	srv.lane.Settle()
+	if srv.AbandonedRunning() != 0 {
+		t.Fatalf("AbandonedRunning %d after the call returned", srv.AbandonedRunning())
 	}
 }
 
 // TestCloseBoundedWhileHandlerBlocks (C11): Close returns within
 // WithCloseTimeout while an Operate blocks, and counts its goroutine as
-// abandoned.
+// abandoned: AbandonedRunning until the Operate returns, Abandoned for
+// good.
 func TestCloseBoundedWhileHandlerBlocks(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
+	var relOnce sync.Once
+	returned := make(chan struct{})
 	h := handlerFuncs{operate: func(context.Context, Command, OperateType) app.CommandStatus {
+		defer close(returned)
 		close(entered)
 		<-release
 		return app.StatusSuccess
@@ -228,7 +237,7 @@ func TestCloseBoundedWhileHandlerBlocks(t *testing.T) {
 	}
 	_ = srv.Database().AddBinaryOutput(0, PointConfig{}, app.Binary{Flags: app.FlagOnline})
 	m := newPipeMasters(t, srv)
-	defer close(release)
+	defer relOnce.Do(func() { close(release) })
 	m.sendAsync(1, directOperate(0, 0))
 	<-entered
 	done := make(chan struct{})
@@ -238,23 +247,35 @@ func TestCloseBoundedWhileHandlerBlocks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close did not return while Operate blocks")
 	}
-	if srv.Abandoned() != 1 {
-		t.Fatalf("Abandoned %d, want 1", srv.Abandoned())
+	if srv.Abandoned() != 1 || srv.AbandonedRunning() != 1 {
+		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", srv.Abandoned(), srv.AbandonedRunning())
+	}
+	relOnce.Do(func() { close(release) })
+	<-returned
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.AbandonedRunning() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if srv.Abandoned() != 1 || srv.AbandonedRunning() != 0 {
+		t.Fatalf("after the Operate returned: Abandoned %d, AbandonedRunning %d; want 1, 0", srv.Abandoned(), srv.AbandonedRunning())
 	}
 }
 
 // TestCloseFromHandler (C4): Close called from a Handler method returns
-// without waiting for the goroutine it is called on.
+// without waiting for the goroutine it is called on, and counts it as
+// abandoned until the Handler method returns (since v1.24.0; recognised
+// by its frame, appframe.InServe).
 func TestCloseFromHandler(t *testing.T) {
 	var srv *Server
-	closed := make(chan struct{})
+	closed, release := make(chan struct{}), make(chan struct{})
 	h := handlerFuncs{operate: func(context.Context, Command, OperateType) app.CommandStatus {
 		_ = srv.Close()
 		close(closed)
+		<-release
 		return app.StatusSuccess
 	}}
 	var err error
-	srv, err = New(WithMasters(1), WithHandler(h), WithCloseTimeout(time.Hour))
+	srv, err = New(WithMasters(1), WithHandler(h), WithCloseTimeout(MaxCloseTimeout))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +287,16 @@ func TestCloseFromHandler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close from a Handler method waited for its own goroutine")
 	}
-	if srv.Abandoned() != 0 {
-		t.Fatalf("Abandoned %d, want 0", srv.Abandoned())
+	if srv.Abandoned() != 1 || srv.AbandonedRunning() != 1 {
+		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", srv.Abandoned(), srv.AbandonedRunning())
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.AbandonedRunning() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if srv.Abandoned() != 1 || srv.AbandonedRunning() != 0 {
+		t.Fatalf("after the Handler returned: Abandoned %d, AbandonedRunning %d; want 1, 0", srv.Abandoned(), srv.AbandonedRunning())
 	}
 }
 
@@ -437,16 +466,23 @@ func TestFreezeTimersAfterClose(t *testing.T) {
 	}
 }
 
-// TestCloseTimeoutOption: WithCloseTimeout takes positive durations only.
+// TestCloseTimeoutOption: WithCloseTimeout takes positive durations up to
+// MaxCloseTimeout only (the upper bound since v1.24.0).
 func TestCloseTimeoutOption(t *testing.T) {
-	if _, err := New(WithCloseTimeout(0)); err == nil {
-		t.Fatal("WithCloseTimeout(0) accepted")
+	for _, d := range []time.Duration{0, -time.Second, MaxCloseTimeout + 1} {
+		if _, err := New(WithCloseTimeout(d)); !errors.Is(err, dnp3.ErrInvalidOption) {
+			t.Errorf("WithCloseTimeout(%v): %v, want ErrInvalidOption", d, err)
+		}
+	}
+	if _, err := New(WithCloseTimeout(MaxCloseTimeout)); err != nil {
+		t.Errorf("WithCloseTimeout(MaxCloseTimeout): %v", err)
 	}
 }
 
 // TestGroupCloseFromMember (C4): Group.Close called from a member's
 // Handler, or from its security events, returns without waiting for the
-// goroutine it is called on, and closes every member.
+// goroutine it is called on, counts that one as abandoned, and closes
+// every member.
 func TestGroupCloseFromMember(t *testing.T) {
 	for _, from := range []string{"handler", "security events"} {
 		t.Run(from, func(t *testing.T) {
@@ -454,7 +490,7 @@ func TestGroupCloseFromMember(t *testing.T) {
 			var once sync.Once
 			closed := make(chan struct{})
 			closeGroup := func() { once.Do(func() { _ = g.Close(); close(closed) }) }
-			opts := []Option{WithAddress(20), WithMasters(1), WithCloseTimeout(time.Hour)}
+			opts := []Option{WithAddress(20), WithMasters(1), WithCloseTimeout(MaxCloseTimeout)}
 			if from == "handler" {
 				opts = append(opts, WithHandler(handlerFuncs{operate: func(context.Context, Command, OperateType) app.CommandStatus {
 					closeGroup()
@@ -472,7 +508,7 @@ func TestGroupCloseFromMember(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = a.Database().AddBinaryOutput(0, PointConfig{}, app.Binary{Flags: app.FlagOnline})
-			b, err := New(WithAddress(21), WithMasters(1), WithCloseTimeout(time.Hour))
+			b, err := New(WithAddress(21), WithMasters(1), WithCloseTimeout(MaxCloseTimeout))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -495,8 +531,11 @@ func TestGroupCloseFromMember(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatalf("Group.Close from a member's %s waited for its own goroutine", from)
 			}
-			if a.Abandoned() != 0 || b.Abandoned() != 0 {
-				t.Fatalf("Abandoned %d and %d, want 0", a.Abandoned(), b.Abandoned())
+			// The member's goroutine Close was called on (its
+			// association, or the one of its security events) is counted;
+			// nothing else.
+			if a.Abandoned() != 1 || b.Abandoned() != 0 || g.Abandoned() != 0 {
+				t.Fatalf("Abandoned %d, %d and of the group %d; want 1, 0, 0", a.Abandoned(), b.Abandoned(), g.Abandoned())
 			}
 			if err := b.Serve(l); !errors.Is(err, dnp3.ErrClosed) {
 				t.Fatalf("the other member after Group.Close: %v, want dnp3.ErrClosed", err)

@@ -71,9 +71,10 @@ type Command struct {
 //
 // A handler, and every optional handler interface, may call
 // [Server.Close]: Close does not wait for the association goroutine it is
-// called on. ctx is canceled when the server closes; a handler that does
-// not return within WithCloseTimeout of Close is abandoned and counted
-// (Server.Abandoned).
+// called on, and counts it as abandoned until the handler returns
+// (Server.Abandoned, Server.AbandonedRunning). ctx is canceled when the
+// server closes; a handler that does not return within WithCloseTimeout of
+// Close is abandoned and counted alike.
 type Handler interface {
 	// Select checks whether the control could be executed now, without
 	// executing it.

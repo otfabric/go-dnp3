@@ -259,11 +259,21 @@ defines no coding for it.
   it.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
-  code (`Handler`, state handler, `Dialer`, `StreamOpener`, logger,
-  metrics, `WithSecurityEvents`) for at most `WithCloseTimeout` (5 s by
-  default). One still in that code then is abandoned: `Close` returns
-  without it, `Abandoned` counts it, and it ends when the code returns.
-  `Close` called from such code does not wait for its own goroutine.
+  code (`Handler`, state handler, decision hooks, `Dialer`,
+  `StreamOpener`, the `Close` of the application's listeners and streams,
+  `tls.Config` callbacks, logger, metrics, `WithSecurityEvents`) for at
+  most `WithCloseTimeout` (5 s by default, at most 1 min). One still in
+  that code then is abandoned: `Close` returns without it, `Abandoned`
+  counts it, `AbandonedRunning` until it ends, and it ends when the code
+  returns. `Close` called from such code does not wait for its own
+  goroutine, and counts it.
+- **Decision hooks are bounded**: `WithAuthorizer`, `SecureAuth.Classify`
+  and the client's dual end point `allow` run on a goroutine of their own
+  for at most `WithDecisionTimeout` (5 s by default, at most 1 min). A call
+  that has not returned by then refuses its request or connection; until
+  it returns, it keeps its place (a master's next requests are refused
+  without calling the hook, the dual end point's decision place stays
+  taken). The library cannot end the call.
 - **Observation goroutine**: the logger, metrics and `WithSecurityEvents`
   of a client or server share one goroutine; at most 1024 calls wait, one
   beyond is dropped and counted (`Observations`).

@@ -108,7 +108,8 @@ func (e *RefusalError) Unwrap() error { return e.Err }
 
 // ErrDecisionEnded is the reason of a request whose Authorizer allowed it
 // after the server was closed, or after the connection the request
-// arrived on ended: the request is not carried out.
+// arrived on ended, or whose decision the server's Close ended: the
+// request is not carried out.
 var ErrDecisionEnded = errors.New("server: decision returned after the server closed or the connection ended")
 
 // errAuthFailed is the reason of an EventAuthentication that failed.
@@ -119,20 +120,27 @@ var errAuthFailed = fmt.Errorf("%w: MAC does not verify", dnp3.ErrAuthentication
 // IEEE 1815-2012 mandates, secure authentication among them, and can only
 // refuse what they allow.
 //
-// It is called on the goroutine of the master's association, as the
-// Handler is: while it runs, that master's requests, confirmations and
+// It is called on a goroutine of its own, which the master's association
+// waits for at most WithDecisionTimeout (since v1.24.0; before, it was
+// called on the association's goroutine without a bound of the
+// library's): while it runs, that master's requests, confirmations and
 // unsolicited responses wait, and the other masters go on. Its ctx is
-// canceled when the server closes, and has no deadline. A refused
-// request, and one f does not return from, holds nothing beyond that.
+// canceled when the server closes, and its deadline is that bound. A
+// call that has not returned by then refuses the request with an error
+// matching dnp3.ErrDecisionTimedOut, and the master's further requests
+// are refused the same way, without calling f, until it returns; its
+// late decision is discarded and counted (Server.DecisionStats).
 //
 // A decision that does not let the request start: an error; a panic
 // (logged as a callback that did not return normally); a call of
-// runtime.Goexit, which ends the request in hand as a panic in a
-// Handler does; and a nil error returned after Server.Close was called or
-// after the connection the request arrived on ended ([ErrDecisionEnded]):
-// these are the events that end a pending decision. f must not call
-// Server.Close itself (go srv.Close() is fine): Close waits for the
-// association. A request f allowed before Close is carried out.
+// runtime.Goexit (since v1.24.0 refused as a panic is, with
+// dnp3.ErrCallbackExited; before, it left the request unanswered); no
+// return within WithDecisionTimeout; and a nil error returned after
+// Server.Close was called or after the connection the request arrived on
+// ended ([ErrDecisionEnded]): these are the events that end a pending
+// decision. f may call Server.Close: Close does not wait for the call it
+// is made from, and counts it as abandoned. A request f allowed before
+// Close is carried out.
 //
 // The refusal (IEEE 1815-2012 has no answer of its own for a refusal
 // without secure authentication):
@@ -170,13 +178,21 @@ func WithAuthorizer(f Authorizer) Option {
 // refuses it, or nil when it is allowed.
 func (a *association) authorize(req *app.Fragment, in inbound, broadcast bool) *response {
 	r := a.describe(req, in, broadcast)
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.srv.closeContext()
 	defer cancel()
 	var err error
 	if r.Headers == nil && len(req.Headers) > 0 {
 		err = fmt.Errorf("%w: request cannot be described", dnp3.ErrRefused)
 	} else {
-		err = logx.Do(a.log, "Authorizer", func() error { return a.srv.opts.authorizer(ctx, r) })
+		ctx, cancelBound := context.WithTimeout(ctx, a.srv.authHook.Bound())
+		defer cancelBound()
+		var allowed error
+		err = a.decide(a.srv.authHook, func() {
+			allowed = logx.Do(a.log, "Authorizer", func() error { return a.srv.opts.authorizer(ctx, r) })
+		})
+		if err == nil {
+			err = allowed
+		}
 	}
 	if err == nil && (ctx.Err() != nil || a.srv.isClosed() || in.sess == nil || closing(in.sess.Channel())) {
 		err = ErrDecisionEnded

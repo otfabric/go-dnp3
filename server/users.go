@@ -301,7 +301,17 @@ func (a *association) required(req *app.Fragment, in inbound, broadcast bool) (s
 	}
 	var more secauth.Permissions
 	var classified bool
-	if err := logx.Run(a.log, "SecureAuth.Classify", func() { more, classified = classify(r) }); err != nil {
+	var fail error
+	err := a.decide(a.srv.classifyHook, func() {
+		var m secauth.Permissions
+		var c bool
+		fail = logx.Run(a.log, "SecureAuth.Classify", func() { m, c = classify(r) })
+		more, classified = m, c
+	})
+	if err == nil {
+		err = fail
+	}
+	if err != nil {
 		return need, false, fmt.Errorf("%w: %w", ErrRoleRefused, err)
 	}
 	if classified {

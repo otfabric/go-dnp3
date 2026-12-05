@@ -284,8 +284,10 @@ func TestAuthorizer_DescriptionIsACopy(t *testing.T) {
 	}
 }
 
-// TestAuthorizer_FailuresRefuse: a panic refuses, and a runtime.Goexit
-// in the authorizer ends neither the association nor the connection.
+// TestAuthorizer_FailuresRefuse: a panic refuses, and so does a
+// runtime.Goexit in the authorizer (since v1.24.0: the Authorizer runs on
+// a goroutine of its own, so the request is refused instead of left
+// unanswered); neither ends the association or the connection.
 func TestAuthorizer_FailuresRefuse(t *testing.T) {
 	for name, exit := range map[string]func(){"panic": func() { panic("authorizer") }, "Goexit": runtime.Goexit} {
 		t.Run(name, func(t *testing.T) {
@@ -304,12 +306,8 @@ func TestAuthorizer_FailuresRefuse(t *testing.T) {
 				}))
 			crob := app.Indexed(app.G12V1, app.Object{Index: 0, Value: app.CROB{Op: app.OpLatchOn, Count: 1}})
 			m.send(req(1, app.FuncDirectOperate, crob))
-			if name == "panic" {
-				if r := m.recvFunc(app.FuncResponse); r.Headers[0].Objects[0].Value.(app.CROB).Status != app.StatusNotAuthorized {
-					t.Fatalf("after a panic: %s", r)
-				}
-			} else {
-				m.none(200 * time.Millisecond) // the request in hand is not answered
+			if r := m.recvFunc(app.FuncResponse); r.Headers[0].Objects[0].Value.(app.CROB).Status != app.StatusNotAuthorized {
+				t.Fatalf("after a %s: %s", name, r)
 			}
 			fail.Store(false)
 			m.send(req(2, app.FuncDirectOperate, crob))
@@ -323,12 +321,10 @@ func TestAuthorizer_FailuresRefuse(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			want := EventDecision
-			if name == "Goexit" {
-				want = EventCallbackExited
-			}
 			found := false
 			for _, e := range events {
-				if e.Kind == want && e.Request == 1 && e.Err != nil && e.Master == 1 && e.Connection != 0 {
+				if e.Kind == want && e.Request == 1 && e.Err != nil && e.Master == 1 && e.Connection != 0 &&
+					(name != "Goexit" || errors.Is(e.Err, dnp3.ErrCallbackExited)) {
 					found = true
 				}
 			}

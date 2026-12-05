@@ -16,7 +16,9 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/appframe"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/decision"
 	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/internal/workers"
 	"github.com/otfabric/go-dnp3/link"
@@ -81,6 +83,9 @@ type Server struct {
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the logger and WithSecurityEvents, off those loops.
 	accepts *acceptReports
+	// authHook and classifyHook bound the calls of WithAuthorizer and
+	// SecureAuth.Classify (WithDecisionTimeout).
+	authHook, classifyHook *decision.Hook
 }
 
 // New returns an outstation configured by opts. Add points to its
@@ -109,6 +114,8 @@ func New(opts ...Option) (*Server, error) {
 		closeCh:   make(chan struct{}),
 		maxAssocs: maxAssocs,
 	}
+	s.authHook = decision.New("Authorizer", o.decisionTimeout)
+	s.classifyHook = decision.New("SecureAuth.Classify", o.decisionTimeout)
 	s.closeCtx, s.cancelClose = context.WithCancel(context.Background())
 	var observe func(SecurityEvent)
 	if o.securityEvents != nil {
@@ -708,18 +715,38 @@ func (s *Server) CloseConnections() {
 // handshakes in progress and stops the associations. It waits for their
 // goroutines to end, and for the calls of the logger, metrics and
 // WithSecurityEvents that wait to be made, for at most the time of
-// WithCloseTimeout. A goroutine still in the application's code then, a
-// [Handler] method or one of those calls, is abandoned: Close returns
-// without it, it ends when that code returns, and it serves nothing more.
-// Abandoned counts them; the calls not made are counted as discarded
-// (Observations). Called from a Handler method or one of those calls,
-// Close does not wait for the goroutine it is called on.
+// WithCloseTimeout. The application's code that Close calls, the Close of
+// the listeners and of the streams given to ServeConn, runs on goroutines
+// of their own, which Close waits for within the same bound. A goroutine
+// still in the application's code then, a [Handler] method, a decision
+// hook, a listener's or stream's Close, a tls.Config callback or one of
+// those calls, is abandoned: Close returns without it, it ends when that
+// code returns, and it serves nothing more. Abandoned counts them, and
+// AbandonedRunning those that have not ended yet; the calls not made are
+// counted as discarded (Observations).
+//
+// Called from a Handler method or a decision hook, Close does not wait for
+// the goroutine it is called on: it waits until at most one goroutine of
+// the server is left, and counts that one as abandoned (it is its
+// caller's, or one it left because the caller is a Handler of another
+// server). Called from the logger, metrics or WithSecurityEvents, it does
+// not wait for the goroutine that calls them while one is in progress, and
+// counts it as abandoned likewise.
 func (s *Server) Close() error {
+	return s.close(appframe.InServe(), appframe.InObserve())
+}
+
+// close is Close: serving and observing say whether it is called from a
+// goroutine that runs Handler methods or decision hooks
+// (appframe.InServe), or from one that runs the observations
+// (appframe.InObserve).
+func (s *Server) close(serving, observing bool) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return nil
 	}
+	deadline := time.Now().Add(s.opts.closeTimeout)
 	s.closed = true
 	close(s.closeCh)
 	s.cancelClose()
@@ -727,10 +754,6 @@ func (s *Server) Close() error {
 		f.timer.Stop()
 	}
 	clear(s.freezes)
-	// The listeners may be the application's: they are closed after the
-	// unlock, so that a Close of theirs that takes its time holds no other
-	// method of the server. A Serve that has not registered its listener
-	// yet sees closed and closes it itself.
 	listeners := make([]net.Listener, 0, len(s.listeners))
 	for l := range s.listeners {
 		listeners = append(listeners, l)
@@ -744,54 +767,67 @@ func (s *Server) Close() error {
 		assocs = append(assocs, a)
 	}
 	s.mu.Unlock()
-	// Deferred, so that it runs also when a listener's Close ends the
-	// goroutine (runtime.Goexit): the connections and associations stop
-	// and Close waits for them before the goroutine ends.
-	deadline := time.Now().Add(s.opts.closeTimeout)
-	defer func() {
-		expired := time.NewTimer(time.Until(deadline))
-		defer expired.Stop()
-		for _, ch := range chans {
-			ch.Close(nil)
-		}
-		self := 0
-		id := logx.GoID()
-		for _, a := range assocs {
-			a.close()
-			if a.gid.Load() == id {
-				self = 1
-			}
-		}
-		if n := s.wg.WaitUntil(self, expired.C); n > 0 {
-			s.abandoned.Add(int64(n))
-			s.log.Warn("close: goroutines abandoned in the application's code", "count", n, "timeout", s.opts.closeTimeout)
-		}
-		if s.lane.Close(max(time.Until(deadline), 0)) {
-			s.abandoned.Add(1)
-		}
-	}()
-	closeListeners(s.log, listeners)
+	for _, a := range assocs {
+		a.close()
+	}
+	// The listeners and the streams may be the application's: they are
+	// closed on goroutines Close waits for within its bound, as for the
+	// associations, so that a Close of theirs that blocks holds neither
+	// the caller nor the rest of Close. A Serve that has not registered
+	// its listener yet sees closed and closes it itself.
+	if len(listeners) > 0 {
+		s.wg.Go(func() { closeListeners(s.log, listeners) })
+	}
+	for _, ch := range chans {
+		s.wg.Go(func() { ch.Close(nil) })
+	}
+	keep := 0
+	if serving {
+		keep = 1
+	}
+	expired := time.NewTimer(time.Until(deadline))
+	defer expired.Stop()
+	if n := s.wg.WaitUntil(keep, expired.C); n > 0 {
+		s.abandoned.Add(int64(n))
+		s.log.Warn("close: goroutines abandoned in the application's code", "count", n, "timeout", s.opts.closeTimeout)
+	}
+	if s.lane.Close(max(time.Until(deadline), 0), observing) {
+		s.abandoned.Add(1)
+	}
 	return nil
-}
-
-// runsOn reports whether goroutine id is one of the server's that run
-// the application's code: an association's or its lane's.
-func (s *Server) runsOn(id uint64) bool {
-	if s.lane.Runs(id) {
-		return true
-	}
-	for _, a := range s.associations() {
-		if a.gid.Load() == id {
-			return true
-		}
-	}
-	return false
 }
 
 // Abandoned returns the number of goroutines Close returned without:
 // they were still in the application's code at its deadline
-// (WithCloseTimeout). Each ends when that code returns.
+// (WithCloseTimeout), or Close was called on one of them. Each ends when
+// that code returns. The count never decreases; AbandonedRunning counts
+// those that have not ended.
 func (s *Server) Abandoned() int { return int(s.abandoned.Load()) }
+
+// ServerDecisionStats counts the calls of the decision hooks of a server
+// (see WithDecisionTimeout). Since v1.24.0.
+type ServerDecisionStats struct {
+	Authorizer dnp3.DecisionStats
+	Classify   dnp3.DecisionStats
+}
+
+// DecisionStats returns the counts of the calls of the server's decision
+// hooks, WithAuthorizer and SecureAuth.Classify, since New (see
+// WithDecisionTimeout). Since v1.24.0.
+func (s *Server) DecisionStats() ServerDecisionStats {
+	return ServerDecisionStats{Authorizer: s.authHook.Stats(), Classify: s.classifyHook.Stats()}
+}
+
+// AbandonedRunning returns the number of goroutines that Close returned
+// without (Abandoned) that have not ended yet: they are still in the
+// application's code. Since v1.24.0.
+func (s *Server) AbandonedRunning() int {
+	n := s.wg.Left()
+	if s.lane.Left() {
+		n++
+	}
+	return n
+}
 
 // Observations returns what became of the calls of the logger, metrics
 // and WithSecurityEvents: they are made on a goroutine of their own, never
@@ -854,8 +890,20 @@ func (c *clock) set(t, at time.Time) {
 }
 
 // handlerContext returns the context handler calls run with: canceled
-// when the server closes.
+// when the server closes. Until cancel, the association that calls it
+// counts as inside the application's code (workers.Group.Enter): Close
+// called from the handler does not wait for it.
 func (s *Server) handlerContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := s.closeContext()
+	s.wg.Enter()
+	return ctx, func() {
+		cancel()
+		s.wg.Leave()
+	}
+}
+
+// closeContext returns a context canceled when the server closes.
+func (s *Server) closeContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {

@@ -228,10 +228,10 @@ func TestHandlerCallsServer(t *testing.T) {
 	}
 }
 
-// TestHandlerStartsClose (L10): a handler that wants the server closed
-// starts Close on another goroutine (Close waits for the association
-// goroutine the handler runs on): Close completes once the handler has
-// returned.
+// TestHandlerStartsClose (L10): a handler that starts Close on another
+// goroutine (it may also call Close itself: TestCloseFromHandler): that
+// Close waits for the association goroutine the handler runs on, within
+// WithCloseTimeout, and completes once the handler has returned.
 func TestHandlerStartsClose(t *testing.T) {
 	leaktest.Check(t)
 	var srv *Server

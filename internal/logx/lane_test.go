@@ -8,26 +8,27 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/otfabric/go-dnp3/internal/appframe"
 )
 
 // TestLaneDeliversInOrder: observations are delivered one at a time, in
 // the order they were made, on a goroutine other than the caller's.
 func TestLaneDeliversInOrder(t *testing.T) {
 	l := NewLane()
-	caller := GoID()
 	var mu sync.Mutex
 	var got []int
 	for i := range 100 {
 		l.Add(func() {
-			if GoID() == caller {
-				t.Error("observation delivered on the caller's goroutine")
+			if !appframe.InObserve() {
+				t.Error("observation not delivered on the lane's goroutine")
 			}
 			mu.Lock()
 			got = append(got, i)
 			mu.Unlock()
 		})
 	}
-	if l.Close(5 * time.Second) {
+	if l.Close(5*time.Second, false) {
 		t.Fatal("Close abandoned the lane")
 	}
 	for i, v := range got {
@@ -59,10 +60,10 @@ func TestLaneBounded(t *testing.T) {
 	if st := l.Stats(); st.Dropped != 10 {
 		t.Fatalf("dropped %d, want 10", st.Dropped)
 	}
-	if !l.Close(10 * time.Millisecond) {
+	if !l.Close(10*time.Millisecond, false) {
 		t.Fatal("Close did not report the goroutine in the application's code as abandoned")
 	}
-	if l.Close(time.Second) != true {
+	if l.Close(time.Second, false) != true {
 		t.Fatal("a second Close does not report the abandonment")
 	}
 	l.Add(func() { t.Error("observation after Close delivered") })
@@ -73,29 +74,53 @@ func TestLaneBounded(t *testing.T) {
 	}
 }
 
-// TestLaneCloseFromObservation: Close called from an observation does
-// not wait for its own goroutine, and discards what waits.
+// TestLaneCloseFromObservation (C4): Close called from an observation
+// does not wait for its own goroutine, reports it as abandoned, and
+// discards what waits; Left reports it until the observation returns.
+// Called from an observation of another lane, it treats one of this
+// lane's in progress the same way: it may be its caller's.
 func TestLaneCloseFromObservation(t *testing.T) {
 	l := NewLane()
 	done := make(chan bool, 1)
+	release := make(chan struct{})
 	l.Add(func() {
-		if !l.Runs(GoID()) {
-			t.Error("Runs is false on the lane's goroutine")
-		}
-		done <- l.Close(time.Hour)
+		done <- l.Close(time.Hour, appframe.InObserve())
+		<-release
 	})
 	l.Add(func() {})
 	select {
 	case abandoned := <-done:
-		if abandoned {
-			t.Error("Close from an observation reports its own goroutine as abandoned")
+		if !abandoned || !l.Left() {
+			t.Errorf("Close from an observation: abandoned %v, Left %v; want true, true", abandoned, l.Left())
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close from an observation waited for its own goroutine")
 	}
-	if l.Runs(GoID()) {
-		t.Error("Runs is true on another goroutine")
+	close(release)
+	l.Settle()
+	if l.Left() || l.Stats().Discarded != 1 {
+		t.Errorf("after the observation returned: Left %v, %+v; want false, 1 discarded", l.Left(), l.Stats())
 	}
+
+	// From an observation of another lane: one inside an observation may
+	// be the caller's, so it is reported as abandoned all the same.
+	other, mine := NewLane(), NewLane()
+	entered, rel := make(chan struct{}), make(chan struct{})
+	mine.Add(func() { close(entered); <-rel })
+	<-entered
+	closed := make(chan bool, 1)
+	other.Add(func() { closed <- mine.Close(time.Hour, appframe.InObserve()) })
+	select {
+	case abandoned := <-closed:
+		if !abandoned || !mine.Left() {
+			t.Errorf("Close from another lane's observation: abandoned %v, Left %v; want true, true", abandoned, mine.Left())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close from another lane's observation waited for an observation")
+	}
+	close(rel)
+	mine.Settle()
+	other.Close(5*time.Second, false)
 }
 
 // TestLaneGoexit (C10): an observation that ends the goroutine loses
@@ -105,7 +130,7 @@ func TestLaneGoexit(t *testing.T) {
 	var n atomic.Int32
 	l.Add(runtime.Goexit)
 	l.Add(func() { n.Add(1) })
-	if l.Close(5 * time.Second) {
+	if l.Close(5*time.Second, false) {
 		t.Fatal("abandoned")
 	}
 	if n.Load() != 1 {
@@ -118,7 +143,7 @@ func TestLaneNil(t *testing.T) {
 	var l *Lane
 	ran := false
 	l.Add(func() { ran = true })
-	if !ran || l.Close(0) || l.Stats() != (LaneStats{}) || l.Runs(GoID()) {
+	if !ran || l.Close(0, false) || l.Stats() != (LaneStats{}) || l.Left() {
 		t.Fatal("nil Lane")
 	}
 	l.Settle()
@@ -155,6 +180,6 @@ func TestLaneRefreshesLevel(t *testing.T) {
 	if st := lane.Stats(); st.Delivered != 0 {
 		t.Fatalf("a read of the level counted as an observation: %+v", st)
 	}
-	lane.Close(time.Second)
+	lane.Close(time.Second, false)
 	lane.Refresh() // after Close: nothing
 }

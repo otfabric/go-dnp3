@@ -73,6 +73,12 @@ const MaxBatchUpdates = 16384
 MaxBatchUpdates is how many updates one [Batch](#type-batch) stages. An update beyond it is refused with ErrBatchFull, and the Batch then commits nothing: it returns ErrBatchFull and is counted in [BatchStats](#type-batchstats).Overflowed.
 
 ```go
+const MaxCloseTimeout = time.Minute
+```
+
+MaxCloseTimeout is the longest WithCloseTimeout takes. Since v1.24.0.
+
+```go
 const MaxConcurrentBatches = 32
 ```
 
@@ -96,16 +102,18 @@ var (
 	// MaxBatchUpdates updates.
 	ErrBatchFull = errors.New("server: Database.Batch staged too many updates")
 
-	// ErrBatchConflict reports a Batch that updates a point which another
-	// commit (a Batch, Database.Update, a freeze) updated while its
-	// function ran: committing it would overwrite a value its function did
-	// not see.
+	// ErrBatchConflict reports a Batch that updates a point whose value or
+	// flags another commit (a Batch, Database.Update, a freeze) changed
+	// while its function ran: committing it would overwrite a value its
+	// function did not see. A commit that changes only the time of the
+	// value is not one (since v1.24.0).
 	ErrBatchConflict = errors.New("server: Database.Batch conflicts with a commit made while its function ran")
 
 	// ErrBatchInvalidated reports a Batch that updates a point which was
-	// removed or replaced (Database.Remove, Database.Add) while its
-	// function ran, and an update staged on a Batch whose function has
-	// returned.
+	// removed, replaced or added (Database.Remove, Database.Add) while its
+	// function ran, whether before or after the function staged its update
+	// (before v1.24.0, only after), and an update staged on a Batch whose
+	// function has returned.
 	ErrBatchInvalidated = errors.New("server: Database.Batch updates a point that was removed or replaced")
 )
 ```
@@ -122,7 +130,7 @@ DefaultCritical are the function codes challenged by default: the ones that chan
 var ErrDecisionEnded = errors.New("server: decision returned after the server closed or the connection ended")
 ```
 
-ErrDecisionEnded is the reason of a request whose Authorizer allowed it after the server was closed, or after the connection the request arrived on ended: the request is not carried out.
+ErrDecisionEnded is the reason of a request whose Authorizer allowed it after the server was closed, or after the connection the request arrived on ended, or whose decision the server's Close ended: the request is not carried out.
 
 ```go
 var ErrRoleRefused = errors.New("server: the user's role does not permit the request")
@@ -288,8 +296,10 @@ type Database struct {
 	// sorted holds the indexes of each type in ascending order; nil when
 	// it must be rebuilt.
 
-	// seq numbers the commits that update values, under mu: a Batch
-	// conflicts with every commit numbered after the one it started at.
+	// seq numbers the commits that update values or add points, under
+	// mu: a Batch conflicts with every commit numbered after the one it
+	// started at that changed the value or flags of a point it updates,
+	// and is invalidated by one that added such a point.
 
 	// running counts the Batch functions running, at most
 	// MaxConcurrentBatches: an execution-capacity reservation, never
@@ -306,7 +316,7 @@ Database holds the points of an outstation. It is safe for concurrent use; updat
 func (db *Database) Add(t PointType, index uint32, cfg PointConfig, initial app.Value) error
 ```
 
-Add adds a point with its configuration and initial value. Adding an index that exists replaces its configuration and value. The data of an octet string is copied.
+Add adds a point with its configuration and initial value. Adding an index that exists replaces its configuration and value. The data of an octet string is copied. A Batch whose function started before Add does not commit an update of the point it adds (ErrBatchInvalidated).
 
 #### func (Database) AddAnalogInput
 
@@ -390,8 +400,8 @@ Batch runs fn, which stages updates with the Batch's Update, and then commits th
 
 fn runs on the caller's goroutine without the database locked: it may call the Database (Get, Update, Batch), and masters are served while it runs. It does not see what it stages: Get returns the committed values. When fn returns nil, Batch commits with the database locked. It first checks every update against what was committed while fn ran:
 
-  - a point that was removed or replaced (Remove, Add) refuses the commit with ErrBatchInvalidated;
-  - a point that another commit (a Batch, Database.Update, a freeze of a master) updated since Batch started refuses it with ErrBatchConflict.
+  - a point that was removed, replaced or added (Remove, Add) since Batch started refuses the commit with ErrBatchInvalidated, also when the function staged its update after the replacement;
+  - a point whose value or flags another commit (a Batch, Database.Update, a freeze of a master) changed since Batch started refuses it with ErrBatchConflict. A commit that changes only the time of a point's value, such as FREEZE\_CLEAR of a counter at 0, does not: what fn could read of the point is unchanged. A counter a master clears (FREEZE\_CLEAR) is refused at each clear that changes it; update such a counter with Database.Update, or with a short fn run again on ErrBatchConflict.
 
 Otherwise it applies every update in the order staged, decides on the events as each mode says, and hands them to the associations before the next commit hands its own: every association gets the events in commit order. A refused commit applies nothing and reports no event, and Batch never calls fn again: the application decides whether to run it again.
 
@@ -632,6 +642,11 @@ FileServer serves file transfer (group 70). Its methods are called on the gorout
 ```go
 type Group struct {
 
+	// wg counts the goroutines of the accepted connections: their TLS
+	// handshakes, then serving them.
+
+	// abandoned counts the goroutines Close returned without.
+
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the first server's logger and WithSecurityEvents, off
 	// those loops.
@@ -649,13 +664,29 @@ func NewGroup(servers ...*Server) (*Group, error)
 
 NewGroup returns a group of servers, which must have distinct addresses. The servers are served through the group: do not serve them on their own as well.
 
+#### func (Group) Abandoned
+
+```go
+func (g *Group) Abandoned() int
+```
+
+Abandoned returns the number of goroutines of the group's own, those of its accepted connections (their TLS handshakes and serving them), that Close returned without. The count never decreases; the members count theirs (Server.Abandoned). Since v1.24.0.
+
+#### func (Group) AbandonedRunning
+
+```go
+func (g *Group) AbandonedRunning() int
+```
+
+AbandonedRunning returns the number of goroutines counted in Abandoned that have not ended yet. Since v1.24.0.
+
 #### func (Group) Close
 
 ```go
 func (g *Group) Close() error
 ```
 
-Close stops the listeners and closes every server of the group, and with them the connections.
+Close stops the listeners and closes every server of the group, and with them the connections, at once: it takes no longer than the longest WithCloseTimeout of its servers. The listeners' Close runs on a goroutine of its own, which the first server's Close waits for and counts as its own, and the members' Close each on one, so that one that blocks holds neither the caller nor the rest. The goroutines of the group's accepted connections (their TLS handshakes, with the callbacks of the application's tls.Config) are waited for until the same deadline; one still running then is abandoned and counted (Group.Abandoned, Group.AbandonedRunning). Called from a member's Handler, decision hook or observations, Close closes each member as that member's Close does when called there.
 
 #### func (Group) ListenAndServe
 
@@ -714,7 +745,7 @@ Handler executes controls. Its methods are called on the goroutine of the master
 
 The returned status is echoed to the master. A handler that does not support a point returns app.StatusNotSupported; the response then also sets IIN2.2 (PARAMETER\_ERROR).
 
-A handler, and every optional handler interface, may call [Server.Close](#func-server-close): Close does not wait for the association goroutine it is called on. ctx is canceled when the server closes; a handler that does not return within WithCloseTimeout of Close is abandoned and counted (Server.Abandoned).
+A handler, and every optional handler interface, may call [Server.Close](#func-server-close): Close does not wait for the association goroutine it is called on, and counts it as abandoned until the handler returns (Server.Abandoned, Server.AbandonedRunning). ctx is canceled when the server closes; a handler that does not return within WithCloseTimeout of Close is abandoned and counted alike.
 
 ### type HandlerFunc
 
@@ -858,9 +889,9 @@ func WithAuthorizer(f Authorizer) Option
 
 WithAuthorizer makes the outstation ask f before it carries out a request. It is a supplemental decision point: it runs after the checks IEEE 1815-2012 mandates, secure authentication among them, and can only refuse what they allow.
 
-It is called on the goroutine of the master's association, as the Handler is: while it runs, that master's requests, confirmations and unsolicited responses wait, and the other masters go on. Its ctx is canceled when the server closes, and has no deadline. A refused request, and one f does not return from, holds nothing beyond that.
+It is called on a goroutine of its own, which the master's association waits for at most WithDecisionTimeout (since v1.24.0; before, it was called on the association's goroutine without a bound of the library's): while it runs, that master's requests, confirmations and unsolicited responses wait, and the other masters go on. Its ctx is canceled when the server closes, and its deadline is that bound. A call that has not returned by then refuses the request with an error matching dnp3.ErrDecisionTimedOut, and the master's further requests are refused the same way, without calling f, until it returns; its late decision is discarded and counted (Server.DecisionStats).
 
-A decision that does not let the request start: an error; a panic (logged as a callback that did not return normally); a call of runtime.Goexit, which ends the request in hand as a panic in a Handler does; and a nil error returned after Server.Close was called or after the connection the request arrived on ended (ErrDecisionEnded): these are the events that end a pending decision. f must not call Server.Close itself (go srv.Close() is fine): Close waits for the association. A request f allowed before Close is carried out.
+A decision that does not let the request start: an error; a panic (logged as a callback that did not return normally); a call of runtime.Goexit (since v1.24.0 refused as a panic is, with dnp3.ErrCallbackExited; before, it left the request unanswered); no return within WithDecisionTimeout; and a nil error returned after Server.Close was called or after the connection the request arrived on ended (ErrDecisionEnded): these are the events that end a pending decision. f may call Server.Close: Close does not wait for the call it is made from, and counts it as abandoned. A request f allowed before Close is carried out.
 
 The refusal (IEEE 1815-2012 has no answer of its own for a refusal without secure authentication):
 
@@ -879,7 +910,7 @@ A nil f leaves the outstation without an authorizer.
 func WithCloseTimeout(d time.Duration) Option
 ```
 
-WithCloseTimeout sets how long Close waits at most for the goroutines of the outstation that run the application's code: its associations' (Handler, FileServer, Authorizer) and the one that calls the logger, metrics and WithSecurityEvents. One still in that code then is abandoned and counted (Server.Abandoned). d must be positive; the default is DefaultCloseTimeout.
+WithCloseTimeout sets how long Close waits at most for the goroutines of the outstation that run the application's code: its associations' (Handler, FileServer), the calls of its decision hooks (Authorizer, SecureAuth.Classify), those that close its listeners and connections (net.Listener.Close, the Close of a stream of ServeConn), the TLS handshakes of accepted connections, and the one that calls the logger, metrics and WithSecurityEvents. One still in that code then is abandoned and counted (Server.Abandoned, Server.AbandonedRunning). d must be positive and at most MaxCloseTimeout (since v1.24.0); the default is DefaultCloseTimeout.
 
 #### func WithConfirmTimeout
 
@@ -896,6 +927,14 @@ func WithDeadbandIntegerOnly(enabled bool) Option
 ```
 
 WithDeadbandIntegerOnly reports analog input deadbands (group 34) in variations 1 and 2 only, for masters without floating point, as IEEE 1815-2012 A.18.3.2.3 (p. 609) requires a device that reports variation 3 to be configurable: a deadband is rounded to the nearest integer and limited to 4294967295, and a READ of g34v3 is answered with IIN2.1. Masters can still write any variation.
+
+#### func WithDecisionTimeout
+
+```go
+func WithDecisionTimeout(d time.Duration) Option
+```
+
+WithDecisionTimeout bounds each call of the outstation's decision hooks, WithAuthorizer and SecureAuth.Classify. The hook runs on a goroutine of its own, which the association waits for at most d. A call that has not returned by then fails closed: the request is refused as the hook's refusal is, with an error that matches dnp3.ErrDecisionTimedOut (the Authorizer's in the EventDecision of WithSecurityEvents), and while that call still runs the master's further requests are refused the same way without calling the hook. A decision that returns later is discarded and counted (Server.DecisionStats). d must be positive and at most dnp3.MaxDecisionTimeout; the default is dnp3.DefaultDecisionTimeout. Since v1.24.0.
 
 #### func WithDialer
 
@@ -1549,6 +1588,9 @@ type Server struct {
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the logger and WithSecurityEvents, off those loops.
 
+	// authHook and classifyHook bound the calls of WithAuthorizer and
+	// SecureAuth.Classify (WithDecisionTimeout).
+
 }
 ```
 
@@ -1568,7 +1610,15 @@ New returns an outstation configured by opts. Add points to its Database, then s
 func (s *Server) Abandoned() int
 ```
 
-Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout). Each ends when that code returns.
+Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout), or Close was called on one of them. Each ends when that code returns. The count never decreases; AbandonedRunning counts those that have not ended.
+
+#### func (Server) AbandonedRunning
+
+```go
+func (s *Server) AbandonedRunning() int
+```
+
+AbandonedRunning returns the number of goroutines that Close returned without (Abandoned) that have not ended yet: they are still in the application's code. Since v1.24.0.
 
 #### func (Server) Address
 
@@ -1584,7 +1634,9 @@ Address returns the link address of the outstation.
 func (s *Server) Close() error
 ```
 
-Close stops the listeners, closes every connection, ends the TLS handshakes in progress and stops the associations. It waits for their goroutines to end, and for the calls of the logger, metrics and WithSecurityEvents that wait to be made, for at most the time of WithCloseTimeout. A goroutine still in the application's code then, a [Handler](#type-handler) method or one of those calls, is abandoned: Close returns without it, it ends when that code returns, and it serves nothing more. Abandoned counts them; the calls not made are counted as discarded (Observations). Called from a Handler method or one of those calls, Close does not wait for the goroutine it is called on.
+Close stops the listeners, closes every connection, ends the TLS handshakes in progress and stops the associations. It waits for their goroutines to end, and for the calls of the logger, metrics and WithSecurityEvents that wait to be made, for at most the time of WithCloseTimeout. The application's code that Close calls, the Close of the listeners and of the streams given to ServeConn, runs on goroutines of their own, which Close waits for within the same bound. A goroutine still in the application's code then, a [Handler](#type-handler) method, a decision hook, a listener's or stream's Close, a tls.Config callback or one of those calls, is abandoned: Close returns without it, it ends when that code returns, and it serves nothing more. Abandoned counts them, and AbandonedRunning those that have not ended yet; the calls not made are counted as discarded (Observations).
+
+Called from a Handler method or a decision hook, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the server is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another server). Called from the logger, metrics or WithSecurityEvents, it does not wait for the goroutine that calls them while one is in progress, and counts it as abandoned likewise.
 
 #### func (Server) CloseConnections
 
@@ -1601,6 +1653,14 @@ func (s *Server) Database() *Database
 ```
 
 Database returns the point database.
+
+#### func (Server) DecisionStats
+
+```go
+func (s *Server) DecisionStats() ServerDecisionStats
+```
+
+DecisionStats returns the counts of the calls of the server's decision hooks, WithAuthorizer and SecureAuth.Classify, since New (see WithDecisionTimeout). Since v1.24.0.
 
 #### func (Server) DialAndServe
 
@@ -1715,6 +1775,17 @@ func (s *Server) SetUser(u User) error
 SetUser provisions u on the outstation: it adds the user, or replaces the user with the same number, its role and update key. It returns an error wrapping dnp3.ErrInvalidOption for a user number 0, an update key that is not 16 or 32 octets or a reserved or private role, and an error without WithSecureAuthentication.
 
 Replacing a user (SecureAuth.User included, which then gets a role) invalidates its session keys with every master: from when SetUser returns, no request is verified with the session keys negotiated under the previous update key, the key status of the user is NOT\_INIT, and the master must change the session keys under the new update key. A request verified before is decided with the new role. Each association forgets the previous keys when it next handles a message of the user. Reported as EventUserSet. It may be called at any time, also from a Handler.
+
+### type ServerDecisionStats
+
+```go
+type ServerDecisionStats struct {
+	Authorizer dnp3.DecisionStats
+	Classify   dnp3.DecisionStats
+}
+```
+
+ServerDecisionStats counts the calls of the decision hooks of a server (see WithDecisionTimeout). Since v1.24.0.
 
 ### type TimeHandler
 

@@ -146,6 +146,21 @@ and counted (`Abandoned`). `(*Client).Observations()` and
 `(*Server).Observations()` return the counts (`dnp3.Observations`:
 `Delivered`, `Dropped`, `Discarded`).
 
+`Abandoned()` of a client, a server and (since v1.24.0) a `Group` never
+decreases; `AbandonedRunning()` counts the abandoned goroutines that have
+not left the application's code yet, and is 0 once every one has ended.
+`Close` called from the application's code counts its caller among them.
+
+`(*Server).DecisionStats()` (`Authorizer`, `Classify`) and
+`(*Client).DecisionStats()` (the dual end point's `allow`) count the calls
+of the decision hooks (`dnp3.DecisionStats`, since v1.24.0): `Running`
+(calls that have not returned), `Abandoned` (of those, the ones the
+library stopped waiting for), `AbandonedTotal`, `Late` (calls that
+returned after the bound: their answer was discarded) and `NotCalled`
+(decisions refused without calling the hook while a late call of it ran).
+A decision that timed out is logged at warn level with the hook and its
+bound.
+
 `(*Database).BatchStats()` counts the outcomes of `Database.Batch`
 (`server.BatchStats`): `Committed`; `Failed` (the function returned an
 error, panicked or ended its goroutine); `Refused` (`ErrBatchBusy`, at

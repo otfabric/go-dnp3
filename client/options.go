@@ -162,6 +162,7 @@ type options struct {
 	handler          Handler
 	stateHandler     func(dnp3.State, error)
 	closeTimeout     time.Duration
+	decisionTimeout  time.Duration
 	logger           dnp3.Logger
 	metrics          dnp3.Metrics
 	dialer           Dialer
@@ -209,24 +210,49 @@ func defaultOptions() options {
 		keyChange:        15 * time.Minute,
 		keyChangeCount:   DefaultKeyChangeCount,
 		closeTimeout:     DefaultCloseTimeout,
+		decisionTimeout:  dnp3.DefaultDecisionTimeout,
 	}
 }
 
 // DefaultCloseTimeout is the time of WithCloseTimeout by default.
 const DefaultCloseTimeout = 5 * time.Second
 
+// MaxCloseTimeout is the longest WithCloseTimeout takes. Since v1.24.0.
+const MaxCloseTimeout = time.Minute
+
 // WithCloseTimeout sets how long Close waits at most for the goroutines
 // of the client that run the application's code: the one that delivers to
 // the Handler and the state handler, the one that reconnects (Dialer,
-// StreamOpener), and the one that calls the logger and metrics. One still
-// in that code then is abandoned and counted (Client.Abandoned). d must be
-// positive; the default is DefaultCloseTimeout.
+// StreamOpener), those that close the stream and the dual end point's
+// listener, the calls of the dual end point's allow, and the one that
+// calls the logger and metrics. One still in that code then is abandoned
+// and counted (Client.Abandoned, Client.AbandonedRunning). d must be
+// positive and at most MaxCloseTimeout (since v1.24.0); the default is
+// DefaultCloseTimeout.
 func WithCloseTimeout(d time.Duration) Option {
 	return func(o *options) error {
-		if d <= 0 {
-			return invalidOption("close timeout %v not positive", d)
+		if d <= 0 || d > MaxCloseTimeout {
+			return invalidOption("close timeout %v not positive or above %v", d, MaxCloseTimeout)
 		}
 		o.closeTimeout = d
+		return nil
+	}
+}
+
+// WithDecisionTimeout bounds each call of the client's decision hook, the
+// allow of WithDualEndpoint. It runs on a goroutine of its own, which the
+// end point waits for at most d. A call that has not returned by then
+// fails closed: the connection is refused and closed. A decision that
+// returns later is discarded and counted (Client.DecisionStats); the
+// call keeps its place among the end point's decisions in progress until
+// it returns. d must be positive and at most dnp3.MaxDecisionTimeout; the
+// default is dnp3.DefaultDecisionTimeout. Since v1.24.0.
+func WithDecisionTimeout(d time.Duration) Option {
+	return func(o *options) error {
+		if d <= 0 || d > dnp3.MaxDecisionTimeout {
+			return invalidOption("decision timeout %v not positive or above %v", d, dnp3.MaxDecisionTimeout)
+		}
+		o.decisionTimeout = d
 		return nil
 	}
 }
@@ -256,8 +282,11 @@ func WithHandler(h Handler) Option {
 // WithStateHandler sets a function called on every change of the channel
 // state, with the error that caused it (nil when the application closed
 // the client). It runs on the goroutine of the [Handler], in order with
-// the measurements, where a panic in it is recovered and logged; the last
-// call, made by Close, runs on Close's goroutine. Changes that follow each
+// the measurements, where a panic in it is recovered and logged. The last
+// call, StateDisconnected when Close is called, runs there too, after the
+// earlier ones: Close waits for it within WithCloseTimeout, and counts it
+// as abandoned when it does not return by then (since v1.24.0; before, it
+// ran on Close's goroutine without a bound). Changes that follow each
 // other while the handler has not taken the first are delivered as one:
 // the latest state with its error. It may call Close.
 func WithStateHandler(f func(state dnp3.State, err error)) Option {

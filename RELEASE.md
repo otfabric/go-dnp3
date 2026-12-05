@@ -1,5 +1,97 @@
 # go-dnp3 Releases
 
+## v1.24.0
+
+**Date:** 2026-12-05
+**Previous release:** v1.23.0
+
+`Close` of a client, a server or a `Group` no longer runs the application's code on its caller's goroutine without a bound: the `Close` of the application's listeners and streams, and the client's last state change, run on goroutines of their own that `Close` waits for within `WithCloseTimeout`, and one that blocks is counted as abandoned. The decision hooks, the server's `WithAuthorizer` and `SecureAuth.Classify` and the client's dual end point `allow`, run on a goroutine of their own within a bound of the library's (`WithDecisionTimeout`, 5 s by default): a hook that does not return by then fails closed. `Close` called from the application's code recognises that code by the function the library entered it through, not by goroutine IDs, and counts the caller as abandoned until it returns. `AbandonedRunning` counts the abandoned goroutines that have not ended. `Database.Add` of a point invalidates a `Batch` whose function started before it, and a commit that changes only the time of a point (such as `FREEZE_CLEAR` of a counter at 0) no longer refuses a `Batch`.
+
+This is a minor release under engineering ADR-0021: the behaviour of v1 changes to fix demonstrated concurrency defects, without an option to restore the old behaviour. New exported identifiers only; see Upgrading.
+
+## Upgrading
+
+### Breaking
+
+- `Server.Close` calls the `Close` of the application's listeners (`Serve`, `Group.Serve`) and of the streams given to `ServeConn` on goroutines of their own, and waits for them within `WithCloseTimeout`, while it closes the rest. One that has not returned by then is abandoned and counted. The same holds for `Client.Close` and the stream of a `StreamOpener` or the dual end point's listener (`WithDualEndpoint`). Before, they were called on `Close`'s goroutine, one after the other and without a bound. Who notices: an application whose listener or stream `Close` blocks (`Close` now returns, and `Abandoned` counts it), and one that relied on the order of the closes.
+- `Group.Close` waits for the goroutines of its accepted connections, their TLS handshakes (the callbacks of the application's `tls.Config`) and serving them, within the longest `WithCloseTimeout` of its servers, and counts those it leaves in the new `Group.Abandoned`. Before, it waited for them without a bound. Who notices: an application whose `tls.Config` callback blocks.
+- `Close` called from the application's code (a `Handler` method, a decision hook, the state handler, the logger, metrics, `WithSecurityEvents`) counts the goroutine it is called on as abandoned: `Abandoned` is 1 more, and `AbandonedRunning` counts it until that code returns. Called from such code of another client or server, `Close` likewise does not wait for a goroutine of its own that is in the application's code once the others have ended, and counts it. Before, it did not wait for its own goroutine, recognised by goroutine ID, and did not count it. Who notices: an application that checks `Abandoned() == 0` after a `Close` from a callback.
+- The client's last state change, `StateDisconnected` on `Close`, is delivered by the goroutine that delivers every notice, after the earlier ones, and `Close` waits for it within `WithCloseTimeout`. Called from the `Handler` or the state handler, `Close` returns first and the change follows once the handler returns. Before, the state handler's last call ran on `Close`'s goroutine without a bound. Who notices: a state handler that blocks on `Close` (it is now abandoned and counted), and one that relied on being called on `Close`'s goroutine.
+- `WithAuthorizer` and `SecureAuth.Classify` are called on a goroutine of their own, which the master's association waits for at most `server.WithDecisionTimeout` (default `dnp3.DefaultDecisionTimeout`, 5 s; at most `dnp3.MaxDecisionTimeout`, 1 min). A call that has not returned by then refuses the request as a refusal of the hook does, with an error that matches `dnp3.ErrDecisionTimedOut` (a `*dnp3.DecisionError`): in the `EventDecision` of `WithSecurityEvents` for the `Authorizer`, in the `EventRoleDecision`, wrapped in `ErrRoleRefused`, for `Classify`. Until that call returns, the same master's next requests are refused without calling the hook. A late answer is discarded and counted (`Server.DecisionStats`). The `Authorizer`'s context has a deadline at that bound. Before, both ran on the association's goroutine without a bound, and the context had no deadline. Who notices: an `Authorizer` or `Classify` that takes longer than 5 s, such as one that asks a remote policy service.
+- The client's `WithDualEndpoint` `allow` is bounded by `client.WithDecisionTimeout` alike: a call that has not returned by then refuses and closes the connection, and keeps its place among the 8 decisions in progress, and its source's, until it returns. Before, the connection waited for `allow` without a bound. Who notices: an `allow` that takes longer than 5 s.
+- An `Authorizer` that calls `runtime.Goexit` refuses its request: the request is answered as refused (`NOT_AUTHORIZED` for a control), and the `EventDecision` carries `dnp3.ErrCallbackExited`. Before, the request was left unanswered and `EventCallbackExited` was reported. Who notices: a test whose `Authorizer` calls `t.FailNow`.
+- A listener `Close` that calls `runtime.Goexit` ends the goroutine `Close` started for it, not the caller's: `Server.Close` and `Group.Close` return. Before (since v1.21.1), the goroutine of `Close` ended once the rest was closed.
+- `client.WithCloseTimeout` and `server.WithCloseTimeout` take at most `MaxCloseTimeout`, 1 minute: a longer duration makes `New` fail with `dnp3.ErrInvalidOption`. Before, any positive duration was taken. Who notices: an application that passes a longer duration, such as `time.Hour` to have `Close` wait for its handlers.
+- `Client.Close` no longer waits for the pending `Accept` of an opener of `client.Accept` on the application's listener: it counts its goroutine as abandoned at once (`Abandoned`; `AbandonedRunning` until the application closes the listener). Before, that goroutine outlived `Close` without being counted. Who notices: an application that checks `Abandoned() == 0` after `Close` with an `Accept` opener.
+- `Server.Close` waits, within `WithCloseTimeout`, for a `FREEZE_AT_TIME` whose time came before `Close`, and no freeze commits after `Close` returns. Before, a freeze that had passed its check could commit after `Close` returned.
+- `Database.Add` of a point (a new index, or one that replaces a point) invalidates a `Batch` whose function started before it and that updates that point: the commit is refused with `ErrBatchInvalidated`, also when the function staged its update after the `Add`. Before, only an `Add` after the update was staged was detected, and the commit applied a value computed from the replaced point. Who notices: an application that replaces points while `Batch` functions update them.
+- A commit refuses a `Batch` with `ErrBatchConflict` only when it changed the value or the flags of a point the `Batch` updates since its function started: what the function could have read of the point. A commit that changes only the time of a value does not, such as a `FREEZE_CLEAR` of a counter at 0 or a `Database.Update` with the same value and flags. Before, every commit that updated the point refused the `Batch`. A `Batch` that updates a counter a master may clear (`FREEZE_CLEAR`) is still refused at each clear that changes the counter: update such a counter with `Database.Update`, or with a short function run again on `ErrBatchConflict`. Who notices: an application that counted on `ErrBatchConflict` for a commit that changed only the time.
+
+No option restores the old behaviour: application code that runs on `Close`'s goroutine or on an association's goroutine without a bound is the defect (CONC-R01, CONC-R02), and ADR-0021 Decision 3 does not permit an option, value or zero value that brings it back. `WithCloseTimeout` and `WithDecisionTimeout` have an upper bound, and no value makes either unbounded.
+
+### Migration
+
+- An `Authorizer`, `Classify` or `allow` that needs more than 5 s: raise the bound, up to 1 minute, and read the counts:
+
+  ```go
+  srv, err := server.New(server.WithAuthorizer(auth), server.WithDecisionTimeout(20*time.Second))
+  // ...
+  st := srv.DecisionStats().Authorizer // Running, Abandoned, AbandonedTotal, Late, NotCalled
+  ```
+
+- An error of a decision made without the hook matches `dnp3.ErrDecisionTimedOut`; `errors.As` gives the `*dnp3.DecisionError` with the hook's name, its bound, and `NotCalled` when the hook was not called because a late call of it still ran.
+- An application that passed `WithCloseTimeout` above 1 minute passes `server.MaxCloseTimeout` or `client.MaxCloseTimeout`, and handles what `Close` abandons: `AbandonedRunning()` is 0 once every abandoned goroutine has left the application's code.
+- An application that checks `Abandoned() == 0` after a `Close` from a callback expects 1, or checks `AbandonedRunning() == 0` once the callback has returned.
+- A `Batch` that updates a counter a master clears with `FREEZE_CLEAR`: use `Database.Update` for that counter, or keep the function short and run it again on `ErrBatchConflict`, a bounded number of times.
+- An application that replaces points (`Database.Add` of an existing index) while `Batch` functions update them handles `ErrBatchInvalidated`: it reads the new point, and runs the function again if it should.
+
+### Consumers
+
+The published modules of the otfabric organization whose go.mod requires `github.com/otfabric/go-dnp3`:
+
+- otfabric/dnp3ctl v0.17.2 (go-dnp3 v1.23.0): builds unchanged against this release; its tests pass with `-race`. Its `--dual-endpoint-allow` check (`internal/dnp/monitor.go`) compares the address with prefixes and returns at once, far within the decision bound. It does not use `WithAuthorizer`, `SecureAuth.Classify`, `WithCloseTimeout` or `Batch`, and does not read `Abandoned`. Its serial ports (`ServeConn`) and the listeners of `client.Accept` are now closed off `Close`'s goroutine, within the bound. Not affected.
+- otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.21.1 on main; v1.23.0 in its open PR #100): builds unchanged against this release; its tests pass with `-race`. It does not use `WithAuthorizer`, `Classify`, `WithDualEndpoint`, `WithCloseTimeout` or `Batch`. Not affected.
+- In this repository: the interop fixture, the conformance device and the examples are unchanged.
+
+Correction to v1.22.0: its Consumers entry said that the tests and e2e suite of dnp3ctl v0.17.1 pass with `-race`. They did not: `TestOneShotSendsOnlyItsRequest` (and, with a slower delivery, `TestClearNeedTime`) read the station's events before the observation goroutine delivered them. dnp3ctl v0.17.2 (#67) waits for them (`stationtest.Station.Sync`). Also, otfabric/dnp3-interop `own/go-dnp3` read a control's response IIN from the metrics as soon as the control returned, and could miss a refusal; that is fixed in dnp3-interop #100.
+
+## Changes
+
+### Fixed
+
+- server, client: `Close` calls the `Close` of the application's listeners and streams on goroutines of its own, within `WithCloseTimeout`, and counts one that blocks as abandoned; `Group.Close` bounds its wait for the TLS handshakes of its accepted connections.
+- client: the last state change on `Close` is delivered by the goroutine that delivers every notice, within `WithCloseTimeout`.
+- server, client: `WithAuthorizer`, `SecureAuth.Classify` and the dual end point's `allow` are bounded by `WithDecisionTimeout` and fail closed at the bound, on timeout, panic, `runtime.Goexit` or refusal; a late answer is discarded and counted; a hook's call keeps its capacity until it returns.
+- server, client, internal/logx: `Close` from the application's code is recognised by the frame of the function the library entered that code through (internal/appframe), not by goroutine IDs parsed from `runtime.Stack`, and its caller is counted as abandoned.
+- client: the goroutine of a pending `Accept` of an opener of `client.Accept` is counted as abandoned at `Close`.
+- server: a `FREEZE_AT_TIME` that is due commits before `Close` returns, or not at all.
+- server: `Database.Add` numbers the point it adds as a commit, so that a `Batch` whose function started before it is invalidated; a commit that changes only the time of a point refuses no `Batch`.
+
+### Added
+
+- `dnp3.DefaultDecisionTimeout`, `dnp3.MaxDecisionTimeout`, `dnp3.ErrDecisionTimedOut`, `dnp3.DecisionError`, `dnp3.DecisionStats`.
+- server: `WithDecisionTimeout`, `MaxCloseTimeout`, `Server.DecisionStats`, `ServerDecisionStats`, `Server.AbandonedRunning`, `Group.Abandoned`, `Group.AbandonedRunning`.
+- client: `WithDecisionTimeout`, `MaxCloseTimeout`, `Client.DecisionStats`, `Client.AbandonedRunning`.
+- internal/appframe: the functions through which the library enters the application's code, recognised by their frames; internal/decision: the bounded call of a decision hook; internal/workers: `Detached`, and `Group.WaitUntil`, `Group.Left` and the count of goroutines in the application's code.
+
+### Tests
+
+Fail on v1.23.0 (run there with the new identifiers stubbed):
+
+- `TestNoGoroutineIdentity` (root; library code recognises goroutines by goroutine IDs parsed from `runtime.Stack`, 9 sites).
+- server: `TestBatchReplacedPointInvalidated` (C8; the Batch returns nil and the value is 8, computed from the replaced point), `TestBatchFreezeClearOfZeroCounterNoConflict` (C8; refused with `ErrBatchConflict`), `TestBatchRepeatedFreezeClearsLeaveCounterBatches` (C8; 50 of 50 Batches refused), `TestCloseBoundedWhileStreamCloseBlocks`, `TestCloseBoundedWhileListenerCloseBlocks` (C11; `Close` waits in the application's `Close`), `TestGroupCloseBoundedWhileTLSCallbackBlocks` (C11; `Group.Close` does not return while a TLS callback blocks), `TestCloseWaitsForScheduledFreeze` (C11; `Close` returns while a due freeze waits to commit), `TestAuthorizerBoundedByDecisionTimeout`, `TestClassifyBoundedByDecisionTimeout` (C11; the request is not answered while the hook blocks), `TestCloseTimeoutOption` (`WithCloseTimeout` above 1 minute accepted), `TestCloseFromHandler`, `TestGroupCloseFromMember`, `TestCloseFromAuthorizer` (C4; `Abandoned` 0), `TestAuthorizer_FailuresRefuse` (C10; the request of an `Authorizer` that calls `runtime.Goexit` is not answered), `TestListenerCloseGoexit` (C10; `Close` does not return).
+- client: `TestCloseBoundedWhileStateHandlerBlocks`, `TestCloseBoundedWhileStreamCloseBlocks`, `TestCloseBoundedWhileDualListenerCloseBlocks` (C11; `Close` does not return), `TestAcceptCountedAtClose` (C11; the `Accept` goroutine outlives `Close`, `Abandoned` 0), `TestDualAllowBoundedByDecisionTimeout` (C11; the connection is held while `allow` blocks), `TestCloseAndDecisionTimeoutOptions` (`WithCloseTimeout` above 1 minute accepted), `TestCloseFromHandler` (C4; `Abandoned` 0), `TestCloseFromDualAllow` (C4; `Close` from `allow` waits for its own decision).
+
+Also: `TestBatchFreezeClearOfNonzeroCounterConflicts` (server: a clear that changes a counter still refuses a Batch that spans it; passes on v1.23.0 as well), `TestRestartFromRestartHandler` (server, C2), `TestSameReading`, `TestDecisionTimeoutOption` (server), `TestAcceptConnAfterCloseIsClosed` (client), `TestDecide`, `TestDecisionErrorText` (internal/decision), `TestInside`, `TestFramesNotInlined` (internal/appframe), the tests of `WaitUntil`, `Left` and `Detached` (internal/workers); `TestLaneCloseFromObservation` (internal/logx) now expects its caller counted as abandoned. `TestBatchConflictOneCommits` makes each commit change the binary's value, so that it still conflicts; `TestCloseBoundedWhileHandlerBlocks`, `TestObservationsBoundedAndCounted` (server) and `TestCloseAbandonsBlockedMetrics` (client) also check `AbandonedRunning`.
+
+### Docs
+
+- `Close`, `Abandoned`, `WithCloseTimeout`, `WithStateHandler`, `Handler`, `WithAuthorizer`, `SecureAuth.Classify`, `WithDualEndpoint`, `Accept`, `Database.Add`, `Database.Batch`, `ErrBatchConflict`, `ErrBatchInvalidated`, `ErrDecisionEnded`: the bounds, the counts and the conflict rule.
+- API.md, ARCHITECTURE.md, ERRORS.md, LIMITATIONS.md, OBSERVABILITY.md, SECURITY.md, docs/api; TESTING.md rows L10, C2, C4, C8, C10, C11.
+- SECURITY.md: 1.24.x and 1.23.x are the supported versions.
+
+---
+
 ## v1.23.0
 
 **Date:** 2026-12-05

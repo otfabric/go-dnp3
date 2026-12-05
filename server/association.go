@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"runtime/debug"
@@ -14,7 +15,9 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/appframe"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/decision"
 	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 	"github.com/otfabric/go-dnp3/secauth"
@@ -39,9 +42,6 @@ type association struct {
 	// session (use): at most one at a time.
 	watchers atomic.Int32
 
-	// gid is the goroutine of run (logx.GoID): Close does not wait for
-	// it when it is called there.
-	gid atomic.Uint64
 	// restartPending is Server.Restart for the association: done by run
 	// before it handles anything else (wake).
 	restartPending atomic.Bool
@@ -52,7 +52,11 @@ type association struct {
 	attaching []*channel.Session
 
 	// Owned by run.
-	sess *channel.Session
+	// decisions are the calls of decision hooks the association stopped
+	// waiting for that may still run: while one of a hook does, the
+	// master's further requests are refused without calling it.
+	decisions decision.Pending
+	sess      *channel.Session
 	// unwatch ends the watcher of sess when it stops being the current
 	// session.
 	unwatch chan struct{}
@@ -495,8 +499,11 @@ func (a *association) restart() {
 	a.events.mu.Unlock()
 }
 
-func (a *association) run() {
-	a.gid.Store(logx.GoID())
+// run serves the association under the frame that tells a Close from a
+// Handler method (appframe.InServe).
+func (a *association) run() { appframe.Serve(a.serve) }
+
+func (a *association) serve() {
 	defer a.srv.wg.Done()
 	returned := false
 	defer a.exited(&returned)
@@ -1192,4 +1199,38 @@ func (a *association) sendRaw(data []byte) {
 		return
 	}
 	a.sentOK = true
+}
+
+// decide calls fn, which calls the decision hook h and keeps its
+// decision, within h's bound (WithDecisionTimeout), on a goroutine the
+// server's Close waits for. It returns nil when fn returned, and fn's
+// decision may be read; otherwise the error the decision fails closed
+// with, and fn's decision is not to be read:
+//   - ErrDecisionEnded when the server is closed or closes meanwhile;
+//   - a *dnp3.DecisionError when h did not return within its bound, or
+//     was not called because a call of it that did not still runs for
+//     this master;
+//   - dnp3.ErrCallbackExited when h ended its goroutine.
+func (a *association) decide(h *decision.Hook, fn func()) error {
+	if a.decisions.Runs(h) {
+		return h.NotCalled()
+	}
+	// The call counts as inside the application's code among the
+	// server's goroutines: Close called from the hook does not wait for
+	// it.
+	start := func(f func()) bool { return a.srv.spawn(func() { a.srv.wg.App(f) }) }
+	call, err := h.Decide(start, a.srv.closeCh, fn)
+	switch {
+	case errors.Is(err, decision.ErrStopped):
+		a.decisions.Add(call)
+		return ErrDecisionEnded
+	case err != nil:
+		a.decisions.Add(call)
+		a.log.Warn("decision hook did not return within its bound: refused", "hook", h.Name(), "timeout", h.Bound())
+		return err
+	case call.Exited():
+		a.log.Error("callback ended its goroutine: refused", "callback", h.Name(), "error", dnp3.ErrCallbackExited)
+		return dnp3.ErrCallbackExited
+	}
+	return nil
 }

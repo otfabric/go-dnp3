@@ -9,10 +9,12 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
-	"github.com/otfabric/go-dnp3/internal/logx"
+	"github.com/otfabric/go-dnp3/internal/appframe"
+	"github.com/otfabric/go-dnp3/internal/workers"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -29,7 +31,11 @@ type Group struct {
 	listeners map[net.Listener]struct{}
 	conns     int
 	closed    bool
-	wg        sync.WaitGroup
+	// wg counts the goroutines of the accepted connections: their TLS
+	// handshakes, then serving them.
+	wg workers.Group
+	// abandoned counts the goroutines Close returned without.
+	abandoned atomic.Int64
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the first server's logger and WithSecurityEvents, off
 	// those loops.
@@ -240,46 +246,60 @@ func (g *Group) isClosed() bool {
 }
 
 // Close stops the listeners and closes every server of the group, and
-// with them the connections.
+// with them the connections, at once: it takes no longer than the
+// longest WithCloseTimeout of its servers. The listeners' Close runs on a
+// goroutine of its own, which the first server's Close waits for and
+// counts as its own, and the members' Close each on one, so that one that
+// blocks holds neither the caller nor the rest. The goroutines of
+// the group's accepted connections (their TLS handshakes, with the
+// callbacks of the application's tls.Config) are waited for until the
+// same deadline; one still running then is abandoned and counted
+// (Group.Abandoned, Group.AbandonedRunning). Called from a member's
+// Handler, decision hook or observations, Close closes each member as
+// that member's Close does when called there.
 func (g *Group) Close() error {
+	serving, observing := appframe.InServe(), appframe.InObserve()
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
 		return nil
 	}
 	g.closed = true
-	// The listeners may be the application's: they are closed after the
-	// unlock, so that a Close of theirs that takes its time holds no other
-	// method of the group.
 	listeners := make([]net.Listener, 0, len(g.listeners))
 	for l := range g.listeners {
 		listeners = append(listeners, l)
 	}
 	g.mu.Unlock()
-	// Deferred, so that it runs also when a listener's Close ends the
-	// goroutine (runtime.Goexit).
-	defer func() {
-		// At once, so that the group's Close takes no longer than its
-		// members' longest WithCloseTimeout.
-		// A member whose goroutine this is (Close called from its
-		// Handler or observations) is closed on it, so that it does not
-		// wait for it.
-		var closing sync.WaitGroup
-		id := logx.GoID()
-		var own *Server
-		for _, s := range g.servers {
-			if s.runsOn(id) {
-				own = s
-				continue
-			}
-			closing.Go(func() { _ = s.Close() })
-		}
-		if own != nil {
-			_ = own.Close()
-		}
-		closing.Wait()
-		g.wg.Wait()
-	}()
-	closeListeners(g.servers[0].log, listeners)
+	var timeout time.Duration
+	for _, s := range g.servers {
+		timeout = max(timeout, s.opts.closeTimeout)
+	}
+	expired := time.NewTimer(timeout)
+	defer expired.Stop()
+	if len(listeners) > 0 {
+		// Counted among the first server's goroutines, whose logger it
+		// writes to: its Close waits for it before it closes the logger.
+		first := g.servers[0]
+		first.wg.Go(func() { closeListeners(first.log, listeners) })
+	}
+	var closing sync.WaitGroup
+	for _, s := range g.servers {
+		closing.Go(func() { _ = s.close(serving, observing) })
+	}
+	closing.Wait()
+	if n := g.wg.WaitUntil(0, expired.C); n > 0 {
+		g.abandoned.Add(int64(n))
+		g.servers[0].log.Warn("close: goroutines of the group abandoned in the application's code", "count", n, "timeout", timeout)
+	}
 	return nil
 }
+
+// Abandoned returns the number of goroutines of the group's own, those of
+// its accepted connections (their TLS handshakes and serving them), that
+// Close returned without. The count never decreases; the members count
+// theirs (Server.Abandoned). Since v1.24.0.
+func (g *Group) Abandoned() int { return int(g.abandoned.Load()) }
+
+// AbandonedRunning returns the number of goroutines counted in Abandoned
+// that have not ended yet. Since v1.24.0.
+func (g *Group) AbandonedRunning() int { return g.wg.Left() }

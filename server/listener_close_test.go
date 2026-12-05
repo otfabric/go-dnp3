@@ -123,10 +123,12 @@ func TestListenerCloseHoldsNoLock(t *testing.T) {
 }
 
 // TestListenerCloseGoexit (C10): a Close of the application's listener
-// that ends the goroutine (runtime.Goexit) leaves no lock held: the other
+// that ends its goroutine (runtime.Goexit) leaves no lock held: the other
 // listener is closed, its Serve returns, a connection being served ends,
-// the exit is logged, and a later Close returns. Before the change: the
-// lock stayed held, and the next method that takes it waited for ever.
+// the exit is logged, and a later Close returns. Before v1.21.1: the lock
+// stayed held, and the next method that takes it waited for ever. Since
+// v1.24.0 the listeners are closed on a goroutine of their own, which the
+// Goexit ends: Close returns.
 func TestListenerCloseGoexit(t *testing.T) {
 	logs := newCallbackLog()
 	for name, target := range listenerTargets(t, WithLogger(logs.logger())) {
@@ -147,16 +149,15 @@ func TestListenerCloseGoexit(t *testing.T) {
 			if _, err := far.Write(rlsBytes(t)); err != nil {
 				t.Fatal(err)
 			}
-			ended := make(chan struct{})
-			go func() {
-				defer close(ended)
-				_ = target.close()
-				t.Error("Close returned although the listener's Close ended its goroutine")
-			}()
+			ended := make(chan error, 1)
+			go func() { ended <- target.close() }()
 			select {
-			case <-ended:
+			case err := <-ended:
+				if err != nil {
+					t.Errorf("Close: %v", err)
+				}
 			case <-time.After(5 * time.Second):
-				t.Fatal("the goroutine of Close did not end")
+				t.Fatal("Close did not return")
 			}
 			for range 2 {
 				select {

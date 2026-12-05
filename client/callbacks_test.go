@@ -136,8 +136,8 @@ func TestClientMetricsThatDoNotReturnNormally(t *testing.T) {
 }
 
 // TestStateHandlerAtClose: a state handler that does not return normally
-// when Close reports the client disconnected, on the caller's goroutine, is
-// logged with its stack and Close returns.
+// when Close reports the client disconnected, on the goroutine that
+// delivers the notices, is logged with its stack and Close returns.
 func TestStateHandlerAtClose(t *testing.T) {
 	logs := newCallbackLog()
 	c, _ := pipeClient(t, nil, logs.option(), WithStateHandler(func(s dnp3.State, _ error) {

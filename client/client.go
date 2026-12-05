@@ -18,7 +18,9 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/appframe"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/decision"
 	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/internal/workers"
 	"github.com/otfabric/go-dnp3/link"
@@ -91,6 +93,9 @@ type Client struct {
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
 	abandoned atomic.Int64
+	// detached counts the goroutines of an Accept opener's Accept on the
+	// application's listener, which Close counts as abandoned at once.
+	detached *workers.Detached
 
 	// needTime is the NEED_TIME indication of the outstation's latest
 	// response.
@@ -159,9 +164,11 @@ func New(addr string, opts ...Option) (*Client, error) {
 	c.opts.metrics = logx.Metrics(o.metrics, c.log, lane)
 	if o.dualListener != nil {
 		c.dual = &dualEndpoint{c: c, l: o.dualListener, allow: o.dualAllow, wake: make(chan struct{}, 1),
+			hook:       decision.New("WithDualEndpoint allow", o.decisionTimeout),
 			decidingBy: make(map[netip.Prefix]int), expected: expectedIP(addr)}
 		c.dual.reports = newDualReports(c.dual)
 	}
+	c.detached = workers.NewDetached(func(n int) { c.abandoned.Add(int64(n)) })
 	c.events = newDispatcher(c)
 	c.wg.Add(2)
 	go c.events.run()
@@ -362,8 +369,9 @@ const dialTimeout = 10 * time.Second
 func (c *Client) open(ctx context.Context) (s channel.Stream, remote net.Addr, err error) {
 	if c.opts.opener != nil {
 		// An opener that does not return normally fails the attempt. Accept
-		// logs through the client's logger, which ctx carries.
-		ctx = logx.NewContext(ctx, c.log)
+		// logs through the client's logger, and counts its goroutine in
+		// the client's, which ctx carries.
+		ctx = workers.NewContext(logx.NewContext(ctx, c.log), c.detached)
 		var rwc io.ReadWriteCloser
 		err = logx.Do(c.log, "StreamOpener", func() (err error) {
 			rwc, remote, err = c.opts.opener(ctx)
@@ -537,55 +545,77 @@ func (c *Client) isClosed() bool {
 // and fails pending requests with dnp3.ErrClosed. It waits for the
 // client's goroutines, and for the notices and the calls of the logger
 // and metrics that wait to be delivered, for at most the time of
-// WithCloseTimeout. A goroutine still in the application's code then (the
-// Handler, the state handler, a Dialer or StreamOpener, the logger or
-// metrics) is abandoned: Close returns without it, it ends when that code
-// returns, and it delivers nothing more. Abandoned counts them. Called
-// from the Handler, the state handler, the logger or metrics, Close does
-// not wait for the goroutine it is called on.
+// WithCloseTimeout. The application's code that Close calls, the Close of
+// the stream (StreamOpener) and of the dual end point's listener, runs on
+// goroutines of their own, which Close waits for within the same bound. A
+// goroutine still in the application's code then (the Handler, the state
+// handler, a Dialer or StreamOpener, a stream's or listener's Close, the
+// dual end point's allow, the logger or metrics) is abandoned: Close
+// returns without it, it ends when that code returns, and it delivers
+// nothing more. The Accept of an opener of [Accept] still waiting on the
+// application's listener is abandoned at once: it ends when the
+// application closes the listener. Abandoned counts them, and
+// AbandonedRunning those that have not ended yet.
 //
-// The last state change, to dnp3.StateDisconnected, is delivered by Close
-// after every earlier notice, unless the goroutine that delivers them was
-// abandoned: then it is not delivered.
+// The last state change, to dnp3.StateDisconnected, is delivered by the
+// goroutine that delivers every notice, after the earlier ones and within
+// the same bound; no state change follows it.
+//
+// Called from the Handler or the state handler, Close does not wait for
+// the goroutine it is called on: it waits until at most one goroutine of
+// the client is left, and counts that one as abandoned (it is its
+// caller's, or one it left because the caller is a Handler of another
+// client); that goroutine delivers the notices still waiting, the last
+// state change included, once the caller returns. Called from the logger
+// or metrics, it does not wait for the goroutine that calls them while
+// one is in progress, and counts it as abandoned likewise.
 func (c *Client) Close() error {
+	serving, observing := appframe.InServe(), appframe.InObserve()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return nil
 	}
+	deadline := time.Now().Add(c.opts.closeTimeout)
 	c.closed = true
 	ch := c.ch
-	c.mu.Unlock()
-	deadline := time.Now().Add(c.opts.closeTimeout)
-	close(c.closeCh)
-	if ch != nil {
-		ch.Close(nil)
+	// Under c.mu, which setState holds as it queues a state change: no
+	// change is queued after this one.
+	if c.state != dnp3.StateDisconnected {
+		c.state = dnp3.StateDisconnected
+		if c.opts.stateHandler != nil {
+			c.events.state(dnp3.StateDisconnected, nil)
+		}
 	}
-	c.dual.close()
-	self := c.events.gid.Load() == logx.GoID()
+	c.mu.Unlock()
+	close(c.closeCh)
+	// The stream and the dual end point's listener may be the
+	// application's: they are closed on goroutines Close waits for within
+	// its bound.
+	if ch != nil {
+		c.wg.Go(func() { ch.Close(nil) })
+	}
+	if c.dual != nil {
+		c.wg.Go(c.dual.close)
+	}
+	c.detached.Close()
 	keep := 0
-	if self {
+	if serving {
 		keep = 1
 	}
 	expired := time.NewTimer(time.Until(deadline))
 	n := c.wg.WaitUntil(keep, expired.C)
 	expired.Stop()
+	if n > 0 && !time.Now().Before(deadline) {
+		// The deadline passed: the dispatcher, if it is among those left,
+		// delivers nothing more.
+		c.events.stop()
+	}
 	if n > 0 {
 		c.abandoned.Add(int64(n))
 		c.log.Warn("close: goroutines abandoned in the application's code", "count", n, "timeout", c.opts.closeTimeout)
 	}
-	// The dispatcher has stopped, or Close runs on it: the last
-	// notification is delivered here, after every earlier one.
-	c.mu.Lock()
-	changed := c.state != dnp3.StateDisconnected
-	c.state = dnp3.StateDisconnected
-	c.mu.Unlock()
-	if changed && c.opts.stateHandler != nil && (n == 0 || self) {
-		// On the caller's goroutine: one that does not return normally is
-		// logged, as on the dispatcher's, and Close returns.
-		_ = logx.Run(c.log, "state handler", func() { c.opts.stateHandler(dnp3.StateDisconnected, nil) })
-	}
-	if c.lane.Close(max(time.Until(deadline), 0)) {
+	if c.lane.Close(max(time.Until(deadline), 0), observing) {
 		c.abandoned.Add(1)
 	}
 	return nil
@@ -593,8 +623,32 @@ func (c *Client) Close() error {
 
 // Abandoned returns the number of goroutines Close returned without:
 // they were still in the application's code at its deadline
-// (WithCloseTimeout). Each ends when that code returns.
+// (WithCloseTimeout), or Close was called on one of them, or they wait in
+// the Accept of an opener of [Accept]. Each ends when that code returns.
+// The count never decreases; AbandonedRunning counts those that have not
+// ended.
 func (c *Client) Abandoned() int { return int(c.abandoned.Load()) }
+
+// DecisionStats returns the counts of the calls of the client's decision
+// hook, the allow of WithDualEndpoint, since New (see WithDecisionTimeout);
+// zero without a dual end point. Since v1.24.0.
+func (c *Client) DecisionStats() dnp3.DecisionStats {
+	if c.dual == nil {
+		return dnp3.DecisionStats{}
+	}
+	return c.dual.hook.Stats()
+}
+
+// AbandonedRunning returns the number of goroutines that Close returned
+// without (Abandoned) that have not ended yet: they are still in the
+// application's code. Since v1.24.0.
+func (c *Client) AbandonedRunning() int {
+	n := c.wg.Left() + c.detached.Left()
+	if c.lane.Left() {
+		n++
+	}
+	return n
+}
 
 // Observations returns what became of the calls of the logger and
 // metrics: they are made on a goroutine of their own, never on one of the
@@ -640,11 +694,16 @@ func (c *Client) lockSend(ctx context.Context) error {
 
 func (c *Client) unlockSend() { <-c.proc.sendMu }
 
+// setState records s and queues the change for the state handler, under
+// c.mu: after Close, which queues the last change, it does nothing.
 func (c *Client) setState(s dnp3.State, err error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	changed := c.state != s
 	c.state = s
-	c.mu.Unlock()
 	if (changed || err != nil) && c.opts.stateHandler != nil {
 		c.events.state(s, err)
 	}

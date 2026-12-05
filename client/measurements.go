@@ -9,6 +9,7 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/appframe"
 	"github.com/otfabric/go-dnp3/internal/logx"
 )
 
@@ -61,8 +62,10 @@ type ResponseInfo struct {
 // A panic in the handler is recovered and logged; the client goes on.
 //
 // A handler may call [Client.Close]: Close does not wait for the
-// goroutine it is called on. A handler that does not return within
-// WithCloseTimeout of Close is abandoned and counted (Client.Abandoned).
+// goroutine it is called on, and counts it as abandoned until the handler
+// returns (Client.Abandoned, Client.AbandonedRunning). A handler that does
+// not return within WithCloseTimeout of Close is abandoned and counted
+// alike, and is handed nothing more.
 // While it has fallen 64 fragments behind, the responses to the
 // application's own requests are not handed to it (their Results have
 // them): the next fragment counts them in ResponseInfo.Missed.
@@ -189,9 +192,9 @@ type dispatcher struct {
 	// dispatcher was full: the next one carries the count
 	// (ResponseInfo.Missed).
 	missed int
-	// gid is the goroutine of run (logx.GoID): Close does not wait for
-	// it when it is called there.
-	gid atomic.Uint64
+	// stopped is set by a Close whose deadline passed: nothing more is
+	// delivered.
+	stopped atomic.Bool
 }
 
 type notice struct {
@@ -273,8 +276,14 @@ func (d *dispatcher) state(s dnp3.State, err error) {
 // notice in hand is lost, as after a panic, and the others are delivered
 // by a new goroutine, which the client's WaitGroup counts before this one
 // ends.
-func (d *dispatcher) run() {
-	d.gid.Store(logx.GoID())
+func (d *dispatcher) run() { appframe.Serve(d.serve) }
+
+// stop makes the dispatcher deliver nothing more.
+func (d *dispatcher) stop() { d.stopped.Store(true) }
+
+// serve is run, under the frame that tells a Close from the Handler or the
+// state handler (appframe.InServe).
+func (d *dispatcher) serve() {
 	defer d.c.wg.Done()
 	var rest []notice
 	returned := false
@@ -302,11 +311,13 @@ func (d *dispatcher) loop(rest *[]notice) {
 		d.queue = nil
 		d.mu.Unlock()
 		n := len(q)
-		for len(q) > 0 {
+		for len(q) > 0 && !d.stopped.Load() {
 			next := q[0]
 			q = q[1:]
 			*rest = q
-			d.deliver(next)
+			// Inside the application's code: Close called from the
+			// Handler or the state handler does not wait for it.
+			d.c.wg.App(func() { d.deliver(next) })
 		}
 		*rest = nil
 		return n
@@ -343,7 +354,9 @@ func (d *dispatcher) deliver(n notice) {
 	o := d.c.opts
 	if n.isState {
 		if o.stateHandler != nil {
-			o.stateHandler(n.state, n.err)
+			// One that does not return normally is logged as the state
+			// handler's.
+			_ = logx.Run(d.c.log, "state handler", func() { o.stateHandler(n.state, n.err) })
 		}
 		return
 	}
