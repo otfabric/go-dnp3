@@ -137,7 +137,10 @@ association, an accept or reconnect loop, a timer) and holding none of its
 locks. A method may call into the client or the server, and a request it
 makes is answered. One that blocks delays the observations after it, not
 the protocol: at most 1024 wait, one beyond is dropped and counted.
-Frames and fragments are copies, the method's to keep. `Close` waits for
+Their order relative to the `Handler` and the other handlers, which run on
+the protocol's goroutines, is not kept: a `Handler` may run before the
+metrics of the request it handles. Frames and fragments are copies, the
+method's to keep. `Close` waits for
 what waits for at most `WithCloseTimeout`; what is left then is discarded
 and counted, and an observation goroutine still in a method is abandoned
 and counted (`Abandoned`). `(*Client).Observations()` and
