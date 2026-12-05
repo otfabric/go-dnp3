@@ -127,7 +127,12 @@ type Channel struct {
 	reader   frameReader
 	datagram bool
 
-	wmu sync.Mutex // serializes writes
+	// wmu serializes writes: a writer holds it by a send, and waits for
+	// it only until the channel closes (acquireWrite).
+	wmu chan struct{}
+	// watchdog closes the channel when a write of a stream without write
+	// deadlines takes longer than WriteTimeout; guarded by wmu.
+	watchdog *time.Timer
 
 	mu       sync.Mutex
 	sessions map[key]*Session
@@ -150,6 +155,7 @@ func New(s Stream, cfg Config) *Channel {
 		sessions: make(map[key]*Session),
 		closing:  make(chan struct{}),
 		done:     make(chan struct{}),
+		wmu:      make(chan struct{}, 1),
 	}
 	if d, ok := s.(DatagramStream); ok {
 		c.reader, c.datagram = &datagramReader{s: d}, true
@@ -351,7 +357,7 @@ func (c *Channel) readFrames() {
 			c.cfg.Metrics.OnFrameReceived(c.cfg.Remote, &f, link.EncodedLen(len(f.Data)))
 		}
 		if c.cfg.Log.DebugEnabled() {
-			c.cfg.Log.Debug("frame received", "frame", f.String())
+			c.cfg.Log.Debug("frame received", "frame", logx.Frame(&f))
 		}
 		switch {
 		case f.Dest.Broadcast() || f.Dest == link.SelfAddress:
@@ -399,20 +405,30 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	c.wmu.Lock()
+	if !c.acquireWrite() {
+		return 0, c.closedErr()
+	}
 	returned := false
 	defer c.exitedWrite(&returned)
-	select {
-	case <-c.closing:
-		returned = true
-		c.wmu.Unlock()
-		return 0, c.closedErr()
-	default:
-	}
 	// A write that panics fails, as a failed write does, and is logged
 	// after the unlock (logx.Try). One that ends the goroutine
 	// (runtime.Goexit), which recover does not see, is handled by
 	// exitedWrite: wmu is unlocked and the channel closed.
+	//
+	// The stream may be the application's. One with write deadlines gets
+	// WriteTimeout as its deadline; for one without, a write that has not
+	// returned within WriteTimeout closes the channel, which closes the
+	// stream: the other writers do not wait for it, and Close never does.
+	var watchdog *time.Timer
+	if _, ok := c.stream.(writeDeadliner); !ok {
+		// One timer for the channel's writes, which wmu serializes.
+		if c.watchdog == nil {
+			c.watchdog = time.AfterFunc(c.cfg.WriteTimeout, c.writeTimedOut)
+		} else {
+			c.watchdog.Reset(c.cfg.WriteTimeout)
+		}
+		watchdog = c.watchdog
+	}
 	fail, err := logx.Try("Stream.Write", func() error {
 		if d, ok := c.stream.(writeDeadliner); ok {
 			_ = d.SetWriteDeadline(time.Now().Add(c.cfg.WriteTimeout))
@@ -420,8 +436,11 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		_, err := c.stream.Write(b)
 		return err
 	})
+	if watchdog != nil {
+		watchdog.Stop()
+	}
 	returned = true
-	c.wmu.Unlock()
+	<-c.wmu
 	c.cfg.Log.Report(fail)
 	if err != nil {
 		err = fmt.Errorf("%w: write: %w", dnp3.ErrConnectionLost, err)
@@ -429,9 +448,34 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		return 0, err
 	}
 	if c.cfg.Log.DebugEnabled() {
-		c.cfg.Log.Debug("frame sent", "frame", f.String())
+		c.cfg.Log.Debug("frame sent", "frame", logx.Frame(f))
 	}
 	return len(b), nil
+}
+
+// writeTimedOut closes the channel for a write of a stream without write
+// deadlines that has not returned within WriteTimeout.
+func (c *Channel) writeTimedOut() {
+	c.Close(fmt.Errorf("%w: write: %w: not done within %v", dnp3.ErrConnectionLost, dnp3.ErrTimeout, c.cfg.WriteTimeout))
+}
+
+// acquireWrite takes wmu, and reports false without it once the channel
+// is closing: a writer waits for another's write only while the channel
+// stands, which a write that takes longer than WriteTimeout ends.
+func (c *Channel) acquireWrite() bool {
+	select {
+	case c.wmu <- struct{}{}:
+	case <-c.closing:
+		return false
+	}
+	// Both may have been ready: a closing channel takes no write.
+	select {
+	case <-c.closing:
+		<-c.wmu
+		return false
+	default:
+		return true
+	}
 }
 
 // exitedWrite is deferred by write, with wmu held: when the application's
@@ -443,7 +487,7 @@ func (c *Channel) exitedWrite(returned *bool) {
 	if *returned {
 		return
 	}
-	c.wmu.Unlock()
+	<-c.wmu
 	c.cfg.Log.Error("callback ended its goroutine: channel closed", "callback", "Stream.Write", "error", dnp3.ErrCallbackExited)
 	c.Close(fmt.Errorf("%w: write: %w", dnp3.ErrConnectionLost, dnp3.ErrCallbackExited))
 }

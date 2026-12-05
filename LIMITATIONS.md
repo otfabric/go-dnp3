@@ -257,10 +257,20 @@ defines no coding for it.
   limit is dropped. An outstation that serves more masters names them with
   `WithMasters`, or raises the limit; `WithMaxAssociations(65520)` removes
   it.
-- **Close from a callback**: `client.Client.Close` waits for the `Handler`
-  and the state handler, and `server.Server.Close` (or `Group.Close`) for
-  the association goroutine a `server.Handler` runs on. A callback that
-  wants its station closed calls `go c.Close()`.
+- **Close and application code that does not return**: `Close` of a
+  client, server or `Group` waits for the goroutines that run application
+  code (`Handler`, state handler, `Dialer`, `StreamOpener`, logger,
+  metrics, `WithSecurityEvents`) for at most `WithCloseTimeout` (5 s by
+  default). One still in that code then is abandoned: `Close` returns
+  without it, `Abandoned` counts it, and it ends when the code returns.
+  `Close` called from such code does not wait for its own goroutine.
+- **Observation goroutine**: the logger, metrics and `WithSecurityEvents`
+  of a client or server share one goroutine; at most 1024 calls wait, one
+  beyond is dropped and counted (`Observations`).
+- **Writes without deadlines**: a stream that has no `SetWriteDeadline`
+  (a serial port, an `io.ReadWriteCloser` of the application) whose
+  `Write` has not returned within the channel's write timeout (10 s) is
+  closed, ending the channel; the other writers on it do not wait longer.
 - **Frames for another address are dropped**: a master hears only frames
   sent to its own address (`client.WithAddresses`). An outstation whose
   unsolicited responses go to a configured destination address (some

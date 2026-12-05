@@ -128,134 +128,205 @@ func (l *Logger) rescueCall(callback string) {
 
 // Metrics returns m with every callback guarded: one that does not return
 // normally is logged through l with its stack, and the protocol goes on as
-// if it had returned. A nil m stays nil.
-func Metrics(m dnp3.Metrics, l *Logger) dnp3.Metrics {
+// if it had returned. The callbacks are made through q (Lane): frames and
+// fragments are copied first. A nil m stays nil.
+func Metrics(m dnp3.Metrics, l *Logger, q *Lane) dnp3.Metrics {
 	if m == nil {
 		return nil
 	}
-	return metrics{m: m, l: l}
+	return metrics{m: m, l: l, q: q}
 }
 
 type metrics struct {
 	m dnp3.Metrics
 	l *Logger
+	q *Lane
+}
+
+// frame returns f, or a copy of it when the call is delivered later: the
+// caller may reuse f and its data once the call returns.
+func (g metrics) frame(f *link.Frame) *link.Frame {
+	if f == nil || g.q == nil {
+		return f
+	}
+	c := *f
+	c.Data = append([]byte(nil), f.Data...)
+	return &c
+}
+
+// fragment returns a function that gives f, or a copy of it when the call
+// is delivered later: the copy is decoded from f's encoding now, so that
+// neither the caller nor the metrics see the other's changes. A fragment
+// that cannot be encoded is given without its headers.
+func (g metrics) fragment(f *app.Fragment) func() *app.Fragment {
+	if f == nil || g.q == nil {
+		return func() *app.Fragment { return f }
+	}
+	b, err := f.Encode()
+	var c *app.Fragment
+	if err == nil {
+		c, err = app.Decode(b)
+	}
+	if err != nil {
+		c = &app.Fragment{Control: f.Control, Function: f.Function, IIN: f.IIN}
+	}
+	return func() *app.Fragment { return c }
 }
 
 func (g metrics) OnConnect(remote net.Addr) {
-	defer g.l.rescueCall("Metrics.OnConnect")
-	g.m.OnConnect(remote)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnConnect")
+		g.m.OnConnect(remote)
+	})
 }
 
 func (g metrics) OnDisconnect(remote net.Addr, err error) {
-	defer g.l.rescueCall("Metrics.OnDisconnect")
-	g.m.OnDisconnect(remote, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnDisconnect")
+		g.m.OnDisconnect(remote, err)
+	})
 }
 
 func (g metrics) OnFrameSent(remote net.Addr, f *link.Frame, size int) {
-	defer g.l.rescueCall("Metrics.OnFrameSent")
-	g.m.OnFrameSent(remote, f, size)
+	f = g.frame(f)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnFrameSent")
+		g.m.OnFrameSent(remote, f, size)
+	})
 }
 
 func (g metrics) OnFrameReceived(remote net.Addr, f *link.Frame, size int) {
-	defer g.l.rescueCall("Metrics.OnFrameReceived")
-	g.m.OnFrameReceived(remote, f, size)
+	f = g.frame(f)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnFrameReceived")
+		g.m.OnFrameReceived(remote, f, size)
+	})
 }
 
 func (g metrics) OnFramingError(remote net.Addr, err error) {
-	defer g.l.rescueCall("Metrics.OnFramingError")
-	g.m.OnFramingError(remote, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnFramingError")
+		g.m.OnFramingError(remote, err)
+	})
 }
 
 func (g metrics) OnFragmentSent(remote net.Addr, f *app.Fragment, size int) {
-	defer g.l.rescueCall("Metrics.OnFragmentSent")
-	g.m.OnFragmentSent(remote, f, size)
+	c := g.fragment(f)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnFragmentSent")
+		g.m.OnFragmentSent(remote, c(), size)
+	})
 }
 
 func (g metrics) OnFragmentReceived(remote net.Addr, f *app.Fragment, size int) {
-	defer g.l.rescueCall("Metrics.OnFragmentReceived")
-	g.m.OnFragmentReceived(remote, f, size)
+	c := g.fragment(f)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnFragmentReceived")
+		g.m.OnFragmentReceived(remote, c(), size)
+	})
 }
 
 func (g metrics) OnDecodeError(remote net.Addr, err error) {
-	defer g.l.rescueCall("Metrics.OnDecodeError")
-	g.m.OnDecodeError(remote, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("Metrics.OnDecodeError")
+		g.m.OnDecodeError(remote, err)
+	})
 }
 
 // RequestMetrics is Metrics for a dnp3.RequestMetrics.
-func RequestMetrics(m dnp3.RequestMetrics, l *Logger) dnp3.RequestMetrics {
+func RequestMetrics(m dnp3.RequestMetrics, l *Logger, q *Lane) dnp3.RequestMetrics {
 	if m == nil {
 		return nil
 	}
-	return requestMetrics{m: m, l: l}
+	return requestMetrics{m: m, l: l, q: q}
 }
 
 type requestMetrics struct {
 	m dnp3.RequestMetrics
 	l *Logger
+	q *Lane
 }
 
 func (g requestMetrics) OnRequest(remote net.Addr, outstation uint16, fc app.FunctionCode) {
-	defer g.l.rescueCall("RequestMetrics.OnRequest")
-	g.m.OnRequest(remote, outstation, fc)
+	g.q.Add(func() {
+		defer g.l.rescueCall("RequestMetrics.OnRequest")
+		g.m.OnRequest(remote, outstation, fc)
+	})
 }
 
 func (g requestMetrics) OnRequestDone(remote net.Addr, outstation uint16, fc app.FunctionCode, d time.Duration, err error) {
-	defer g.l.rescueCall("RequestMetrics.OnRequestDone")
-	g.m.OnRequestDone(remote, outstation, fc, d, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("RequestMetrics.OnRequestDone")
+		g.m.OnRequestDone(remote, outstation, fc, d, err)
+	})
 }
 
 func (g requestMetrics) OnRetry(remote net.Addr, outstation uint16, fc app.FunctionCode, attempt int, err error) {
-	defer g.l.rescueCall("RequestMetrics.OnRetry")
-	g.m.OnRetry(remote, outstation, fc, attempt, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("RequestMetrics.OnRetry")
+		g.m.OnRetry(remote, outstation, fc, attempt, err)
+	})
 }
 
 // ClientMetrics is Metrics for a dnp3.ClientMetrics.
-func ClientMetrics(m dnp3.ClientMetrics, l *Logger) dnp3.ClientMetrics {
+func ClientMetrics(m dnp3.ClientMetrics, l *Logger, q *Lane) dnp3.ClientMetrics {
 	if m == nil {
 		return nil
 	}
-	return clientMetrics{m: m, l: l}
+	return clientMetrics{m: m, l: l, q: q}
 }
 
 type clientMetrics struct {
 	m dnp3.ClientMetrics
 	l *Logger
+	q *Lane
 }
 
 func (g clientMetrics) OnTaskDropped(name string) {
-	defer g.l.rescueCall("ClientMetrics.OnTaskDropped")
-	g.m.OnTaskDropped(name)
+	g.q.Add(func() {
+		defer g.l.rescueCall("ClientMetrics.OnTaskDropped")
+		g.m.OnTaskDropped(name)
+	})
 }
 
 func (g clientMetrics) OnLateResponse(remote net.Addr, fc app.FunctionCode) {
-	defer g.l.rescueCall("ClientMetrics.OnLateResponse")
-	g.m.OnLateResponse(remote, fc)
+	g.q.Add(func() {
+		defer g.l.rescueCall("ClientMetrics.OnLateResponse")
+		g.m.OnLateResponse(remote, fc)
+	})
 }
 
 // ServerMetrics is Metrics for a dnp3.ServerMetrics.
-func ServerMetrics(m dnp3.ServerMetrics, l *Logger) dnp3.ServerMetrics {
+func ServerMetrics(m dnp3.ServerMetrics, l *Logger, q *Lane) dnp3.ServerMetrics {
 	if m == nil {
 		return nil
 	}
-	return serverMetrics{m: m, l: l}
+	return serverMetrics{m: m, l: l, q: q}
 }
 
 type serverMetrics struct {
 	m dnp3.ServerMetrics
 	l *Logger
+	q *Lane
 }
 
 func (g serverMetrics) OnHandled(remote net.Addr, fc app.FunctionCode, d time.Duration) {
-	defer g.l.rescueCall("ServerMetrics.OnHandled")
-	g.m.OnHandled(remote, fc, d)
+	g.q.Add(func() {
+		defer g.l.rescueCall("ServerMetrics.OnHandled")
+		g.m.OnHandled(remote, fc, d)
+	})
 }
 
 func (g serverMetrics) OnEventsDiscarded(class int, n int) {
-	defer g.l.rescueCall("ServerMetrics.OnEventsDiscarded")
-	g.m.OnEventsDiscarded(class, n)
+	g.q.Add(func() {
+		defer g.l.rescueCall("ServerMetrics.OnEventsDiscarded")
+		g.m.OnEventsDiscarded(class, n)
+	})
 }
 
 func (g serverMetrics) OnUnsolicited(remote net.Addr, events int, err error) {
-	defer g.l.rescueCall("ServerMetrics.OnUnsolicited")
-	g.m.OnUnsolicited(remote, events, err)
+	g.q.Add(func() {
+		defer g.l.rescueCall("ServerMetrics.OnUnsolicited")
+		g.m.OnUnsolicited(remote, events, err)
+	})
 }

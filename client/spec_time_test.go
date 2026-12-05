@@ -75,6 +75,7 @@ func TestSpec10_3_4_1_UnconfirmedUserData(t *testing.T) {
 	if _, err := c.IntegrityPoll(ctx); err != nil {
 		t.Fatal(err)
 	}
+	c.lane.Settle()
 	ud := m.userData()
 	for fc, n := range map[app.FunctionCode]int{app.FuncRecordCurrentTime: 1, app.FuncDelayMeasure: 2, app.FuncWrite: 3} {
 		if got := ud[fc]; len(got) != n || slices.ContainsFunc(got, func(f link.Function) bool { return f != link.PrimaryUnconfirmedUserData }) {

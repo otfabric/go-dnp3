@@ -146,18 +146,28 @@ func TestRoles(t *testing.T) {
 	}
 
 	var refused, permitted, set, removed int
-	for _, e := range events() {
-		switch {
-		case e.Kind == server.EventRoleDecision && e.Err != nil:
-			refused++
-		case e.Kind == server.EventRoleDecision:
-			permitted++
-		case e.Kind == server.EventUserSet:
-			set++
-		case e.Kind == server.EventUserRemoved:
-			removed++
+	count := func() {
+		refused, permitted, set, removed = 0, 0, 0, 0
+		for _, e := range events() {
+			switch {
+			case e.Kind == server.EventRoleDecision && e.Err != nil:
+				refused++
+			case e.Kind == server.EventRoleDecision:
+				permitted++
+			case e.Kind == server.EventUserSet:
+				set++
+			case e.Kind == server.EventUserRemoved:
+				removed++
+			}
 		}
 	}
+	// The events are delivered off the outstation's goroutines: wait for
+	// those of the requests above.
+	waitUntil(t, "the role events", func() bool {
+		count()
+		return refused >= 4 && permitted >= 2 && set >= 1 && removed >= 1
+	})
+	count()
 	if refused < 4 || permitted < 2 || set != 1 || removed != 1 {
 		t.Fatalf("events: %d refused, %d permitted, %d set, %d removed", refused, permitted, set, removed)
 	}

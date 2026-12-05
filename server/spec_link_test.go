@@ -575,6 +575,7 @@ func TestSpec13_2_3_2_3_ServerDatagrams(t *testing.T) {
 	p.linkStatus(10)
 	p.write(rls(10))
 	p.linkStatus(10)
+	s.lane.Settle()
 	if met.n.Load() != 1 {
 		t.Fatalf("%d framing errors, want 1", met.n.Load())
 	}

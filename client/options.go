@@ -161,6 +161,7 @@ type options struct {
 	local, remote    link.Address
 	handler          Handler
 	stateHandler     func(dnp3.State, error)
+	closeTimeout     time.Duration
 	logger           dnp3.Logger
 	metrics          dnp3.Metrics
 	dialer           Dialer
@@ -207,6 +208,26 @@ func defaultOptions() options {
 		queueLimit:       64,
 		keyChange:        15 * time.Minute,
 		keyChangeCount:   DefaultKeyChangeCount,
+		closeTimeout:     DefaultCloseTimeout,
+	}
+}
+
+// DefaultCloseTimeout is the time of WithCloseTimeout by default.
+const DefaultCloseTimeout = 5 * time.Second
+
+// WithCloseTimeout sets how long Close waits at most for the goroutines
+// of the client that run the application's code: the one that delivers to
+// the Handler and the state handler, the one that reconnects (Dialer,
+// StreamOpener), and the one that calls the logger and metrics. One still
+// in that code then is abandoned and counted (Client.Abandoned). d must be
+// positive; the default is DefaultCloseTimeout.
+func WithCloseTimeout(d time.Duration) Option {
+	return func(o *options) error {
+		if d <= 0 {
+			return invalidOption("close timeout %v not positive", d)
+		}
+		o.closeTimeout = d
+		return nil
 	}
 }
 
@@ -236,8 +257,9 @@ func WithHandler(h Handler) Option {
 // state, with the error that caused it (nil when the application closed
 // the client). It runs on the goroutine of the [Handler], in order with
 // the measurements, where a panic in it is recovered and logged; the last
-// call, made by Close, runs on Close's goroutine. Like the Handler it must
-// not call Close itself: call go c.Close() instead.
+// call, made by Close, runs on Close's goroutine. Changes that follow each
+// other while the handler has not taken the first are delivered as one:
+// the latest state with its error. It may call Close.
 func WithStateHandler(f func(state dnp3.State, err error)) Option {
 	return func(o *options) error { o.stateHandler = f; return nil }
 }

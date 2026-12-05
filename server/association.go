@@ -39,6 +39,18 @@ type association struct {
 	// session (use): at most one at a time.
 	watchers atomic.Int32
 
+	// gid is the goroutine of run (logx.GoID): Close does not wait for
+	// it when it is called there.
+	gid atomic.Uint64
+	// restartPending is Server.Restart for the association: done by run
+	// before it handles anything else (wake).
+	restartPending atomic.Bool
+	// attachMu guards attaching, the sessions of attach that run has not
+	// taken yet, in order. attach does not wait for run: it is called on
+	// a channel's reader, which may serve other masters.
+	attachMu  sync.Mutex
+	attaching []*channel.Session
+
 	// Owned by run.
 	sess *channel.Session
 	// unwatch ends the watcher of sess when it stops being the current
@@ -224,9 +236,29 @@ func (a *association) close() {
 	a.once.Do(func() { close(a.done) })
 }
 
-// attach makes sess the session the association answers on.
+// attach makes sess the session the association answers on. It does not
+// wait for the association: run takes sess (take) before it handles
+// anything else, a fragment of sess included.
 func (a *association) attach(sess *channel.Session) {
-	a.post(func() { a.take(sess) })
+	a.attachMu.Lock()
+	a.attaching = append(a.attaching, sess)
+	a.attachMu.Unlock()
+	a.wake()
+}
+
+// pending does, on run, what attach and Server.Restart left to do, in
+// that order.
+func (a *association) pending() {
+	a.attachMu.Lock()
+	sessions := a.attaching
+	a.attaching = nil
+	a.attachMu.Unlock()
+	for _, sess := range sessions {
+		a.take(sess)
+	}
+	if a.restartPending.CompareAndSwap(true, false) {
+		a.restart()
+	}
 }
 
 // take makes sess the session the association answers on, unless the
@@ -428,6 +460,7 @@ func (a *association) detach() {
 func (a *association) receive(sess *channel.Session, frag []byte, dest link.Address) {
 	in := inbound{sess: sess, frag: frag, dest: dest, at: time.Now()}
 	a.post(func() {
+		a.pending()
 		switch {
 		case in.sess == a.sess:
 			a.handle(in)
@@ -463,6 +496,7 @@ func (a *association) restart() {
 }
 
 func (a *association) run() {
+	a.gid.Store(logx.GoID())
 	defer a.srv.wg.Done()
 	returned := false
 	defer a.exited(&returned)
@@ -491,6 +525,7 @@ func (a *association) exited(returned *bool) {
 
 func (a *association) loop() {
 	for {
+		a.safely(a.pending)
 		a.maybeUnsolicited()
 		a.arm()
 		select {
@@ -714,7 +749,7 @@ func (a *association) handle(in inbound) {
 		m.OnFragmentReceived(a.remote(), req, len(in.frag))
 	}
 	if a.log.DebugEnabled() {
-		a.log.Debug("request received", "fragment", req.String())
+		a.log.Debug("request received", "fragment", logx.Fragment(req))
 	}
 	if req.Function.IsResponse() {
 		a.log.Debug("response function sent to an outstation ignored", "function", req.Function.String())
@@ -1093,11 +1128,11 @@ func (a *association) send(f *app.Fragment) []byte {
 	data, err := f.Encode()
 	if err != nil {
 		// A bug: everything the outstation sends is built to encode.
-		a.log.Error("response does not encode", "fragment", f.String(), "error", err)
+		a.log.Error("response does not encode", "fragment", logx.Fragment(f), "error", err)
 		return nil
 	}
 	if a.log.DebugEnabled() {
-		a.log.Debug("response sent", "fragment", f.String())
+		a.log.Debug("response sent", "fragment", logx.Fragment(f))
 	}
 	if m := a.srv.opts.metrics; m != nil {
 		m.OnFragmentSent(a.remote(), f, len(data))

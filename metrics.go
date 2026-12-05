@@ -13,24 +13,20 @@ import (
 // Metrics is an optional callback interface for observing the channels and
 // the traffic of a client or a server. A nil Metrics disables collection.
 //
-// The methods are called synchronously on the protocol path, possibly from
-// several goroutines at once; implementations must be safe for concurrent
-// use and must not block (increment a counter, send on a buffered
-// channel). Frames and fragments passed to them must not be retained or
-// modified. A method that does not return normally is logged with its
-// stack, at error level, and the protocol goes on as if it had returned.
+// The client or the server calls the methods on a goroutine of its own,
+// with its log entries, one call at a time and in the order the protocol
+// made them: never on a goroutine of the protocol (a channel's reader, a
+// session, an association, an accept or reconnect loop, a timer), and
+// holding none of its locks, so they may call into the client or the
+// server, and a request they make is answered. A method that blocks
+// delays the calls after it, not the protocol; at most a fixed number of
+// calls wait, one beyond is dropped and counted (Observations of the
+// client or server). The frames and fragments they get are copies, theirs
+// to keep. A method that does not return normally is logged with its
+// stack, at error level, and the calls after it are made.
 //
-// The library calls them with none of its locks held: a client's methods
-// after it released its turn, its send lock and the session's, so they may
-// call into the client or the server. A method still runs on a goroutine
-// of the protocol, and holds it while it runs: OnFragmentReceived,
-// OnDecodeError, and the OnFrameSent and OnFragmentSent of a confirmation,
-// run on the goroutine that delivers the client's responses, so a request
-// they make waits for its response in vain and ends with its context or
-// ErrTimeout; start such a request on a goroutine of your own.
-// OnDisconnect may call CloseConnections; a Close of the client or of the
-// server that owns the connection waits for the goroutine that reports it
-// when that is the connection's reader, so call go Close() there.
+// Close waits for the calls that wait for at most its WithCloseTimeout;
+// those left then are not made, and counted as discarded.
 //
 // Embed [NopMetrics] to implement only the callbacks you need and to stay
 // compatible when methods are added.

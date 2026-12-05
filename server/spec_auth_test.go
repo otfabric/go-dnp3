@@ -579,10 +579,12 @@ func TestSpec7_6_1_4_6_MaxKeyStatusRequests(t *testing.T) {
 	for seq := range uint8(2) {
 		m.keyStatus(seq, 1)
 	}
+	m.srv.lane.Settle()
 	if strings.Contains(logs.String(), "max session key status requests exceeded") {
 		t.Fatal("alert within the maximum")
 	}
 	m.keyStatus(2, 1) // answered all the same
+	m.srv.lane.Settle()
 	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "max session key status requests exceeded") {
 		t.Fatalf("no alert past the maximum: %s", logs.String())
 	}

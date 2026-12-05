@@ -69,10 +69,11 @@ type Command struct {
 // support a point returns app.StatusNotSupported; the response then also
 // sets IIN2.2 (PARAMETER_ERROR).
 //
-// A handler, and every optional handler interface, must not call
-// [Server.Close] itself: Close waits for the association goroutine the
-// handler runs on. Call it from another goroutine (go srv.Close()); ctx
-// is canceled when the server closes.
+// A handler, and every optional handler interface, may call
+// [Server.Close]: Close does not wait for the association goroutine it is
+// called on. ctx is canceled when the server closes; a handler that does
+// not return within WithCloseTimeout of Close is abandoned and counted
+// (Server.Abandoned).
 type Handler interface {
 	// Select checks whether the control could be executed now, without
 	// executing it.

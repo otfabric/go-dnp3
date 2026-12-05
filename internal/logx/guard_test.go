@@ -212,14 +212,14 @@ func (m *allMetrics) OnUnsolicited(net.Addr, int, error) { m.did("ServerMetrics.
 // application's; one that does not return normally is logged, naming it,
 // and the caller goes on. Nil metrics stay nil.
 func TestGuardedMetrics(t *testing.T) {
-	if Metrics(nil, nil) != nil || RequestMetrics(nil, nil) != nil || ClientMetrics(nil, nil) != nil || ServerMetrics(nil, nil) != nil {
+	if Metrics(nil, nil, nil) != nil || RequestMetrics(nil, nil, nil) != nil || ClientMetrics(nil, nil, nil) != nil || ServerMetrics(nil, nil, nil) != nil {
 		t.Fatal("nil metrics are not nil once guarded")
 	}
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			l, buf := recorded()
 			m := &allMetrics{fail: fail}
-			mm, rm, cm, sm := Metrics(m, l), RequestMetrics(m, l), ClientMetrics(m, l), ServerMetrics(m, l)
+			mm, rm, cm, sm := Metrics(m, l, nil), RequestMetrics(m, l, nil), ClientMetrics(m, l, nil), ServerMetrics(m, l, nil)
 			for _, c := range metricsCalls {
 				buf.Reset()
 				c.call(mm, rm, cm, sm)
@@ -320,4 +320,43 @@ func TestLoggerThatDoesNotReturnNormally(t *testing.T) {
 	f.works["Errorf"] = false
 	l.Error("e")
 	l.Info("i")
+}
+
+// fragmentMetrics keeps the fragments of OnFragmentSent.
+type fragmentMetrics struct {
+	dnp3.Metrics
+	got []*app.Fragment
+}
+
+func (m *fragmentMetrics) OnFragmentSent(_ net.Addr, f *app.Fragment, _ int) {
+	m.got = append(m.got, f)
+}
+
+// TestMetricsGetACopy: metrics delivered on a lane get a copy of the
+// fragment, which the caller's later changes do not reach; one that
+// cannot be encoded is given without its headers.
+func TestMetricsGetACopy(t *testing.T) {
+	q := NewLane()
+	m := &fragmentMetrics{}
+	mm := Metrics(m, nil, q)
+	good := &app.Fragment{Control: app.Control{FIR: true, FIN: true}, Function: app.FuncRead,
+		Headers: []app.Header{app.AllObjects(app.G60V1)}}
+	bad := &app.Fragment{Control: app.Control{FIR: true, FIN: true}, Function: app.FuncRead,
+		Headers: []app.Header{{GV: app.G60V1, Qualifier: app.Qualifier(0x99)}}}
+	if _, err := bad.Encode(); err == nil {
+		t.Fatal("the unencodable fragment encodes")
+	}
+	mm.OnFragmentSent(nil, good, 2)
+	mm.OnFragmentSent(nil, bad, 2)
+	good.Headers[0].GV = app.G60V2
+	q.Settle()
+	if len(m.got) != 2 {
+		t.Fatalf("%d calls, want 2", len(m.got))
+	}
+	if m.got[0] == good || len(m.got[0].Headers) != 1 || m.got[0].Headers[0].GV != app.G60V1 {
+		t.Fatalf("the metrics got %v, want a copy as sent", m.got[0])
+	}
+	if b := m.got[1]; b == bad || len(b.Headers) != 0 || b.Function != app.FuncRead || b.Control != bad.Control {
+		t.Fatalf("the metrics got %v, want the fragment without its headers", b)
+	}
 }

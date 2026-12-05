@@ -92,6 +92,7 @@ func TestClientMetricsTaskDropped(t *testing.T) {
 	c.enqueue(context.Background(), task{name: "event-poll", run: nop})
 	c.enqueue(context.Background(), task{name: "time-sync", run: nop})
 	close(release)
+	c.lane.Settle()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !slices.Equal(m.dropped, []string{"event-poll", "time-sync"}) {
@@ -149,6 +150,7 @@ func TestClientMetricsTaskDroppedCallsBack(t *testing.T) {
 		c.enqueue(context.Background(), task{name: fmt.Sprintf("queued-%d", i), run: nop})
 	}
 	c.enqueue(context.Background(), task{name: "event-poll", run: nop}) // dropped: the hook runs
+	c.lane.Settle()
 	select {
 	case ok := <-m.returned:
 		if !ok {
@@ -208,6 +210,7 @@ func TestClientMetricsLateResponse(t *testing.T) {
 		if _, err := c.Read(testCtx(t), app.ClassHeaders(1)...); err != nil {
 			t.Fatal(err)
 		}
+		c.lane.Settle()
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if len(m.late) != 3 {

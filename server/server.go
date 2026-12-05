@@ -18,6 +18,7 @@ import (
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/internal/channel"
 	"github.com/otfabric/go-dnp3/internal/logx"
+	"github.com/otfabric/go-dnp3/internal/workers"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -67,7 +68,16 @@ type Server struct {
 	// connections.
 	closeCtx    context.Context
 	cancelClose context.CancelFunc
-	wg          sync.WaitGroup
+	wg          workers.Group
+	// lane delivers the calls of the application's logger, metrics and
+	// WithSecurityEvents, off the outstation's goroutines.
+	lane *logx.Lane
+	// abandoned counts the goroutines Close returned without: still in
+	// the application's code at its deadline.
+	abandoned atomic.Int64
+	// pubMu orders publish: a commit takes it before it unlocks the
+	// database, so every association gets the events in commit order.
+	pubMu sync.Mutex
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the logger and WithSecurityEvents, off those loops.
 	accepts *acceptReports
@@ -86,10 +96,12 @@ func New(opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	lane := logx.NewLane()
 	s := &Server{
 		opts:      o,
 		clock:     newClock(),
-		log:       logx.New(o.logger, "server", "outstation", o.address),
+		lane:      lane,
+		log:       logx.New(o.logger, "server", "outstation", o.address).On(lane),
 		freezes:   make(map[string]*scheduledFreeze),
 		assocs:    make(map[link.Address]*association),
 		channels:  make(map[*channel.Channel]struct{}),
@@ -107,13 +119,13 @@ func New(opts ...Option) (*Server, error) {
 	// The application's metrics are called guarded: a callback that does
 	// not return normally is logged, and the outstation goes on.
 	sm, _ := o.metrics.(dnp3.ServerMetrics)
-	s.sm = logx.ServerMetrics(sm, s.log)
+	s.sm = logx.ServerMetrics(sm, s.log, lane)
 	if o.metrics != nil {
 		// A wrapper around the application's Metrics that does not forward
 		// dnp3.ServerMetrics hides it: say which was found.
 		s.log.Debug("metrics configured", "server_metrics", sm != nil)
 	}
-	s.opts.metrics = logx.Metrics(o.metrics, s.log)
+	s.opts.metrics = logx.Metrics(o.metrics, s.log, lane)
 	s.db = newDatabase(s)
 	for _, m := range o.masters {
 		s.association(m)
@@ -158,10 +170,14 @@ func (s *Server) indications() app.IIN {
 // synchronization (IIN1.4). Points get the classes they were added with
 // again, undoing ASSIGN_CLASS (IEEE 1815-2012 4.4.14, p. 63); deadbands
 // written by a master are kept.
+//
+// Restart does not wait for the associations: each restarts on its own
+// goroutine, before it handles anything else.
 func (s *Server) Restart() {
 	s.db.revertClasses()
 	for _, a := range s.associations() {
-		a.post(func() { a.restart() })
+		a.restartPending.Store(true)
+		a.wake()
 	}
 }
 
@@ -225,8 +241,18 @@ func (s *Server) masterAllowed(m link.Address) bool {
 	return slices.Contains(s.opts.masters, m)
 }
 
-// publish hands new events to every association.
+// publish hands new events to every association, in the order of the
+// commits: see publishLocked.
 func (s *Server) publish(evs []event) {
+	s.pubMu.Lock()
+	defer s.pubMu.Unlock()
+	s.publishLocked(evs)
+}
+
+// publishLocked is publish for a caller that holds s.pubMu, which a
+// commit takes before it unlocks the database: the events of two commits
+// reach every association in the order of the commits.
+func (s *Server) publishLocked(evs []event) {
 	for _, a := range s.associations() {
 		discarded := a.events.add(evs)
 		for c := 1; c <= 3; c++ {
@@ -680,8 +706,14 @@ func (s *Server) CloseConnections() {
 
 // Close stops the listeners, closes every connection, ends the TLS
 // handshakes in progress and stops the associations. It waits for their
-// goroutines to end, so it must not be called from a [Handler] method,
-// which runs on an association goroutine: call go srv.Close() there.
+// goroutines to end, and for the calls of the logger, metrics and
+// WithSecurityEvents that wait to be made, for at most the time of
+// WithCloseTimeout. A goroutine still in the application's code then, a
+// [Handler] method or one of those calls, is abandoned: Close returns
+// without it, it ends when that code returns, and it serves nothing more.
+// Abandoned counts them; the calls not made are counted as discarded
+// (Observations). Called from a Handler method or one of those calls,
+// Close does not wait for the goroutine it is called on.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -715,17 +747,60 @@ func (s *Server) Close() error {
 	// Deferred, so that it runs also when a listener's Close ends the
 	// goroutine (runtime.Goexit): the connections and associations stop
 	// and Close waits for them before the goroutine ends.
+	deadline := time.Now().Add(s.opts.closeTimeout)
 	defer func() {
+		expired := time.NewTimer(time.Until(deadline))
+		defer expired.Stop()
 		for _, ch := range chans {
 			ch.Close(nil)
 		}
+		self := 0
+		id := logx.GoID()
 		for _, a := range assocs {
 			a.close()
+			if a.gid.Load() == id {
+				self = 1
+			}
 		}
-		s.wg.Wait()
+		if n := s.wg.WaitUntil(self, expired.C); n > 0 {
+			s.abandoned.Add(int64(n))
+			s.log.Warn("close: goroutines abandoned in the application's code", "count", n, "timeout", s.opts.closeTimeout)
+		}
+		if s.lane.Close(max(time.Until(deadline), 0)) {
+			s.abandoned.Add(1)
+		}
 	}()
 	closeListeners(s.log, listeners)
 	return nil
+}
+
+// runsOn reports whether goroutine id is one of the server's that run
+// the application's code: an association's or its lane's.
+func (s *Server) runsOn(id uint64) bool {
+	if s.lane.Runs(id) {
+		return true
+	}
+	for _, a := range s.associations() {
+		if a.gid.Load() == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Abandoned returns the number of goroutines Close returned without:
+// they were still in the application's code at its deadline
+// (WithCloseTimeout). Each ends when that code returns.
+func (s *Server) Abandoned() int { return int(s.abandoned.Load()) }
+
+// Observations returns what became of the calls of the logger, metrics
+// and WithSecurityEvents: they are made on a goroutine of their own, never
+// on one of the outstation's.
+func (s *Server) Observations() dnp3.Observations { return observations(s.lane) }
+
+func observations(l *logx.Lane) dnp3.Observations {
+	st := l.Stats()
+	return dnp3.Observations{Delivered: st.Delivered, Dropped: st.Dropped, Discarded: st.Discarded}
 }
 
 // closeListeners closes ls, which may be the application's listeners. A

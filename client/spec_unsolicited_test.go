@@ -3,9 +3,11 @@
 package client
 
 import (
+	"context"
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,24 +210,11 @@ func TestSpec4_2_2_4_4_UNSContradiction(t *testing.T) {
 	}
 }
 
-// holdMetrics holds the client's handling of the first unsolicited
-// response until release is closed, and reports when the application
-// starts a READ.
+// holdMetrics notes the client's READ request.
 type holdMetrics struct {
 	dnp3.NopMetrics
-	once, read sync.Once
-	held       chan struct{}
-	release    chan struct{}
-	reading    chan struct{}
-}
-
-func (m *holdMetrics) OnFragmentReceived(_ net.Addr, f *app.Fragment, _ int) {
-	if f.Function == app.FuncUnsolicitedResponse {
-		m.once.Do(func() {
-			close(m.held)
-			<-m.release
-		})
-	}
+	read    sync.Once
+	reading chan struct{}
 }
 
 func (m *holdMetrics) OnRequest(_ net.Addr, _ uint16, fc app.FunctionCode) {
@@ -237,6 +226,36 @@ func (m *holdMetrics) OnRequest(_ net.Addr, _ uint16, fc app.FunctionCode) {
 func (*holdMetrics) OnRequestDone(net.Addr, uint16, app.FunctionCode, time.Duration, error) {}
 func (*holdMetrics) OnRetry(net.Addr, uint16, app.FunctionCode, int, error)                 {}
 
+// holdDialer dials connections whose first write after armed waits until
+// release: the client's confirmation of an unsolicited response, held
+// while it is being sent.
+type holdDialer struct {
+	armed   atomic.Bool
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (d *holdDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return holdConn{Conn: c, d: d}, nil
+}
+
+type holdConn struct {
+	net.Conn
+	d *holdDialer
+}
+
+func (c holdConn) Write(b []byte) (int, error) {
+	if c.d.armed.CompareAndSwap(true, false) {
+		close(c.d.held)
+		<-c.d.release
+	}
+	return c.Conn.Write(b)
+}
+
 // TestSpec4_3_Rule13_UnsolicitedConfirmBeforeRequest: clause 4.3 Rule 13
 // (p. 39): a master that receives a fragment with CON "shall respond with
 // an Application Layer confirm message before sending any other request
@@ -245,18 +264,20 @@ func (*holdMetrics) OnRetry(net.Addr, uint16, app.FunctionCode, int, error)     
 // application makes while the client handles an unsolicited response
 // waits for its confirmation (MASTER-18).
 func TestSpec4_3_Rule13_UnsolicitedConfirmBeforeRequest(t *testing.T) {
-	m := &holdMetrics{held: make(chan struct{}), release: make(chan struct{}), reading: make(chan struct{})}
+	m := &holdMetrics{reading: make(chan struct{})}
+	d := &holdDialer{held: make(chan struct{}), release: make(chan struct{})}
 	o := newSpecOutstation(t, func(req specFrag) [][]byte { return [][]byte{empty(req, 0)} })
-	c := specDial(t, o, append(specQuiet, WithMetrics(m))...)
+	c := specDial(t, o, append(specQuiet, WithMetrics(m), WithDialer(d))...)
+	d.armed.Store(true)
 	o.push(t, uns(true, true, true, 2, 0, event0))
-	<-m.held // the client has the unsolicited response, not yet confirmed
+	<-d.held // the client is sending the confirmation of the unsolicited response
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Read(testCtx(t), app.ClassHeaders(1)...)
 		done <- err
 	}()
 	<-m.reading
-	close(m.release)
+	close(d.release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

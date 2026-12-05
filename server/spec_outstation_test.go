@@ -567,6 +567,7 @@ func TestSpec4_5_12_ZeroEventLimit(t *testing.T) {
 	m := newMaster(t, WithMetrics(rec), WithEventLimits(map[PointType]int{BinaryInput: 0}))
 	db := m.srv.Database()
 	_ = db.UpdateBinaryInput(1, app.Binary{Value: true, Flags: app.FlagOnline})
+	m.srv.lane.Settle()
 	if _, d, _ := rec.snapshot(); d[1] != 1 {
 		t.Fatalf("discarded %v, want one class 1 event", d)
 	}
@@ -605,6 +606,7 @@ func TestSpec4_6_6_Rule13_UnsolicitedGivenUp(t *testing.T) {
 	}
 	var unsol []unsolReport
 	eventually(t, "the series given up", func() bool {
+		m.srv.lane.Settle()
 		_, _, unsol = rec.snapshot()
 		return len(unsol) == 2
 	})
@@ -616,6 +618,7 @@ func TestSpec4_6_6_Rule13_UnsolicitedGivenUp(t *testing.T) {
 	if len(f.Headers) != 1 || f.Headers[0].GV.Group() != 2 || f.Headers[0].Objects[0].Index != 1 {
 		t.Fatalf("READ after the series ended: %v", f)
 	}
+	m.srv.lane.Settle()
 	if handled, _, _ := rec.snapshot(); handled == 0 {
 		t.Fatal("no request reported handled")
 	}

@@ -1,5 +1,106 @@
 # go-dnp3 Releases
 
+## v1.22.0
+
+**Date:** 2026-12-05
+**Previous release:** v1.21.1
+
+A client and a server no longer run the application's logger, metrics or `WithSecurityEvents` on a goroutine of the protocol. Each calls them on a goroutine of its own (the observation goroutine), one call at a time and in the order the protocol made them, holding none of its locks: never on a channel's reader, which every master on a multi-drop line, a `ServeUDP` socket or a `Group` stream shares, nor on a session, an association, an accept or reconnect loop or a timer. A metric or a security event that blocks delays the observations after it, not a master. At most 1024 wait; one beyond is dropped and counted (`Observations`).
+
+`Close` of a client, a server or a `Group` waits for the goroutines that run application code for at most `WithCloseTimeout` (5 s by default) and returns: one still in that code is abandoned and counted (`Abandoned`), and `Close` called from such code does not wait for its own goroutine. `Server.Restart` and a master's new connection no longer wait for that master's association, which may be in a `Handler`. A server's events reach every master in the order of the commits that made them. A master holds a bounded number of responses for a slow `Handler`, with the gap reported in `ResponseInfo.Missed`, and coalesces state changes for a slow state handler. A control sent without a response is reported as possibly executed (`dnp3.ErrOutcomeUnknown`). A write of a stream without write deadlines no longer holds the other writers of its channel beyond the write timeout.
+
+This is a minor release under engineering ADR-0021: the behaviour of v1 changes to fix demonstrated concurrency defects, without an option to restore the old behaviour. New exported identifiers only; see Upgrading.
+
+## Upgrading
+
+### Breaking
+
+- Logger, metrics (`dnp3.Metrics`, `RequestMetrics`, `ClientMetrics`, `ServerMetrics`) and `server.WithSecurityEvents` are called on the observation goroutine of the client or server, after the protocol made them, not synchronously on the goroutine that made them. An application that read a counter or an event right after the call that caused it may not see it yet; `Close` delivers what waits (within `WithCloseTimeout`). They keep their order among themselves, but not relative to the `Handler` and the other handlers: a `Handler` that reads what a metric recorded about the request it handles may run before that metric. Before, each was called on the protocol's goroutine, which waited for it.
+- At most 1024 observations wait for a logger, metrics method or `WithSecurityEvents` function that has not returned; one beyond is dropped and counted in `Observations().Dropped`. Those still waiting when `Close` returns, and those made after it, are not made and are counted in `Observations().Discarded`. Before, none was dropped, and the protocol waited. The security events of refused connections (`EventConnectionRefused`) are handed to the observation goroutine by the accept loop itself, which waits for nothing: they share its bound and count instead of a bound of 64 of their own (v1.21.0), and the entry `security events of refused connections dropped: WithSecurityEvents did not keep up` is no longer written.
+- Frames and fragments given to metrics are copies, made when the call is queued: they may be kept. A fragment that cannot be encoded is given with its header only.
+- A `FieldLogger`'s `With` is called on the observation goroutine, when the first entry of that logger is written, not when the library derives the logger (for a master's association, on the channel's reader).
+- `DebugEnabled` of the application's logger is read on the observation goroutine, after each entry and at most once a second otherwise: a change of level takes effect within about a second.
+- `Client.Close`, `Server.Close` and `Group.Close` wait for the goroutines in application code (`Handler`, `FileServer`, `Authorizer`, state handler, `Dialer`, `StreamOpener`, logger, metrics, `WithSecurityEvents`) for at most `WithCloseTimeout`, 5 s by default, and then return; one still in that code is abandoned: it ends when the code returns and serves nothing more. `Abandoned()` counts them, and the entry `close: goroutines abandoned in the application's code` (warn, `count`, `timeout`) is written. Called from such code, `Close` does not wait for its own goroutine. Before, `Close` waited for ever and deadlocked when called from a `Handler`. `Group.Close` closes its servers at once, not one after the other.
+- When `Close` abandons the client's dispatcher (the `Handler` or the state handler has not returned), the last state change (`StateDisconnected`) is not delivered.
+- `Server.Restart` returns at once: each association restarts on its own goroutine before it handles anything else. Before, it waited until every association's queue took the restart, which a master whose `Handler` blocked could hold for ever.
+- A master's new connection no longer waits for that master's association: the session is taken by the association before it handles anything else. Before, the channel's reader waited for room in the association's queue, holding every other master on that stream.
+- The client's state handler gets consecutive changes that it has not taken yet as one, the latest state with its error. A reconnect loop that keeps failing while the handler is slow holds one notice, not one per attempt.
+- While the `Handler` is 64 fragments (or 4 MiB) behind, the responses to the application's own requests are not handed to it: their `Result` has them, and the next fragment handed to the `Handler` counts them in the new `ResponseInfo.Missed`. Before, every one was queued without bound. Unsolicited and automatic responses are bounded as before.
+- `Operate` (`DirectOperate`, `SelectBeforeOperate`'s OPERATE, `DirectOperateNoAck`) whose request was handed to the link layer and got no response fails with an error that wraps `dnp3.ErrOutcomeUnknown` as well as the reason (`dnp3.ErrTimeout`, `dnp3.ErrConnectionLost`, the context's error, `dnp3.ErrClosed`). `errors.Is(err, dnp3.ErrTimeout)` still holds; an error message that was matched as text changes. An unanswered SELECT, and a control that was not sent, do not wrap it.
+- A channel over a stream without `SetWriteDeadline` (a serial port, an application's `io.ReadWriteCloser`) is closed, with an error that wraps `dnp3.ErrConnectionLost` and `dnp3.ErrTimeout`, when a `Write` has not returned within the write timeout (10 s); the stream is closed with it. Before, the other writers of the channel waited for that `Write` without bound. A writer waiting for another's write returns once the channel closes.
+- Server: the events of two commits of the database reach every association in the order of the commits.
+
+### Migration
+
+- Code that read metrics counters or security events synchronously, such as a test, reads them after `Close`, or waits for them:
+
+  ```go
+  _ = c.Close() // delivers the observations that wait, within WithCloseTimeout
+  if got := m.frames.Load(); got != want { ... }
+  ```
+
+- Code that started `Close` on a goroutine of its own from a `Handler` may keep doing so, or call `Close` directly.
+- Code that tells an unanswered control from a lost connection:
+
+  ```go
+  _, err := c.Operate(ctx, client.DirectOperate, cmd)
+  switch {
+  case errors.Is(err, dnp3.ErrOutcomeUnknown):
+      // sent, no response: read the output back before repeating it
+  case err != nil:
+      // not executed, or the outstation's response says why
+  }
+  ```
+
+- A `Handler` that must see every response to the application's requests reads them from the `Result`s, or returns before it falls 64 fragments behind; `ResponseInfo.Missed` tells it how many it did not get.
+- A longer or shorter `Close` bound: `client.WithCloseTimeout(d)`, `server.WithCloseTimeout(d)`.
+
+### Consumers
+
+- otfabric/dnp3ctl v0.17.1: builds unchanged against this release; its tests and e2e suite pass with `-race`. Its `--trace` output (`Tracer` metrics and `DebugLogger`) is written by the observation goroutine: complete once `Close` returns, but may interleave differently with the command's own output. Its station's metrics (`eventMetrics`) arrive after the update that caused them.
+- otfabric/dnp3-interop `own/go-dnp3` (at go-dnp3 v1.21.1): builds unchanged, but needs a change before it takes this release. Its outstation derives the `auth` event from metrics (challenge sent, reply received) and settles it from its `Handler`; with metrics on the observation goroutine the `Handler` can run between the two and the event is lost (`TestSecureAuthentication`: 5 of 15 runs fail with `-race`; 0 of 15 on v1.21.1). The change takes `auth` from `server.WithSecurityEvents` (`EventAuthentication` with a nil `Err`) and drops the inference; it passes on v1.21.1 and on this release, so it can land first. The `auth` event may then follow the `command` event of its request; the harness scripts wait for events without regard to order.
+
+## Changes
+
+### Fixed
+
+- server: the channel's reader, shared by every master on a stream, no longer calls metrics (`OnFrameReceived`, `OnFramingError`, `OnDecodeError`, `OnFrameSent` of link answers), the logger, `FieldLogger.With`, or `WithSecurityEvents` (`EventMasterRefused` for a frame from a master the outstation does not serve, or beyond `WithMaxAssociations`): a slow one delayed every other master on that stream.
+- server: `association.attach` and `Server.Restart` no longer wait for room in the association's queue, which a master's own requests fill while its `Handler` blocks.
+- server: events are handed to the associations in the order of the commits (`Database.Batch` hands its events on before the next commit can).
+- server: `FREEZE_AT_TIME` timers call no application code; after `Close` none runs it.
+- server, client: `Close` is bounded by `WithCloseTimeout` and counts what it abandons; it does not wait for the goroutine it is called on.
+- client: the channel's reader, the session goroutine, the request path, the dispatcher's queue and the reconnect loop no longer call metrics or the logger; a request made from a metric is answered.
+- client: the responses to the application's requests held for a slow `Handler` are bounded, with the gap in `ResponseInfo.Missed`; state changes for a slow state handler are coalesced.
+- client: an unanswered control reports `dnp3.ErrOutcomeUnknown`.
+- server: an `EventConnectionRefused` that does not reach `WithSecurityEvents` is counted in `Observations().Dropped` of the server (of a `Group`, its first server); before, the accept loop's own bound of 64 dropped it without that count while the goroutine writing its log entries had not run yet.
+- internal/channel: writes are serialized by a semaphore that a writer waits for only while the channel stands; a write of a stream without write deadlines that exceeds the write timeout closes the channel.
+
+### Added
+
+- `dnp3.Observations` (`Delivered`, `Dropped`, `Discarded`); `Client.Observations`, `Server.Observations`.
+- `Client.Abandoned`, `Server.Abandoned`; `client.WithCloseTimeout`, `server.WithCloseTimeout`, `client.DefaultCloseTimeout`, `server.DefaultCloseTimeout`.
+- `dnp3.ErrOutcomeUnknown`; `client.ResponseInfo.Missed`.
+- `app.FileCommand` has `String`, `GoString` and `LogValue`, which leave out its key, as `app.FileAuthentication`'s leave out its password and key. Before, `%v` printed the key.
+- internal/logx: `Fragment` and `Frame` describe a fragment or a frame for a log entry from an allowlist of header fields (function, control, IIN and number of object headers; function, bits, addresses and length of user data), the same text as their `String`. Every entry of a fragment or a frame (`request sent`, `fragment received`, `request received`, `response sent`, `response does not encode`, `broadcast sent`, `frame sent`, `frame received` and the frames a session ignores) uses them: no object of a fragment and no octet of a frame's user data, which may hold a file password or key, is handed to the logger, also not through `String`.
+- internal/logx: `Lane`, the observation goroutine (bounded, ordered, drops and discards counted, restarted after `runtime.Goexit`, `Close` within a bound); internal/workers: `Group`, a wait group that `Close` can stop waiting for at a deadline.
+
+### Tests
+
+Fail on v1.21.1 (run there with the new options removed):
+
+- server: `TestReaderMetricsHoldNoMaster` (C1; master 2 not answered while a metric of master 1's frame runs), `TestRefusedMasterEventHoldsNoReader` (C1, C8; the configured master not answered while `EventMasterRefused` for an unknown master's frame is delivered), `TestLoggerWithHoldsNoReader` (C1; hangs: the reader waits in `FieldLogger.With`), `TestRestartAndReconnectWaitForNoAssociation` (C1; `Restart` waits for the association), `TestEventsInCommitOrder` (C8; the update waits for the logger), `TestCloseBoundedWhileHandlerBlocks` (C11; `Close` does not return), `TestCloseFromHandler` (C4; `Close` waits for its own goroutine), `TestFreezeTimersAfterClose` (C11; `Close` returns with 16 timer goroutines in the logger, none counted).
+- client: `TestApplicationResponsesBoundedWithGap` (C6; 500 notices held, want at most 64), `TestStateChangesCoalesced` (C6, C8; 2003 notices held), `TestReceiveMetricsHoldNoRequest` (C1; the READ times out), `TestCloseBoundedWhileOpenerBlocks` (C11; `Close` does not return), `TestCloseFromHandler` (C4; `Close` waits for its own goroutine), `TestOperateWithoutResponseOutcomeUnknown` (C7; no `ErrOutcomeUnknown`).
+- internal/channel: `TestWriteWithoutDeadlineBounded` (C1; the other writer waits for a `Write` that does not return).
+
+Also: `TestLaneDeliversInOrder`, `TestLaneBounded`, `TestLaneCloseFromObservation`, `TestLaneGoexit`, `TestLaneNil`, `TestLaneRefreshesLevel` (internal/logx), `TestGroup` (internal/workers), `TestObservationsBoundedAndCounted`, `TestCloseTimeoutOption` (server), `TestCloseTimeoutOption`, `TestCloseAbandonsBlockedMetrics` (client), `TestGroupCloseFromMember` (server), `TestCloseWaitsForNoWrite`, `TestNoWriteAfterClose` (internal/channel), `TestMetricsGetACopy`, `TestNoSecretInLogs`, `TestSentinelForms` (internal/logx), `TestFileSecretsNotLogged` (client: a file authentication, write and delete with debug logging on both ends, structured and formatted, log neither the password nor the key in any form), `TestUnencodableResponseLogsNoSecret` (server), `TestFileCommandRedacted` (app), `TestRefusedConnectionEventsCountedWhenLate` (server; fails on the previous head of this release: 64 of 1035 events delivered and none counted as dropped). Tests that pinned the synchronous delivery wait for the observation goroutine; `TestRequestFromOnFrameSentOfAConfirmation`, `TestRequestFromOnDecodeError`, `TestRequestFromOnDecodeErrorOfADroppedResponse`, `TestRequestFromOnFragmentReceived` and `TestRequestFromMetricBehindAutomaticPoll` now expect the metric's request to be answered (it timed out before); `TestBlockedLoggerHoldsNoRequest` replaces `TestBlockedMetricDoesNotHoldRequestPastItsContext` and `TestBlockedMetricWithDeadlineDoesNotExtendPoll`; `TestSpec4_3_Rule13_UnsolicitedConfirmBeforeRequest` holds the confirmation's write instead of a metric.
+
+### Docs
+
+- Metrics, Logger, `WithSecurityEvents`, `Handler`, `WithStateHandler`, `Close`, `Operate`: the observation goroutine, the bounds and counts, `Close` from application code.
+- OBSERVABILITY.md, LIMITATIONS.md, ERRORS.md, SECURITY.md, API.md, docs/api: the same; TESTING.md rows C1, C3, C4, C5, C6, C7, C8, C11.
+
+---
+
 ## v1.21.1
 
 **Date:** 2026-12-04

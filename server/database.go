@@ -464,12 +464,20 @@ func (db *Database) Batch(fn func(*Batch) error) error {
 	defer db.exited(&returned)
 	fail, err := logx.Try("Database.Batch function", func() error { return fn(b) })
 	returned = true
+	// The events are handed on in the order of the commits: the next
+	// commit cannot take the lock before this one has handed its events
+	// to every association.
+	publish := err == nil && len(b.events) > 0 && db.srv != nil
+	if publish {
+		db.srv.pubMu.Lock()
+	}
 	db.mu.Unlock()
 	if fail != nil && db.srv != nil { // a Database of no Server has no logger
 		db.srv.log.Report(fail)
 	}
-	if err == nil && len(b.events) > 0 && db.srv != nil {
-		db.srv.publish(b.events)
+	if publish {
+		db.srv.publishLocked(b.events)
+		db.srv.pubMu.Unlock()
 	}
 	return err
 }

@@ -319,6 +319,7 @@ func TestAuthorizer_FailuresRefuse(t *testing.T) {
 			if h.calls.Load() != 1 {
 				t.Fatalf("%d handler calls, want 1", h.calls.Load())
 			}
+			m.srv.lane.Settle()
 			mu.Lock()
 			defer mu.Unlock()
 			want := EventDecision
@@ -522,6 +523,7 @@ func TestAuthorizer_SecureAuthentication(t *testing.T) {
 	if h.calls.Load() != 0 {
 		t.Fatal("refused request carried out")
 	}
+	m.srv.lane.Settle()
 	mu.Lock()
 	defer mu.Unlock()
 	if len(seen) != 1 || !seen[0].Authenticated || seen[0].User != 1 {
@@ -711,6 +713,13 @@ func TestTLSCallbackGoexit(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The place is given back before the event is reported: wait for it.
+	waitUntil(t, "the event of the failed handshake", func() bool {
+		srv.lane.Settle()
+		mu.Lock()
+		defer mu.Unlock()
+		return len(events) > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if len(events) == 0 || events[0].Kind != EventHandshakeFailed || !errors.Is(events[0].Err, dnp3.ErrCallbackExited) {
@@ -793,6 +802,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.badReply(chf)
 		m.recvFunc(app.FuncAuthResponse)
 		m.changeKeysWith(4, []byte("fedcba9876543210"), 0x20)
+		m.srv.lane.Settle()
 		if e := log.find(EventKeyChange, true); len(e) != 1 || e[0].Master != 1 || e[0].Connection == 0 || e[0].Request == 0 {
 			t.Fatalf("key change: %+v", e)
 		}
@@ -815,6 +825,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.recvFunc(app.FuncResponse)
 		m.send(aggressiveReq(3, csq+2, last, []byte("another session key, 32 octets."), crob))
 		m.recvFunc(app.FuncAuthResponse)
+		m.srv.lane.Settle()
 		if e := log.find(EventAuthentication, true); len(e) != 2 || e[0].Aggressive || !e[1].Aggressive || e[1].Request <= e[0].Request {
 			t.Fatalf("verified: %+v", e)
 		}

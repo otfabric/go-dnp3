@@ -160,9 +160,9 @@ func closeReturns(t *testing.T, c *client.Client) {
 
 // TestRequestFromOnFragmentReceived (C2, C3; DNP-4 variant b): a request
 // that OnFragmentReceived makes while no other request holds the turn
-// does not wait for a lock its own goroutine holds. It runs on the session
-// goroutine, which delivers its response, so it ends with the response
-// timeout; Close returns.
+// does not wait for a lock its own goroutine holds. It runs on the
+// client's observation goroutine, not on the session goroutine that
+// delivers its response: it is answered; Close returns.
 func TestRequestFromOnFragmentReceived(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newRequestingMetrics(func(f *app.Fragment) bool { return f.Function == app.FuncResponse }, background)
@@ -182,8 +182,8 @@ func TestRequestFromOnFragmentReceived(t *testing.T) {
 			t.Fatalf("poll: %v", err)
 		}
 		close(m.proceed) // the turn is free: the callback's request takes it
-		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
-			t.Fatalf("request from OnFragmentReceived: %v, want dnp3.ErrTimeout", err)
+		if err := <-m.nested; err != nil {
+			t.Fatalf("request from OnFragmentReceived: %v", err)
 		}
 		// The session goroutine is free again: the next request is answered.
 		if _, err := c.IntegrityPoll(context.Background()); err != nil {
@@ -193,12 +193,14 @@ func TestRequestFromOnFragmentReceived(t *testing.T) {
 	})
 }
 
-// TestBlockedMetricDoesNotHoldRequestPastItsContext (C1; DNP-4 variant a):
-// the application's poll holds the turn while OnFragmentReceived, for an
-// unsolicited response, waits for the turn. The poll still takes sendMu
-// and returns at its own deadline; the callback's request then gets the
-// turn and ends; Close returns.
-func TestBlockedMetricDoesNotHoldRequestPastItsContext(t *testing.T) {
+// TestBlockedLoggerHoldsNoRequest (C1; DNP-4 variant a): a logger that
+// blocks on the application's poll's "request sent" holds neither the
+// poll nor the turn: the poll is answered before its deadline. The
+// OnFragmentReceived of an unsolicited response that follows waits behind
+// the logger on the observation goroutine, not on a goroutine of the
+// protocol; once the logger returns, the request it makes is answered;
+// Close returns.
+func TestBlockedLoggerHoldsNoRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newRequestingMetrics(func(f *app.Fragment) bool {
 			return f.Function == app.FuncUnsolicitedResponse && len(f.Headers) > 0
@@ -217,81 +219,22 @@ func TestBlockedMetricDoesNotHoldRequestPastItsContext(t *testing.T) {
 		const pollDeadline = time.Second
 		pollCtx, cancelPoll := context.WithTimeout(context.WithValue(context.Background(), gateKey{}, true), pollDeadline)
 		defer cancelPoll()
-		pollErr := make(chan error, 1)
 		start := time.Now()
-		go func() {
-			_, err := c.IntegrityPoll(pollCtx)
-			pollErr <- err
-		}()
-		<-h.inLog // the poll holds the turn
+		if _, err := c.IntegrityPoll(pollCtx); err != nil {
+			t.Fatalf("poll while the logger blocks: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed >= pollDeadline {
+			t.Fatalf("poll returned after %v", elapsed)
+		}
+		<-h.inLog // the logger blocks on the poll's entry
 		if err := srv.Database().Update(server.BinaryInput, 0, app.Binary{Flags: app.FlagOnline}, server.EventOnChange); err != nil {
 			t.Fatal(err)
 		}
-		<-m.entered // the callback waits for the turn
+		synctest.Wait() // the unsolicited response is received and confirmed
 		close(h.release)
-		err := <-pollErr
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("poll: %v, want context.DeadlineExceeded", err)
-		}
-		if elapsed := time.Since(start); elapsed > pollDeadline {
-			t.Fatalf("poll returned after %v, past its deadline %v", elapsed, pollDeadline)
-		}
-		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
-			t.Fatalf("request from OnFragmentReceived: %v, want dnp3.ErrTimeout", err)
-		}
-		closeReturns(t, c)
-	})
-}
-
-// TestBlockedMetricWithDeadlineDoesNotExtendPoll (C1; DNP-4 variant a with
-// a bounded callback): the poll returns at its own deadline, before the
-// callback's request has ended, not at the callback's deadline.
-func TestBlockedMetricWithDeadlineDoesNotExtendPoll(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const nestedDeadline, pollDeadline = 2 * time.Second, 500 * time.Millisecond
-		m := newRequestingMetrics(func(f *app.Fragment) bool {
-			return f.Function == app.FuncUnsolicitedResponse && len(f.Headers) > 0
-		}, func() (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), nestedDeadline)
-		})
-		close(m.proceed)
-		h := newGate()
-		srv, c := bubbleMaster(t, []server.Option{server.WithUnsolicited(server.Unsolicited{Enabled: true, Classes: []server.Class{1}})},
-			client.WithMetrics(m), client.WithLogger(dnp3.NewSlogLogger(h)))
-		m.c.Store(c)
-		if _, err := c.IntegrityPoll(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-
-		m.armed.Store(true)
-		pollCtx, cancelPoll := context.WithTimeout(context.WithValue(context.Background(), gateKey{}, true), pollDeadline)
-		defer cancelPoll()
-		pollErr := make(chan error, 1)
-		start := time.Now()
-		go func() {
-			_, err := c.IntegrityPoll(pollCtx)
-			pollErr <- err
-		}()
-		<-h.inLog
-		if err := srv.Database().Update(server.BinaryInput, 0, app.Binary{Flags: app.FlagOnline}, server.EventOnChange); err != nil {
-			t.Fatal(err)
-		}
 		<-m.entered
-		close(h.release)
-		if err := <-pollErr; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("poll: %v, want context.DeadlineExceeded", err)
-		}
-		if elapsed := time.Since(start); elapsed > pollDeadline {
-			t.Fatalf("poll returned after %v, past its deadline %v", elapsed, pollDeadline)
-		}
-		select {
-		case err := <-m.nested:
-			t.Fatalf("the callback's request ended (%v) before the poll returned", err)
-		default:
-		}
-		if err := <-m.nested; err == nil {
-			t.Fatal("the callback's request succeeded on its own blocked session goroutine")
+		if err := <-m.nested; err != nil {
+			t.Fatalf("request from OnFragmentReceived: %v", err)
 		}
 		closeReturns(t, c)
 	})
@@ -300,7 +243,9 @@ func TestBlockedMetricWithDeadlineDoesNotExtendPoll(t *testing.T) {
 // TestRequestFromMetricBehindAutomaticPoll (C2; DNP-4, the ordering that
 // masked variant b): an automatic poll waits for the turn first, the
 // callback's request second. Both end, neither waits on a lock its own
-// goroutine holds, and Close returns.
+// goroutine holds, the callback's request is answered (it runs on the
+// observation goroutine, not on the session goroutine), and Close
+// returns.
 func TestRequestFromMetricBehindAutomaticPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const nestedDeadline = 2 * time.Second
@@ -331,8 +276,8 @@ func TestRequestFromMetricBehindAutomaticPoll(t *testing.T) {
 		if err := <-pollErr; err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("poll: %v", err)
 		}
-		if err := <-m.nested; err == nil {
-			t.Fatal("the callback's request succeeded on its own blocked session goroutine")
+		if err := <-m.nested; err != nil {
+			t.Fatalf("the callback's request: %v", err)
 		}
 		closeReturns(t, c)
 	})

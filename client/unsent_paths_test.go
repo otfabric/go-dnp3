@@ -82,6 +82,7 @@ func TestConfirmUnencodable(t *testing.T) {
 	if kept != nil {
 		t.Errorf("kept % x", kept)
 	}
+	c.lane.Settle()
 	if !strings.Contains(log.String(), "confirmation not sent") {
 		t.Errorf("log %q", log.String())
 	}

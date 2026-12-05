@@ -20,45 +20,40 @@ const (
 	numAcceptReports
 )
 
-// acceptEventDepth is the number of security events of an accept loop that
-// wait for WithSecurityEvents at most; one beyond is dropped and counted.
-const acceptEventDepth = 64
-
 // acceptReports is how the accept loops of a Server, or of a Group, report
 // to the application: what they log, and the security events of the
-// connections they refuse. Both are written and delivered by a goroutine of
-// their own (logx.Queue), which the Server's or Group's WaitGroup counts,
-// so that an accept loop calls no application code but the listener and
-// its connections, and a logger or WithSecurityEvents function that does
-// not return delays the reports, not the next connection.
+// connections they refuse, so that an accept loop calls no application
+// code but the listener and its connections, and a logger or
+// WithSecurityEvents function that does not return delays the reports,
+// not the next connection.
 //
-// Log entries of one kind are combined while the goroutine is busy: the
-// next carries the latest remote address and count, the number since the
-// last entry of its kind. Security events are delivered one by one, in the
-// order of the refusals, at most acceptEventDepth waiting; one beyond is
-// dropped and counted, and the count is logged. A nil *acceptReports
-// reports nothing.
+// Log entries are written by a goroutine of their own (logx.Queue), which
+// the Server's or Group's WaitGroup counts; entries of one kind are
+// combined while it is busy: the next carries the latest remote address
+// and count, the number since the last entry of its kind. Security events
+// are handed to the observation goroutine of the server (Server.observe),
+// which calls no application code and never waits: they are delivered as
+// every other observation, in the order of the refusals, and one beyond
+// the bound of the observation goroutine is dropped and counted in
+// Server.Observations. A nil *acceptReports reports nothing.
 type acceptReports struct {
 	log *logx.Logger
-	// observe delivers a security event; nil without WithSecurityEvents.
+	// observe hands a security event to the observation goroutine; nil
+	// without WithSecurityEvents.
 	observe func(SecurityEvent)
 	q       *logx.Queue
 }
 
 // newAcceptReports returns the reports of the accept loops of an
-// outstation that logs to log, delivers its security events with observe
-// (nil for none), and starts goroutines with spawn, which refuses once it
-// is closed.
+// outstation that logs to log, hands its security events to observe (nil
+// for none), and starts goroutines with spawn, which refuses once it is
+// closed.
 func newAcceptReports(log *logx.Logger, observe func(SecurityEvent), spawn func(func()) bool) *acceptReports {
 	r := &acceptReports{log: log, observe: observe}
 	r.q = logx.NewQueue(logx.QueueConfig{
 		Kinds: numAcceptReports,
-		Depth: acceptEventDepth,
 		Spawn: spawn,
 		Write: r.write,
-		Dropped: func(n int) {
-			r.log.Warn("security events of refused connections dropped: WithSecurityEvents did not keep up", "count", n)
-		},
 	})
 	return r
 }
@@ -73,8 +68,7 @@ func (r *acceptReports) refused(kind int, remote net.Addr, limit int, err error)
 		r.q.Report(kind, logx.Entry{Remote: addrString(remote), Limit: limit})
 	}
 	if r.observe != nil {
-		e := SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: err}
-		r.q.Event(func() { r.observe(e) })
+		r.observe(SecurityEvent{Kind: EventConnectionRefused, Remote: remote, Err: err})
 	}
 }
 

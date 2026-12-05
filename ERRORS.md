@@ -19,6 +19,7 @@ How failures are reported, and how to tell them apart.
 | Situation | Error | Test with |
 |-----------|-------|-----------|
 | The outstation did not answer in time | wraps `dnp3.ErrTimeout` | `errors.Is` |
+| A control was sent and got no response: it may have been executed | wraps `dnp3.ErrOutcomeUnknown` and the reason (`dnp3.ErrTimeout`, `dnp3.ErrConnectionLost`, the context's error, `dnp3.ErrClosed`) | `errors.Is`; read the outputs back before repeating it |
 | The connection ended during the request | wraps `dnp3.ErrConnectionLost` | `errors.Is` |
 | No connection | `dnp3.ErrNotConnected` | `errors.Is` |
 | Dial, TLS or stream opener failed | wraps `dnp3.ErrConnectFailed` and the cause: the error of a `WithDialer` dialer, so `errors.Is` finds its own sentinels (an allowlist's refusal); a dialer that returned neither a connection nor an error | `errors.Is` |

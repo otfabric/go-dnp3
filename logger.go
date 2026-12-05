@@ -13,8 +13,16 @@ import (
 // Logger is the logging interface accepted by the client and the server.
 // Implement it to integrate any logging library.
 //
-// Logging is silent by default. Methods are invoked synchronously on the
-// protocol path and must not block.
+// Logging is silent by default. The client and the server call the
+// methods, With of a FieldLogger and the methods of a ContextLogger
+// included, on a goroutine of their own, one entry at a time and in
+// order: never on a goroutine of the protocol, and holding none of their
+// locks. A logger that blocks delays the entries after it, not the
+// protocol; at most a fixed number of entries, metrics calls and events
+// wait, one beyond is dropped and counted (dnp3.Observations). DebugEnabled
+// is read on that goroutine too, after each entry and at most once a
+// second when the library asks: a change of level takes effect within
+// about a second.
 type Logger interface {
 	Debugf(format string, args ...any)
 	Infof(format string, args ...any)

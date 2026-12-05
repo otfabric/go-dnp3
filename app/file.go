@@ -156,6 +156,22 @@ type FileCommand struct {
 	RequestID    uint16
 }
 
+// String formats the object without its key, so that printing a decoded
+// request does not reveal it.
+func (v FileCommand) String() string {
+	return fmt.Sprintf("{Name:%q Created:%v Permissions:%v AuthKey:%s Size:%d Mode:%v MaxBlockSize:%d RequestID:%d}",
+		v.Name, v.Created, v.Permissions, redact(v.AuthKey != 0), v.Size, v.Mode, v.MaxBlockSize, v.RequestID)
+}
+
+// GoString is String, for %#v.
+func (v FileCommand) GoString() string { return "app.FileCommand" + v.String() }
+
+// LogValue logs the object without its key, for log/slog.
+func (v FileCommand) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("name", v.Name), slog.String("auth_key", redact(v.AuthKey != 0)),
+		slog.Uint64("size", uint64(v.Size)), slog.Uint64("request_id", uint64(v.RequestID)))
+}
+
 // FileCommandStatus is a file command status object (g70v4), the answer
 // to OPEN_FILE, CLOSE_FILE, DELETE_FILE and ABORT_FILE.
 type FileCommandStatus struct {

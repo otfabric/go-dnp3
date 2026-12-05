@@ -31,6 +31,12 @@ const (
 The defaults of the expected session key change (IEEE 1815-2012 clause 7.6.1.4.5, which recommends twice the master's 15 minutes and 1000 messages) and of the maximum session key status count (7.6.1.4.6).
 
 ```go
+const DefaultCloseTimeout = 5 * time.Second
+```
+
+DefaultCloseTimeout is the time of WithCloseTimeout by default.
+
+```go
 const DefaultEventLimit = 100
 ```
 
@@ -615,7 +621,7 @@ Handler executes controls. Its methods are called on the goroutine of the master
 
 The returned status is echoed to the master. A handler that does not support a point returns app.StatusNotSupported; the response then also sets IIN2.2 (PARAMETER\_ERROR).
 
-A handler, and every optional handler interface, must not call [Server.Close](#func-server-close) itself: Close waits for the association goroutine the handler runs on. Call it from another goroutine (go srv.Close()); ctx is canceled when the server closes.
+A handler, and every optional handler interface, may call [Server.Close](#func-server-close): Close does not wait for the association goroutine it is called on. ctx is canceled when the server closes; a handler that does not return within WithCloseTimeout of Close is abandoned and counted (Server.Abandoned).
 
 ### type HandlerFunc
 
@@ -774,6 +780,14 @@ It is not asked for what the outstation answers to whoever asks: confirmations, 
 
 A nil f leaves the outstation without an authorizer.
 
+#### func WithCloseTimeout
+
+```go
+func WithCloseTimeout(d time.Duration) Option
+```
+
+WithCloseTimeout sets how long Close waits at most for the goroutines of the outstation that run the application's code: its associations' (Handler, FileServer, Authorizer) and the one that calls the logger, metrics and WithSecurityEvents. One still in that code then is abandoned and counted (Server.Abandoned). d must be positive; the default is DefaultCloseTimeout.
+
 #### func WithConfirmTimeout
 
 ```go
@@ -920,7 +934,7 @@ WithSecureAuthentication enables Secure Authentication: critical requests are ex
 func WithSecurityEvents(f func(SecurityEvent)) Option
 ```
 
-WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. The connections an accept loop refuses (EventConnectionRefused) are reported off that loop, so that the next connection is accepted while f runs: by a goroutine of the Server, or of its Group, one event at a time and in the order of the refusals. At most 64 of them wait for f; one beyond is dropped, and the drops are counted and logged. Close waits for those that wait. The other events are reported synchronously: on the goroutine of the connection for failed handshakes, opens and closes, and of the master's association for the others (that master waits). f must return at once; an application that forwards the events owns the queue and counts what it drops. A panic in f is logged and changes nothing the outstation does; the event is a copy.
+WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. They are delivered on a goroutine of the Server, with its log entries and metrics calls, one at a time and in the order they happened: never on a goroutine of the protocol (a channel's reader, an association, an accept loop, a timer), so f delays the events after it, not a master. At most a fixed number of events, entries and calls wait; one beyond is dropped and counted (Server.Observations). Close waits for those that wait for at most WithCloseTimeout; those left are discarded and counted. A panic in f is logged and changes nothing the outstation does; the event is a copy.
 
 #### func WithSelectTimeout
 
@@ -1430,6 +1444,15 @@ type Server struct {
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
 
+	// lane delivers the calls of the application's logger, metrics and
+	// WithSecurityEvents, off the outstation's goroutines.
+
+	// abandoned counts the goroutines Close returned without: still in
+	// the application's code at its deadline.
+
+	// pubMu orders publish: a commit takes it before it unlocks the
+	// database, so every association gets the events in commit order.
+
 	// accepts carries what the accept loops of Serve and ServeByMasterIP
 	// report to the logger and WithSecurityEvents, off those loops.
 
@@ -1446,6 +1469,14 @@ func New(opts ...Option) (*Server, error)
 
 New returns an outstation configured by opts. Add points to its Database, then serve it with ListenAndServe, Serve or ServeConn.
 
+#### func (Server) Abandoned
+
+```go
+func (s *Server) Abandoned() int
+```
+
+Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout). Each ends when that code returns.
+
 #### func (Server) Address
 
 ```go
@@ -1460,7 +1491,7 @@ Address returns the link address of the outstation.
 func (s *Server) Close() error
 ```
 
-Close stops the listeners, closes every connection, ends the TLS handshakes in progress and stops the associations. It waits for their goroutines to end, so it must not be called from a [Handler](#type-handler) method, which runs on an association goroutine: call go srv.Close() there.
+Close stops the listeners, closes every connection, ends the TLS handshakes in progress and stops the associations. It waits for their goroutines to end, and for the calls of the logger, metrics and WithSecurityEvents that wait to be made, for at most the time of WithCloseTimeout. A goroutine still in the application's code then, a [Handler](#type-handler) method or one of those calls, is abandoned: Close returns without it, it ends when that code returns, and it serves nothing more. Abandoned counts them; the calls not made are counted as discarded (Observations). Called from a Handler method or one of those calls, Close does not wait for the goroutine it is called on.
 
 #### func (Server) CloseConnections
 
@@ -1506,6 +1537,14 @@ func (s *Server) Now() time.Time
 
 Now returns the time of the outstation's clock, which time synchronization sets.
 
+#### func (Server) Observations
+
+```go
+func (s *Server) Observations() dnp3.Observations
+```
+
+Observations returns what became of the calls of the logger, metrics and WithSecurityEvents: they are made on a goroutine of their own, never on one of the outstation's.
+
 #### func (Server) RemoveUser
 
 ```go
@@ -1521,6 +1560,8 @@ func (s *Server) Restart()
 ```
 
 Restart behaves as after a restart of the outstation: every association reports IIN1.7 (DEVICE\_RESTART) again, its event buffer is cleared, unsolicited responses start over with a null unsolicited response, and, with WithTimeSync, its time counts as unsynchronized until the next time synchronization (IIN1.4). Points get the classes they were added with again, undoing ASSIGN\_CLASS (IEEE 1815-2012 4.4.14, p. 63); deadbands written by a master are kept.
+
+Restart does not wait for the associations: each restarts on its own goroutine, before it handles anything else.
 
 #### func (Server) Serve
 

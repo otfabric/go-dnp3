@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -331,9 +333,9 @@ func TestLimitRefusalsAtAcceptLeaveMastersServed(t *testing.T) {
 }
 
 // TestRefusedConnectionEventsInOrder: while WithSecurityEvents does not
-// return, the events of refused connections wait in order, at most 64;
-// those beyond are dropped, counted and logged, and every refusal is
-// either delivered or counted.
+// return, the events of refused connections wait in order, with the
+// server's other observations (LaneDepth); every refusal is either
+// delivered or counted as dropped.
 func TestRefusedConnectionEventsInOrder(t *testing.T) {
 	const refused = 80
 	gate := make(chan struct{})
@@ -366,19 +368,16 @@ func TestRefusedConnectionEventsInOrder(t *testing.T) {
 		}
 	}
 	close(gate)
-	dropped := func() int { return log.count("security events of refused connections dropped") }
+	dropped := func() int { return int(s.Observations().Dropped) }
 	waitUntil(t, "every refusal delivered or counted", func() bool { return len(o.refused())+dropped() == refused })
 	events := o.refused()
-	if len(events) > 1+acceptEventDepth {
-		t.Errorf("%d events delivered, want at most %d: one in hand and %d waiting", len(events), 1+acceptEventDepth, acceptEventDepth)
-	}
 	for i := 1; i < len(events); i++ {
 		if events[i].Remote.(*net.TCPAddr).Port <= events[i-1].Remote.(*net.TCPAddr).Port {
 			t.Fatalf("event %d is for port %d after port %d: not in the order of the refusals", i, events[i].Remote.(*net.TCPAddr).Port, events[i-1].Remote.(*net.TCPAddr).Port)
 		}
 	}
-	if dropped() == 0 {
-		t.Error("no drop counted")
+	if dropped() != 0 {
+		t.Errorf("%d events dropped, fewer than LaneDepth waited", dropped())
 	}
 }
 
@@ -389,4 +388,61 @@ func TestAcceptReportsWithoutATarget(t *testing.T) {
 	r.refused(refusedLimit, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1)}, 1, errMaxConnections)
 	r.acceptFailed(errors.New("accept: too many open files"))
 	r.failure(failedAccept, nil)
+}
+
+// TestRefusedConnectionEventsCountedWhenLate: the security events of
+// refused connections go to the observation goroutine at once, also while
+// the goroutine that writes the accept loop's log entries has not started:
+// each is delivered or, beyond LaneDepth waiting, dropped and counted in
+// Observations().Dropped; none is lost uncounted.
+func TestRefusedConnectionEventsCountedWhenLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const beyond = 10
+		gate := make(chan struct{})
+		var mu sync.Mutex
+		delivered := 0
+		log := &waitingLog{gate: make(chan struct{})}
+		close(log.gate)
+		s := newServer(t, WithLogger(log), WithSecurityEvents(func(e SecurityEvent) {
+			if e.Kind != EventConnectionRefused {
+				return
+			}
+			<-gate
+			mu.Lock()
+			delivered++
+			mu.Unlock()
+		}))
+		// The goroutine of the log entries starts late: when held runs.
+		var held []func()
+		r := newAcceptReports(s.log, s.observe, func(f func()) bool {
+			held = append(held, f)
+			return true
+		})
+		remote := &net.TCPAddr{IP: net.IPv4(198, 51, 100, 66), Port: 20000}
+		// The first event is in the function, which does not return; then
+		// LaneDepth wait, and the ones beyond are dropped.
+		r.refused(refusedLimit, remote, 1, errMaxConnections)
+		synctest.Wait()
+		for range logx.LaneDepth + beyond {
+			r.refused(refusedLimit, remote, 1, errMaxConnections)
+		}
+		close(gate)
+		synctest.Wait()
+		for _, f := range held {
+			f()
+		}
+		s.lane.Settle()
+		mu.Lock()
+		got := delivered
+		mu.Unlock()
+		if want := 1 + logx.LaneDepth; got != want {
+			t.Errorf("%d events delivered, want %d", got, want)
+		}
+		if d := s.Observations().Dropped; d != beyond {
+			t.Errorf("Observations().Dropped = %d, want %d", d, beyond)
+		}
+		if n := log.count("connection refused: limit reached"); n != 1+logx.LaneDepth+beyond {
+			t.Errorf("entries count %d refused connections, want %d", n, 1+logx.LaneDepth+beyond)
+		}
+	})
 }

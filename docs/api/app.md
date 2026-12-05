@@ -1042,6 +1042,30 @@ type FileCommand struct {
 
 FileCommand is a file command object (g70v3), sent with OPEN\_FILE and DELETE\_FILE.
 
+#### func (FileCommand) GoString
+
+```go
+func (v FileCommand) GoString() string
+```
+
+GoString is String, for %#v.
+
+#### func (FileCommand) LogValue
+
+```go
+func (v FileCommand) LogValue() slog.Value
+```
+
+LogValue logs the object without its key, for log/slog.
+
+#### func (FileCommand) String
+
+```go
+func (v FileCommand) String() string
+```
+
+String formats the object without its key, so that printing a decoded request does not reveal it.
+
 ### type FileCommandStatus
 
 ```go

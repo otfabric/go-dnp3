@@ -62,8 +62,8 @@ runs only while there is something to write; `Close` waits for it, and
 after `Server.Close` or `Group.Close` nothing more is written. When the
 logger ends that goroutine (`runtime.Goexit`), the entries in hand are lost
 and the later ones are written. The security events of the connections the
-outstation refuses go the same way, one by one ([Security
-events](#security-events)).
+outstation refuses are handed by the accept loop to the observation
+goroutine, which waits for nothing ([Security events](#security-events)).
 
 ### Context
 
@@ -98,7 +98,6 @@ identifiers.
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
 | warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote` (the latest), `limit`, `count` |
-| warn | `security events of refused connections dropped: WithSecurityEvents did not keep up` (more than 64 `EventConnectionRefused` waited for the function; see [Security events](#security-events)) | `count` |
 | warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote_addr` (the latest), `limit`, `count` |
 | warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
@@ -125,22 +124,27 @@ identifiers.
 
 ## Metrics
 
-`WithMetrics` takes a `dnp3.Metrics`. Its methods are called synchronously
-on the protocol path, possibly from several goroutines at once: they must
-be safe for concurrent use and must not block. Embed `dnp3.NopMetrics` to
+`WithMetrics` takes a `dnp3.Metrics`. Embed `dnp3.NopMetrics` to
 implement only what you need.
 
-Since v1.19.0 the library calls them, and `dnp3.ClientMetrics`, with none
-of its locks held: the client after it released its turn, its send lock and
-the session's, and a channel's `OnDisconnect` after the close it reports.
-A method may call into the client or the server. It still holds the
-goroutine it runs on: a request made from `OnFragmentReceived`,
-`OnDecodeError` or the `OnFrameSent` of a confirmation runs on the
-goroutine that delivers the client's responses and ends with its context or
-`dnp3.ErrTimeout`, so start it on a goroutine of your own. `OnDisconnect`
-may call `CloseConnections`; a `Close` of the client or of a server that
-accepted the connection with `Serve` waits for the connection's reader,
-which may be the goroutine that reports it, so call `go Close()` there.
+Since v1.22.0 a client or server calls its metrics, `dnp3.RequestMetrics`,
+`dnp3.ClientMetrics` and `dnp3.ServerMetrics` included, its logger and a
+server's `WithSecurityEvents` on a goroutine of its own (the observation
+goroutine), one call at a time, in the order the protocol made them: never
+on a goroutine of the protocol (a channel's reader, a session, an
+association, an accept or reconnect loop, a timer) and holding none of its
+locks. A method may call into the client or the server, and a request it
+makes is answered. One that blocks delays the observations after it, not
+the protocol: at most 1024 wait, one beyond is dropped and counted.
+Their order relative to the `Handler` and the other handlers, which run on
+the protocol's goroutines, is not kept: a `Handler` may run before the
+metrics of the request it handles. Frames and fragments are copies, the
+method's to keep. `Close` waits for
+what waits for at most `WithCloseTimeout`; what is left then is discarded
+and counted, and an observation goroutine still in a method is abandoned
+and counted (`Abandoned`). `(*Client).Observations()` and
+`(*Server).Observations()` return the counts (`dnp3.Observations`:
+`Delivered`, `Dropped`, `Discarded`).
 
 | Callback | When |
 |----------|------|
@@ -236,20 +240,15 @@ that no wrapper can hide. Each event names one stage, no later one:
   request for the life of the server, so that its authentication, its
   decision and the close of its connection can be joined. They are keys,
   not metric labels.
-- **Delivery.** `EventConnectionRefused` is delivered off the accept loop,
-  so that a function that has not returned does not keep the next
-  connection from being accepted: by a goroutine of the `Server` or
-  `Group` of its own, one event at a time, in the order of the refusals.
-  At most 64 wait for the function; one beyond is dropped and counted, and
-  the count is logged at warn level (`security events of refused
-  connections dropped: WithSecurityEvents did not keep up`, `count`).
-  `Close` waits for the events that wait; after `Close`, nothing more is
-  delivered. The other events are synchronous: on the connection's
-  goroutine for failed handshakes, opens, closes and refused masters, and
-  on the master's association for the others (that master waits). The
-  function must return at once; an application that forwards events owns
-  the queue, its bound and its drop count. A panic in it is logged and
-  changes nothing; the event is a copy.
+- **Delivery.** Every event, `EventConnectionRefused` of an accept loop
+  included, is delivered on the server's observation goroutine (see
+  [Metrics](#metrics)), in the order they happened, with the log entries: never on a channel's reader, an
+  association or a timer, so a function that blocks delays the events
+  after it, not a master. At most 1024 observations wait; one beyond is
+  dropped and counted (`Server.Observations`). `Close` waits for those that
+  wait for at most `WithCloseTimeout`; after it nothing more is delivered,
+  and what was left is counted as discarded. A panic in the function is
+  logged and changes nothing; the event is a copy.
 - **Cost.** With no observer and no authorizer, a READ allocates what it
   did before (`TestDispatch_AllocationBudgetUnset` pins 9 allocations per
   class 0 READ of one point, measured on go1.27.4 darwin/arm64).
@@ -267,9 +266,14 @@ that no wrapper can hide. Each event names one stage, no later one:
 that caused it, nil when the application closed the client, and again with
 `StateConnecting` for each failed reconnect attempt. Notifications are
 delivered in order, on the client's dispatcher goroutine together with the
-measurements; the last one (`StateDisconnected` from `Close`) is called by
-`Close` itself, after every earlier one, before it returns. `(*Client).State()` returns the current state at any time.
+measurements; changes that follow each other while the handler has not
+taken the first are delivered as one, the latest state with its error
+(since v1.22.0), so a reconnect loop that keeps failing while the handler
+is slow holds one notification. The last one (`StateDisconnected` from
+`Close`) is called by `Close` itself, after every earlier one, before it
+returns; when the dispatcher was abandoned at `Close`'s deadline it is not
+called. `(*Client).State()` returns the current state at any time.
 
 ## Known limitations
 
-- A logger must not block: the master's request goroutine writes its debug entry `request sent` (client/transaction.go) before it waits for the answer, and a logger that does not return holds that request past its context; the channel's reader writes `frame received` for each frame. Only the accept loops write their entries off their goroutine ([Accept loops](#accept-loops)).
+- A logger, metrics method or `WithSecurityEvents` function that blocks delays every observation after it (one observation goroutine per client or server): beyond 1024 waiting they are dropped and counted, not delivered. The level a logger's `DebugEnabled` reports is read on that goroutine, after each entry and at most once a second otherwise: a change takes effect within about a second.

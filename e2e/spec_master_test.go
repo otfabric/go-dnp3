@@ -4,9 +4,11 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,7 +144,11 @@ func TestSpec5_1_1_1_2_Rule2_SessionKeysFirst(t *testing.T) {
 	if res, err := p.c.Read(ctx(t), app.AllObjects(app.G80V1)); err != nil || res.IIN.Has(app.IINDeviceRestart) {
 		t.Fatalf("restart of the first response not cleared: %v %v", res, err)
 	}
-	n := len(log.requests())
+	// The metrics are called off the client's goroutines: wait for the
+	// READ above, the last request before the second restart.
+	before := []app.FunctionCode{app.FuncAuthRequest, app.FuncWrite, app.FuncRead, app.FuncRead}
+	log.waitAfter(t, 0, before...)
+	n := len(before)
 	p.srv.Restart()
 	log.waitAfter(t, n, app.FuncAuthRequest, app.FuncWrite, app.FuncRead)
 	// Controls work with the new keys.
@@ -159,8 +165,17 @@ func TestSpec5_1_1_1_2_Rule2_SessionKeysFirst(t *testing.T) {
 // LAN procedure (MASTER-5).
 func TestSpec5_1_1_2_Rule1_DefaultStartup(t *testing.T) {
 	r := &relay{}
-	reads := &readCounter{}
-	srv, err := server.New(server.WithMasters(1), server.WithHandler(r), server.WithMetrics(reads), server.WithTimeSync(time.Hour))
+	// The READ requests are counted by the authorizer, which the
+	// outstation asks before it answers: its metrics are called off its
+	// goroutines, possibly after Connect returned.
+	var reads atomic.Int64
+	count := server.WithAuthorizer(func(_ context.Context, req server.Request) error {
+		if req.Function == app.FuncRead {
+			reads.Add(1)
+		}
+		return nil
+	})
+	srv, err := server.New(server.WithMasters(1), server.WithHandler(r), count, server.WithTimeSync(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,10 +192,7 @@ func TestSpec5_1_1_2_Rule1_DefaultStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	reads.mu.Lock()
-	n := reads.reads
-	reads.mu.Unlock()
-	if n != 1 {
+	if n := reads.Load(); n != 1 {
 		t.Fatalf("%d READ requests before Connect returned, want the integrity poll", n)
 	}
 	waitUntil(t, "the startup measurements", func() bool {
@@ -247,6 +259,7 @@ func TestSpec10_3_4_1_LinkConfirmedTimeSync(t *testing.T) {
 	if _, err := p.c.IntegrityPoll(ctx(t)); err != nil {
 		t.Fatal(err)
 	}
+	_ = p.c.Close() // delivers the metrics calls that wait
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	for _, fc := range []app.FunctionCode{app.FuncRecordCurrentTime, app.FuncDelayMeasure, app.FuncWrite} {

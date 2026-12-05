@@ -200,6 +200,7 @@ func TestSpec7_5_3_3_AggressiveAfterKeyChange(t *testing.T) {
 	}
 	operate()
 	operate()
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 4 || got[0] || !got[1] || got[2] || !got[3] {
 		t.Fatalf("aggressive mode per control: %v, want [false true false true]", got)
 	}
@@ -232,6 +233,7 @@ func TestSpec7_5_3_4_AggressiveRefused(t *testing.T) {
 	if errs[0] != nil || !errors.As(errs[1], &ae) || ae.Code != app.AuthErrAggressiveModeNotSupported || errs[2] != nil || errs[3] != nil {
 		t.Fatalf("results %v", errs)
 	}
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 4 || got[0] || !got[1] || got[2] || got[3] {
 		t.Fatalf("aggressive mode per control: %v, want [false true false false]", got)
 	}
@@ -351,6 +353,7 @@ func TestSpec7_5_2_3_2_I_NoAckChallenged(t *testing.T) {
 		t.Fatalf("aggressive no-ack control took %v", d)
 	}
 	eventually(t, "aggressive no-ack control executed", func() bool { return executed.Load() == 3 })
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperateNoAck); len(got) != 2 || got[0] || !got[1] {
 		t.Fatalf("aggressive mode per no-ack control: %v", got)
 	}
@@ -835,6 +838,7 @@ func TestSpec7_4_1_6_AggressiveOverRequestLimit(t *testing.T) {
 			t.Fatalf("control request %d: %v", i, err)
 		}
 	}
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 3 || got[0] || got[1] || !got[2] {
 		t.Fatalf("aggressive mode per request: %v, want [false false true]", got)
 	}
@@ -918,6 +922,7 @@ func TestSpecTable7_13_CriticalNotSentWithoutKeys(t *testing.T) {
 	// The reconnection's key change loses every answer: it stays up
 	// without session keys (TestRekeyAfterFailedKeyChange).
 	lose.Store(true)
+	c.lane.Settle()
 	before := len(sent.aggressive(app.FuncDirectOperate))
 	srv.CloseConnections()
 	waitFor(t, "the reconnection without session keys", func() bool {
@@ -927,6 +932,7 @@ func TestSpecTable7_13_CriticalNotSentWithoutKeys(t *testing.T) {
 	if _, err := c.Operate(testCtx(t), DirectOperate, CROB(0, app.OpLatchOn, 0, 0)); !errors.Is(err, dnp3.ErrAuthentication) {
 		t.Fatalf("control without session keys: %v", err)
 	}
+	c.lane.Settle()
 	if n := len(sent.aggressive(app.FuncDirectOperate)); n != before {
 		t.Fatalf("%d controls sent without session keys", n-before)
 	}

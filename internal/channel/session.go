@@ -11,6 +11,7 @@ import (
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
+	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 	"github.com/otfabric/go-dnp3/transport"
 )
@@ -474,10 +475,10 @@ func (s *Session) handleFrame(f link.Frame) {
 	if f.Dir == s.cfg.Master {
 		// Receivers should ignore the DIR bit (clause 9.2.4.1.3.1): the
 		// address pair already decided that the frame is for this session.
-		log.Debug("frame with the DIR bit of this station's role", "frame", f.String())
+		log.Debug("frame with the DIR bit of this station's role", "frame", logx.Frame(&f))
 	}
 	if f.Dest == link.SelfAddress && !s.cfg.SelfAddress {
-		log.Debug("frame to the self address ignored: not enabled", "frame", f.String())
+		log.Debug("frame to the self address ignored: not enabled", "frame", logx.Frame(&f))
 		return
 	}
 	broadcast := f.Dest.Broadcast()
@@ -485,11 +486,11 @@ func (s *Session) handleFrame(f link.Frame) {
 		s.heard.Store(now)
 	}
 	if broadcast && s.cfg.Master {
-		log.Debug("broadcast frame to a master ignored", "frame", f.String())
+		log.Debug("broadcast frame to a master ignored", "frame", logx.Frame(&f))
 		return
 	}
 	if broadcast && !f.Function.HasData() {
-		log.Debug("broadcast frame without user data ignored", "frame", f.String())
+		log.Debug("broadcast frame without user data ignored", "frame", logx.Frame(&f))
 		return
 	}
 	if !f.Function.Primary() {
@@ -499,12 +500,12 @@ func (s *Session) handleFrame(f link.Frame) {
 			default:
 			}
 		} else {
-			log.Debug("unsolicited secondary frame ignored", "frame", f.String())
+			log.Debug("unsolicited secondary frame ignored", "frame", logx.Frame(&f))
 		}
 		return
 	}
 	if f.FCV != f.Function.UsesFCB() {
-		log.Warn("frame with invalid FCV bit ignored", "frame", f.String())
+		log.Warn("frame with invalid FCV bit ignored", "frame", logx.Frame(&f))
 		return
 	}
 
@@ -536,14 +537,14 @@ func (s *Session) handleFrame(f link.Frame) {
 			if !broadcast {
 				s.reply(link.SecondaryAck)
 			}
-			log.Debug("repeated confirmed user data discarded", "frame", f.String())
+			log.Debug("repeated confirmed user data discarded", "frame", logx.Frame(&f))
 			return
 		}
 		if !broadcast && s.wouldOverflow(f.Data) {
 			// Receive buffers full: NACK with DFC, and the frame count bit
 			// stays, so that the primary sends the frame again (clauses
 			// 9.2.4.1.3.5 and 9.2.7.2).
-			log.Warn("confirmed user data refused: receive queue full", "frame", f.String())
+			log.Warn("confirmed user data refused: receive queue full", "frame", logx.Frame(&f))
 			s.reply(link.SecondaryNack)
 			return
 		}
