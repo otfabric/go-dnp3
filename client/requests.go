@@ -258,6 +258,15 @@ func commandHeaders(cmds []Command) ([]app.Header, error) {
 // 1815-2012 clause 4.4.4.3 Rule 6), returns the statuses of those only.
 // Controls are never repeated by WithRetry.
 //
+// When the OPERATE or DIRECT_OPERATE request was handed to the link layer
+// and no response arrived, because the response timeout passed, the
+// connection was lost, ctx ended or the client was closed, the controls
+// may have been executed or not: the error wraps dnp3.ErrOutcomeUnknown
+// as well as the reason (dnp3.ErrTimeout, dnp3.ErrConnectionLost, the
+// context's error, dnp3.ErrClosed). Read the outputs back before deciding
+// to repeat a control. An error without it means the controls were not
+// sent, or the outstation's response says what became of them.
+//
 // With SelectBeforeOperate the OPERATE is sent only when the response to
 // the SELECT repeats, octet for octet, everything that followed the
 // function code in the request, with every status 0 and none of IIN2.0,

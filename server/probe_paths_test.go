@@ -61,10 +61,16 @@ func blockAssoc(t *testing.T, a *association) func() {
 	return done
 }
 
-// waitQueued waits until at least n functions wait in the queue of a.
+// waitQueued waits until at least n functions wait in the queue of a,
+// counting the sessions attach left to it.
 func waitQueued(t *testing.T, a *association, n int) {
 	t.Helper()
-	eventually(t, fmt.Sprintf("%d functions queued", n), func() bool { return len(a.fn) >= n })
+	eventually(t, fmt.Sprintf("%d functions queued", n), func() bool {
+		a.attachMu.Lock()
+		attaching := len(a.attaching)
+		a.attachMu.Unlock()
+		return len(a.fn)+attaching >= n
+	})
 }
 
 // answerProbe answers the outstation's keep-alive on the connection of m.

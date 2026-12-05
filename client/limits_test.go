@@ -240,11 +240,11 @@ func TestDispatcherCost(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 	d := newDispatcher(c)
-	d.push(notice{isState: true, cost: maxNoticeCost - 1})
+	d.push(notice{frag: &app.Fragment{}, cost: maxNoticeCost - 1})
 	if d.full() {
 		t.Fatal("full below the cost bound")
 	}
-	d.push(notice{isState: true, cost: 1})
+	d.push(notice{frag: &app.Fragment{}, cost: 1})
 	if !d.full() {
 		t.Fatal("not full at the cost bound")
 	}

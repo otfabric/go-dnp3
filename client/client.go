@@ -20,6 +20,7 @@ import (
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/internal/channel"
 	"github.com/otfabric/go-dnp3/internal/logx"
+	"github.com/otfabric/go-dnp3/internal/workers"
 	"github.com/otfabric/go-dnp3/link"
 	"github.com/otfabric/go-dnp3/secauth"
 )
@@ -83,7 +84,13 @@ type Client struct {
 	taskMu  sync.Mutex
 	queued  map[string]bool
 	closeCh chan struct{}
-	wg      sync.WaitGroup
+	wg      workers.Group
+	// lane delivers the calls of the application's logger and metrics,
+	// off the client's goroutines.
+	lane *logx.Lane
+	// abandoned counts the goroutines Close returned without: still in
+	// the application's code at its deadline.
+	abandoned atomic.Int64
 
 	// needTime is the NEED_TIME indication of the outstation's latest
 	// response.
@@ -124,10 +131,12 @@ func New(addr string, opts ...Option) (*Client, error) {
 			addr = net.JoinHostPort(addr, strconv.Itoa(port))
 		}
 	}
+	lane := logx.NewLane()
 	c := &Client{
 		addr:    addr,
 		opts:    o,
-		log:     logx.New(o.logger, "client", "remote", addr, "outstation", o.remote),
+		lane:    lane,
+		log:     logx.New(o.logger, "client", "remote", addr, "outstation", o.remote).On(lane),
 		turn:    make(chan struct{}, 1),
 		tasks:   make(chan task, 8),
 		queued:  make(map[string]bool),
@@ -139,15 +148,15 @@ func New(addr string, opts ...Option) (*Client, error) {
 	// The application's metrics are called guarded: a callback that does
 	// not return normally is logged, and the client goes on.
 	rm, _ := o.metrics.(dnp3.RequestMetrics)
-	c.rm = logx.RequestMetrics(rm, c.log)
+	c.rm = logx.RequestMetrics(rm, c.log, lane)
 	cm, _ := o.metrics.(dnp3.ClientMetrics)
-	c.cm = logx.ClientMetrics(cm, c.log)
+	c.cm = logx.ClientMetrics(cm, c.log, lane)
 	if o.metrics != nil {
 		// A wrapper around the application's Metrics that does not forward
 		// the optional interfaces hides them: say which were found.
 		c.log.Debug("metrics configured", "request_metrics", rm != nil, "client_metrics", cm != nil)
 	}
-	c.opts.metrics = logx.Metrics(o.metrics, c.log)
+	c.opts.metrics = logx.Metrics(o.metrics, c.log, lane)
 	if o.dualListener != nil {
 		c.dual = &dualEndpoint{c: c, l: o.dualListener, allow: o.dualAllow, wake: make(chan struct{}, 1),
 			decidingBy: make(map[netip.Prefix]int), expected: expectedIP(addr)}
@@ -526,9 +535,18 @@ func (c *Client) isClosed() bool {
 
 // Close closes the channel, stops reconnecting and the automatic tasks,
 // and fails pending requests with dnp3.ErrClosed. It waits for the
-// client's goroutines, the handler included, to finish, so it must not be
-// called from the Handler or the state handler, which run on one of them:
-// call go c.Close() there.
+// client's goroutines, and for the notices and the calls of the logger
+// and metrics that wait to be delivered, for at most the time of
+// WithCloseTimeout. A goroutine still in the application's code then (the
+// Handler, the state handler, a Dialer or StreamOpener, the logger or
+// metrics) is abandoned: Close returns without it, it ends when that code
+// returns, and it delivers nothing more. Abandoned counts them. Called
+// from the Handler, the state handler, the logger or metrics, Close does
+// not wait for the goroutine it is called on.
+//
+// The last state change, to dnp3.StateDisconnected, is delivered by Close
+// after every earlier notice, unless the goroutine that delivers them was
+// abandoned: then it is not delivered.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -538,24 +556,52 @@ func (c *Client) Close() error {
 	c.closed = true
 	ch := c.ch
 	c.mu.Unlock()
+	deadline := time.Now().Add(c.opts.closeTimeout)
 	close(c.closeCh)
 	if ch != nil {
 		ch.Close(nil)
 	}
 	c.dual.close()
-	c.wg.Wait()
-	// The dispatcher has stopped: the last notification is delivered here,
-	// after every earlier one.
+	self := c.events.gid.Load() == logx.GoID()
+	keep := 0
+	if self {
+		keep = 1
+	}
+	expired := time.NewTimer(time.Until(deadline))
+	n := c.wg.WaitUntil(keep, expired.C)
+	expired.Stop()
+	if n > 0 {
+		c.abandoned.Add(int64(n))
+		c.log.Warn("close: goroutines abandoned in the application's code", "count", n, "timeout", c.opts.closeTimeout)
+	}
+	// The dispatcher has stopped, or Close runs on it: the last
+	// notification is delivered here, after every earlier one.
 	c.mu.Lock()
 	changed := c.state != dnp3.StateDisconnected
 	c.state = dnp3.StateDisconnected
 	c.mu.Unlock()
-	if changed && c.opts.stateHandler != nil {
+	if changed && c.opts.stateHandler != nil && (n == 0 || self) {
 		// On the caller's goroutine: one that does not return normally is
 		// logged, as on the dispatcher's, and Close returns.
 		_ = logx.Run(c.log, "state handler", func() { c.opts.stateHandler(dnp3.StateDisconnected, nil) })
 	}
+	if c.lane.Close(max(time.Until(deadline), 0)) {
+		c.abandoned.Add(1)
+	}
 	return nil
+}
+
+// Abandoned returns the number of goroutines Close returned without:
+// they were still in the application's code at its deadline
+// (WithCloseTimeout). Each ends when that code returns.
+func (c *Client) Abandoned() int { return int(c.abandoned.Load()) }
+
+// Observations returns what became of the calls of the logger and
+// metrics: they are made on a goroutine of their own, never on one of the
+// client's.
+func (c *Client) Observations() dnp3.Observations {
+	st := c.lane.Stats()
+	return dnp3.Observations{Delivered: st.Delivered, Dropped: st.Dropped, Discarded: st.Discarded}
 }
 
 // lateResponse reports a response fragment no request takes

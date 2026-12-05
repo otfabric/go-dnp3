@@ -102,6 +102,7 @@ func TestSetUser_ReplaceInvalidatesKeys(t *testing.T) {
 	if err := m.srv.SetUser(User{Number: operatorUser, Role: secauth.RoleViewer, UpdateKey: newKey}); err != nil {
 		t.Fatal(err)
 	}
+	m.srv.lane.Settle()
 	if e := log.find(EventUserSet, true); len(e) != 1 || e[0].User != operatorUser || e[0].Role != secauth.RoleViewer || !e[0].HasRole {
 		t.Fatalf("user set %+v", e)
 	}
@@ -143,6 +144,7 @@ func TestRemoveUser(t *testing.T) {
 	if !m.srv.RemoveUser(operatorUser) || m.srv.RemoveUser(operatorUser) || m.srv.RemoveUser(99) {
 		t.Fatal("RemoveUser results")
 	}
+	m.srv.lane.Settle()
 	if e := log.find(EventUserRemoved, true); len(e) != 1 || e[0].User != operatorUser || e[0].Role != secauth.RoleOperator || !e[0].HasRole {
 		t.Fatalf("removed %+v", e)
 	}
@@ -319,6 +321,7 @@ func TestCheckRole_UserGone(t *testing.T) {
 	if r == nil || !r.none {
 		t.Fatalf("response %+v", r)
 	}
+	srv.lane.Settle()
 	if e := log.find(EventRoleDecision, false); len(e) != 1 || e[0].User != 42 || e[0].HasRole || !errors.Is(e[0].Err, ErrRoleRefused) {
 		t.Fatalf("events %+v", e)
 	}

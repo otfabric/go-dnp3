@@ -155,7 +155,7 @@ func (c *Client) release() { <-c.turn }
 // full (attempt waits for room before the first): the second request of a
 // two-step exchange, such as a time synchronization, then fails with
 // dnp3.ErrBusy.
-func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Header) (*Result, error) {
+func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Header) (out *Result, outErr error) {
 	if err := c.allows(fc); err != nil {
 		return nil, err
 	}
@@ -210,6 +210,13 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 	c.pending = t
 	c.mu.Unlock()
 	res.sending = time.Now()
+	// From here the request may have reached the outstation: a control
+	// that gets no response may have been executed (outcomeUnknown).
+	defer func() {
+		if outErr != nil && isControl(fc) && (out == nil || len(out.Fragments) == 0) {
+			outErr = outcomeUnknown(fc, outErr)
+		}
+	}()
 	if isTimeSync(fc, hs) {
 		// IEEE 1815-2012 clause 10.3.4.1: as unconfirmed user data, with
 		// no link layer retries.
@@ -307,7 +314,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 			res.Fragments = append(res.Fragments, f)
 			res.raw = append(res.raw, rf.raw)
 			res.IIN = f.IIN
-			c.events.response(f, cost, false)
+			c.events.response(f, cost, false, isAutomatic(ctx))
 			if f.Control.FIN {
 				c.onIIN(ctx, f.IIN)
 				if bits := f.IIN & dnp3.IINErrorBits; bits != 0 {
@@ -464,6 +471,21 @@ func (c *Client) attempt(ctx context.Context, fn func(ctx context.Context) error
 	defer r.Flush() // after the release
 	defer c.release()
 	return fn(channel.WithReports(ctx, r))
+}
+
+// isControl reports whether fc executes controls: OPERATE,
+// DIRECT_OPERATE and DIRECT_OPERATE_NO_ACK.
+func isControl(fc app.FunctionCode) bool {
+	return fc == app.FuncOperate || fc == app.FuncDirectOperate || fc == app.FuncDirectOperateNoAck
+}
+
+// outcomeUnknown is err of a control request that was handed to the link
+// layer and got no response: it wraps dnp3.ErrOutcomeUnknown as well.
+func outcomeUnknown(fc app.FunctionCode, err error) error {
+	if errors.Is(err, dnp3.ErrOutcomeUnknown) {
+		return err
+	}
+	return fmt.Errorf("%w: %s sent, no response: %w", dnp3.ErrOutcomeUnknown, fc, err)
 }
 
 // automaticKey marks the context of an automatic task (runTask).

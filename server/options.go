@@ -101,6 +101,7 @@ type options struct {
 	masterIPs      []netip.Prefix
 	authorizer     Authorizer
 	securityEvents func(SecurityEvent)
+	closeTimeout   time.Duration
 
 	deadbandIntegerOnly bool
 }
@@ -117,6 +118,26 @@ func defaultOptions() options {
 		maxControls:    16,
 		fileTimeout:    DefaultFileTimeout,
 		fileClass:      1,
+		closeTimeout:   DefaultCloseTimeout,
+	}
+}
+
+// DefaultCloseTimeout is the time of WithCloseTimeout by default.
+const DefaultCloseTimeout = 5 * time.Second
+
+// WithCloseTimeout sets how long Close waits at most for the goroutines
+// of the outstation that run the application's code: its associations'
+// (Handler, FileServer, Authorizer) and the one that calls the logger,
+// metrics and WithSecurityEvents. One still in that code then is
+// abandoned and counted (Server.Abandoned). d must be positive; the
+// default is DefaultCloseTimeout.
+func WithCloseTimeout(d time.Duration) Option {
+	return func(o *options) error {
+		if d <= 0 {
+			return invalidOption("close timeout %v not positive", d)
+		}
+		o.closeTimeout = d
+		return nil
 	}
 }
 

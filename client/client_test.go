@@ -155,6 +155,7 @@ func TestTimeoutAndRetry(t *testing.T) {
 	if !errors.Is(err, dnp3.ErrTimeout) {
 		t.Fatalf("silent outstation: %v", err)
 	}
+	c.lane.Settle()
 	if m.retries.Load() != 2 || m.done.Load() != 1 || m.requests.Load() != 1 {
 		t.Fatalf("retries %d done %d requests %d", m.retries.Load(), m.done.Load(), m.requests.Load())
 	}

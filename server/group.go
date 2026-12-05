@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
+	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -258,9 +259,25 @@ func (g *Group) Close() error {
 	// Deferred, so that it runs also when a listener's Close ends the
 	// goroutine (runtime.Goexit).
 	defer func() {
+		// At once, so that the group's Close takes no longer than its
+		// members' longest WithCloseTimeout.
+		// A member whose goroutine this is (Close called from its
+		// Handler or observations) is closed on it, so that it does not
+		// wait for it.
+		var closing sync.WaitGroup
+		id := logx.GoID()
+		var own *Server
 		for _, s := range g.servers {
-			_ = s.Close()
+			if s.runsOn(id) {
+				own = s
+				continue
+			}
+			closing.Go(func() { _ = s.Close() })
 		}
+		if own != nil {
+			_ = own.Close()
+		}
+		closing.Wait()
 		g.wg.Wait()
 	}()
 	closeListeners(g.servers[0].log, listeners)

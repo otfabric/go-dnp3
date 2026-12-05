@@ -247,6 +247,7 @@ func TestSpec10_3_4_1_LinkConfirmedTimeSync(t *testing.T) {
 	if _, err := p.c.IntegrityPoll(ctx(t)); err != nil {
 		t.Fatal(err)
 	}
+	_ = p.c.Close() // delivers the metrics calls that wait
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	for _, fc := range []app.FunctionCode{app.FuncRecordCurrentTime, app.FuncDelayMeasure, app.FuncWrite} {

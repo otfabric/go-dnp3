@@ -5,9 +5,11 @@ package client
 import (
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/logx"
 )
 
 // Measurement is one point value or event of a response: indexed data of
@@ -42,6 +44,11 @@ type ResponseInfo struct {
 	Seq uint8
 	// FIR and FIN mark the first and the final fragment of a response.
 	FIR, FIN bool
+	// Missed counts the fragments of responses to the application's own
+	// requests that were not handed to the Handler before this one,
+	// because it had fallen behind by 64 fragments: the Results of those
+	// requests have them.
+	Missed int
 }
 
 // Handler receives measurements. It is called for every fragment of every
@@ -53,8 +60,12 @@ type ResponseInfo struct {
 // that the outstation repeats them, and the client's automatic polls wait.
 // A panic in the handler is recovered and logged; the client goes on.
 //
-// A handler must not call [Client.Close] itself: Close waits for the
-// handler to return. Call it from another goroutine (go c.Close()).
+// A handler may call [Client.Close]: Close does not wait for the
+// goroutine it is called on. A handler that does not return within
+// WithCloseTimeout of Close is abandoned and counted (Client.Abandoned).
+// While it has fallen 64 fragments behind, the responses to the
+// application's own requests are not handed to it (their Results have
+// them): the next fragment counts them in ResponseInfo.Missed.
 type Handler interface {
 	HandleMeasurements(info ResponseInfo, ms []Measurement)
 }
@@ -173,11 +184,20 @@ type dispatcher struct {
 	held, cost int
 	// room is signalled when a notice has been delivered.
 	room chan struct{}
+	// missed counts the responses to the application's requests not
+	// queued since the last notice queued for the Handler, because the
+	// dispatcher was full: the next one carries the count
+	// (ResponseInfo.Missed).
+	missed int
+	// gid is the goroutine of run (logx.GoID): Close does not wait for
+	// it when it is called there.
+	gid atomic.Uint64
 }
 
 type notice struct {
 	frag        *app.Fragment
 	cost        int
+	missed      int
 	unsolicited bool
 	state       dnp3.State
 	err         error
@@ -198,6 +218,18 @@ func (d *dispatcher) full() bool {
 
 func (d *dispatcher) push(n notice) {
 	d.mu.Lock()
+	if n.isState && len(d.queue) > 0 && d.queue[len(d.queue)-1].isState {
+		// Coalesced with the state change before it, not delivered yet:
+		// the state handler learns the latest state and its reason, and
+		// a reconnect loop that fails while the handler is slow holds
+		// one notice, not one per attempt.
+		d.queue[len(d.queue)-1] = n
+		d.mu.Unlock()
+		return
+	}
+	if !n.isState {
+		n.missed, d.missed = d.missed, 0
+	}
 	d.queue = append(d.queue, n)
 	d.held++
 	d.cost += n.cost
@@ -209,11 +241,27 @@ func (d *dispatcher) push(n notice) {
 }
 
 // response queues a response fragment of the given cost (fragmentCost)
-// for the Handler.
-func (d *dispatcher) response(f *app.Fragment, cost int, unsolicited bool) {
-	if d.c.opts.handler != nil {
-		d.push(notice{frag: f, cost: cost, unsolicited: unsolicited})
+// for the Handler. A response to the application's own request (not
+// automatic, not unsolicited) is not queued while the dispatcher is full:
+// the request's Result has it, and the next fragment queued counts it in
+// ResponseInfo.Missed. Unsolicited and automatic responses are bounded
+// before they are received (Client.attempt, receiveUnsolicited).
+func (d *dispatcher) response(f *app.Fragment, cost int, unsolicited, automatic bool) {
+	if d.c.opts.handler == nil {
+		return
 	}
+	if !unsolicited && !automatic {
+		d.mu.Lock()
+		full := d.held >= maxNotices || d.cost >= maxNoticeCost
+		if full {
+			d.missed++
+		}
+		d.mu.Unlock()
+		if full {
+			return
+		}
+	}
+	d.push(notice{frag: f, cost: cost, unsolicited: unsolicited})
 }
 
 func (d *dispatcher) state(s dnp3.State, err error) {
@@ -226,6 +274,7 @@ func (d *dispatcher) state(s dnp3.State, err error) {
 // by a new goroutine, which the client's WaitGroup counts before this one
 // ends.
 func (d *dispatcher) run() {
+	d.gid.Store(logx.GoID())
 	defer d.c.wg.Done()
 	var rest []notice
 	returned := false
@@ -300,7 +349,7 @@ func (d *dispatcher) deliver(n notice) {
 	}
 	info := ResponseInfo{
 		Unsolicited: n.unsolicited, IIN: n.frag.IIN, Seq: n.frag.Control.Seq,
-		FIR: n.frag.Control.FIR, FIN: n.frag.Control.FIN,
+		FIR: n.frag.Control.FIR, FIN: n.frag.Control.FIN, Missed: n.missed,
 	}
 	if fh, ok := o.handler.(FragmentHandler); ok {
 		fh.HandleFragment(info, n.frag)

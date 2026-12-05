@@ -793,6 +793,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.badReply(chf)
 		m.recvFunc(app.FuncAuthResponse)
 		m.changeKeysWith(4, []byte("fedcba9876543210"), 0x20)
+		m.srv.lane.Settle()
 		if e := log.find(EventKeyChange, true); len(e) != 1 || e[0].Master != 1 || e[0].Connection == 0 || e[0].Request == 0 {
 			t.Fatalf("key change: %+v", e)
 		}
@@ -815,6 +816,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.recvFunc(app.FuncResponse)
 		m.send(aggressiveReq(3, csq+2, last, []byte("another session key, 32 octets."), crob))
 		m.recvFunc(app.FuncAuthResponse)
+		m.srv.lane.Settle()
 		if e := log.find(EventAuthentication, true); len(e) != 2 || e[0].Aggressive || !e[1].Aggressive || e[1].Request <= e[0].Request {
 			t.Fatalf("verified: %+v", e)
 		}

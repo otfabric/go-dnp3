@@ -212,14 +212,14 @@ func (m *allMetrics) OnUnsolicited(net.Addr, int, error) { m.did("ServerMetrics.
 // application's; one that does not return normally is logged, naming it,
 // and the caller goes on. Nil metrics stay nil.
 func TestGuardedMetrics(t *testing.T) {
-	if Metrics(nil, nil) != nil || RequestMetrics(nil, nil) != nil || ClientMetrics(nil, nil) != nil || ServerMetrics(nil, nil) != nil {
+	if Metrics(nil, nil, nil) != nil || RequestMetrics(nil, nil, nil) != nil || ClientMetrics(nil, nil, nil) != nil || ServerMetrics(nil, nil, nil) != nil {
 		t.Fatal("nil metrics are not nil once guarded")
 	}
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			l, buf := recorded()
 			m := &allMetrics{fail: fail}
-			mm, rm, cm, sm := Metrics(m, l), RequestMetrics(m, l), ClientMetrics(m, l), ServerMetrics(m, l)
+			mm, rm, cm, sm := Metrics(m, l, nil), RequestMetrics(m, l, nil), ClientMetrics(m, l, nil), ServerMetrics(m, l, nil)
 			for _, c := range metricsCalls {
 				buf.Reset()
 				c.call(mm, rm, cm, sm)

@@ -36,6 +36,14 @@ var (
 	// (server), or that a link layer confirmation did not arrive.
 	ErrTimeout = errors.New("dnp3: timeout")
 
+	// ErrOutcomeUnknown reports a control request (OPERATE,
+	// DIRECT_OPERATE, DIRECT_OPERATE_NO_ACK) that was handed to the link
+	// layer and got no response: it may have reached the outstation and
+	// been executed, or not. It wraps the reason, such as ErrTimeout,
+	// ErrConnectionLost or the context's error. Read the outputs back
+	// before deciding to repeat the control: the library never does.
+	ErrOutcomeUnknown = errors.New("dnp3: control outcome unknown: it may have been executed")
+
 	// ErrProtocol reports a peer that violated the protocol: a response
 	// whose objects do not match the request (a control echo that differs,
 	// a missing or unexpected object, a wrong file block), or a link layer

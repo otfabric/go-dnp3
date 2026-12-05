@@ -141,9 +141,9 @@ func TestStreamWriteLoggedAfterUnlock(t *testing.T) {
 		// logger's caller holds while it waits is not.
 		c, got := ch.Load(), make(chan struct{})
 		go func() {
-			c.wmu.Lock()
+			c.wmu <- struct{}{}
 			close(got) // taken
-			c.wmu.Unlock()
+			<-c.wmu
 		}()
 		select {
 		case <-got:

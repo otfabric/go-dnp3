@@ -75,13 +75,10 @@ func TestRequestFromMetricsOfARequest(t *testing.T) {
 				if _, err := c.Read(context.Background(), app.AllObjects(app.G1V0)); err != nil {
 					t.Fatalf("READ: %v", err)
 				}
-				select {
-				case err := <-m.nested:
-					if err != nil {
-						t.Fatalf("READ from %s: %v", hook, err)
-					}
-				default:
-					t.Fatalf("%s was not reported by the time the READ returned", hook)
+				// The metric is called on the client's observation
+				// goroutine, after the READ returned or while it runs.
+				if err := <-m.nested; err != nil {
+					t.Fatalf("READ from %s: %v", hook, err)
 				}
 			})
 		})
@@ -90,10 +87,9 @@ func TestRequestFromMetricsOfARequest(t *testing.T) {
 
 // TestRequestFromOnFrameSentOfAConfirmation (C2, C3; DNP-4): OnFrameSent
 // of the confirmation of an unsolicited response, which the session
-// goroutine sends with sendMu held, is reported after sendMu: a READ from
-// it does not wait for a lock its own goroutine holds. It cannot be
-// answered while it holds the session goroutine, so it ends with the
-// response timeout, and Close returns.
+// goroutine sends with sendMu held, is called on the client's observation
+// goroutine: a READ from it holds no goroutine of the protocol and is
+// answered.
 func TestRequestFromOnFrameSentOfAConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newReentrantMetrics("OnFrameSent")
@@ -101,8 +97,8 @@ func TestRequestFromOnFrameSentOfAConfirmation(t *testing.T) {
 		m.c.Store(c)
 		m.armed.Store(true)
 		o.send(unsolicitedNo(0, 0))
-		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
-			t.Fatalf("READ from OnFrameSent of a confirmation: %v, want dnp3.ErrTimeout", err)
+		if err := <-m.nested; err != nil {
+			t.Fatalf("READ from OnFrameSent of a confirmation: %v", err)
 		}
 		synctest.Wait()
 		if got := o.confirms.Load(); got != 1 {
@@ -115,7 +111,8 @@ func TestRequestFromOnFrameSentOfAConfirmation(t *testing.T) {
 }
 
 // TestRequestFromOnDecodeError (C2; DNP-4): OnDecodeError of a fragment
-// the client cannot decode is reported after sendMu.
+// the client cannot decode is called on the client's observation
+// goroutine: a READ from it is answered.
 func TestRequestFromOnDecodeError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newReentrantMetrics("OnDecodeError")
@@ -123,8 +120,8 @@ func TestRequestFromOnDecodeError(t *testing.T) {
 		m.c.Store(c)
 		m.armed.Store(true)
 		_ = o.sess.Send(context.Background(), []byte{0xC0}) // a fragment too short to decode
-		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
-			t.Fatalf("READ from OnDecodeError: %v, want dnp3.ErrTimeout", err)
+		if err := <-m.nested; err != nil {
+			t.Fatalf("READ from OnDecodeError: %v", err)
 		}
 	})
 }
@@ -161,6 +158,7 @@ func TestLoggerReadsStateOnAuthenticationPaths(t *testing.T) {
 		t.Helper()
 		before := h.entries.Load()
 		f()
+		c.lane.Settle()
 		if h.entries.Load() == before {
 			t.Errorf("%s: nothing logged", what)
 		}
@@ -269,9 +267,9 @@ func TestRequestWaitsForSendLockWithinItsContext(t *testing.T) {
 
 // TestRequestFromOnDecodeErrorOfADroppedResponse (C2; DNP-4): OnDecodeError
 // of an unsolicited response dropped while the handler's queue is full is
-// reported after sendMu, as that of a fragment the client cannot decode:
-// a READ from it does not wait for a lock its own goroutine holds, and
-// ends with the response timeout. The response is not confirmed.
+// called on the client's observation goroutine, as that of a fragment the
+// client cannot decode: a READ from it is answered. The response is not
+// confirmed.
 func TestRequestFromOnDecodeErrorOfADroppedResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -288,8 +286,8 @@ func TestRequestFromOnDecodeErrorOfADroppedResponse(t *testing.T) {
 		}
 		m.armed.Store(true)
 		o.send(unsolicitedNo(maxNotices, 0))
-		if err := <-m.nested; !errors.Is(err, dnp3.ErrTimeout) {
-			t.Fatalf("READ from OnDecodeError of a dropped response: %v, want dnp3.ErrTimeout", err)
+		if err := <-m.nested; err != nil {
+			t.Fatalf("READ from OnDecodeError of a dropped response: %v", err)
 		}
 		synctest.Wait()
 		if got := o.confirms.Load(); got != maxNotices {

@@ -200,6 +200,7 @@ func TestSpec7_5_3_3_AggressiveAfterKeyChange(t *testing.T) {
 	}
 	operate()
 	operate()
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 4 || got[0] || !got[1] || got[2] || !got[3] {
 		t.Fatalf("aggressive mode per control: %v, want [false true false true]", got)
 	}
@@ -232,6 +233,7 @@ func TestSpec7_5_3_4_AggressiveRefused(t *testing.T) {
 	if errs[0] != nil || !errors.As(errs[1], &ae) || ae.Code != app.AuthErrAggressiveModeNotSupported || errs[2] != nil || errs[3] != nil {
 		t.Fatalf("results %v", errs)
 	}
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 4 || got[0] || !got[1] || got[2] || got[3] {
 		t.Fatalf("aggressive mode per control: %v, want [false true false false]", got)
 	}
@@ -351,6 +353,7 @@ func TestSpec7_5_2_3_2_I_NoAckChallenged(t *testing.T) {
 		t.Fatalf("aggressive no-ack control took %v", d)
 	}
 	eventually(t, "aggressive no-ack control executed", func() bool { return executed.Load() == 3 })
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperateNoAck); len(got) != 2 || got[0] || !got[1] {
 		t.Fatalf("aggressive mode per no-ack control: %v", got)
 	}
@@ -835,6 +838,7 @@ func TestSpec7_4_1_6_AggressiveOverRequestLimit(t *testing.T) {
 			t.Fatalf("control request %d: %v", i, err)
 		}
 	}
+	c.lane.Settle()
 	if got := rec.aggressive(app.FuncDirectOperate); len(got) != 3 || got[0] || got[1] || !got[2] {
 		t.Fatalf("aggressive mode per request: %v, want [false false true]", got)
 	}

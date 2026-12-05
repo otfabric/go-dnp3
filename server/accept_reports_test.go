@@ -331,9 +331,9 @@ func TestLimitRefusalsAtAcceptLeaveMastersServed(t *testing.T) {
 }
 
 // TestRefusedConnectionEventsInOrder: while WithSecurityEvents does not
-// return, the events of refused connections wait in order, at most 64;
-// those beyond are dropped, counted and logged, and every refusal is
-// either delivered or counted.
+// return, the events of refused connections wait in order, with the
+// server's other observations (LaneDepth); every refusal is either
+// delivered or counted as dropped.
 func TestRefusedConnectionEventsInOrder(t *testing.T) {
 	const refused = 80
 	gate := make(chan struct{})
@@ -366,19 +366,16 @@ func TestRefusedConnectionEventsInOrder(t *testing.T) {
 		}
 	}
 	close(gate)
-	dropped := func() int { return log.count("security events of refused connections dropped") }
+	dropped := func() int { return int(s.Observations().Dropped) }
 	waitUntil(t, "every refusal delivered or counted", func() bool { return len(o.refused())+dropped() == refused })
 	events := o.refused()
-	if len(events) > 1+acceptEventDepth {
-		t.Errorf("%d events delivered, want at most %d: one in hand and %d waiting", len(events), 1+acceptEventDepth, acceptEventDepth)
-	}
 	for i := 1; i < len(events); i++ {
 		if events[i].Remote.(*net.TCPAddr).Port <= events[i-1].Remote.(*net.TCPAddr).Port {
 			t.Fatalf("event %d is for port %d after port %d: not in the order of the refusals", i, events[i].Remote.(*net.TCPAddr).Port, events[i-1].Remote.(*net.TCPAddr).Port)
 		}
 	}
-	if dropped() == 0 {
-		t.Error("no drop counted")
+	if dropped() != 0 {
+		t.Errorf("%d events dropped, fewer than LaneDepth waited", dropped())
 	}
 }
 

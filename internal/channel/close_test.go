@@ -310,10 +310,12 @@ func TestStreamWriteGoexitUnlocksWrites(t *testing.T) {
 			_ = s.SendUnconfirmed(context.Background(), payload(5))
 		}()
 		<-returned
-		if !ch.wmu.TryLock() {
+		select {
+		case ch.wmu <- struct{}{}:
+			<-ch.wmu
+		default:
 			t.Fatal("the channel's write lock is held after Stream.Write ended its goroutine")
 		}
-		ch.wmu.Unlock()
 		if !s.pmu.TryLock() {
 			t.Fatal("the session's send lock is held after Stream.Write ended its goroutine")
 		}

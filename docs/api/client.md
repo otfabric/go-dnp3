@@ -19,6 +19,12 @@ Errors match the sentinels of the root package with errors.Is; see ERRORS.md. AP
 ## Constants
 
 ```go
+const DefaultCloseTimeout = 5 * time.Second
+```
+
+DefaultCloseTimeout is the time of WithCloseTimeout by default.
+
+```go
 const DefaultKeyChangeCount = 1000
 ```
 
@@ -75,6 +81,12 @@ type Client struct {
 	// turn admits one transaction at a time; waiting counts the requests
 	// queued for it.
 
+	// lane delivers the calls of the application's logger and metrics,
+	// off the client's goroutines.
+
+	// abandoned counts the goroutines Close returned without: still in
+	// the application's code at its deadline.
+
 	// needTime is the NEED_TIME indication of the outstation's latest
 	// response.
 
@@ -105,6 +117,14 @@ func New(addr string, opts ...Option) (*Client, error)
 ```
 
 New returns a client for the outstation at addr ("host:port"; the port defaults to DefaultPort, 20000, and with WithTLS to DefaultTLSPort, 19999). The client is not connected until Connect.
+
+#### func (Client) Abandoned
+
+```go
+func (c *Client) Abandoned() int
+```
+
+Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout). Each ends when that code returns.
 
 #### func (Client) ActivateConfig
 
@@ -172,7 +192,9 @@ ClearRestart clears IIN1.7 (DEVICE\_RESTART) by writing g80v1 index 7 (IEEE 1815
 func (c *Client) Close() error
 ```
 
-Close closes the channel, stops reconnecting and the automatic tasks, and fails pending requests with dnp3.ErrClosed. It waits for the client's goroutines, the handler included, to finish, so it must not be called from the Handler or the state handler, which run on one of them: call go c.Close() there.
+Close closes the channel, stops reconnecting and the automatic tasks, and fails pending requests with dnp3.ErrClosed. It waits for the client's goroutines, and for the notices and the calls of the logger and metrics that wait to be delivered, for at most the time of WithCloseTimeout. A goroutine still in the application's code then (the Handler, the state handler, a Dialer or StreamOpener, the logger or metrics) is abandoned: Close returns without it, it ends when that code returns, and it delivers nothing more. Abandoned counts them. Called from the Handler, the state handler, the logger or metrics, Close does not wait for the goroutine it is called on.
+
+The last state change, to dnp3.StateDisconnected, is delivered by Close after every earlier notice, unless the goroutine that delivers them was abandoned: then it is not delivered.
 
 #### func (Client) ColdRestart
 
@@ -270,6 +292,14 @@ func (c *Client) ListDirectory(ctx context.Context, name string, o FileOptions) 
 
 ListDirectory reads the directory name and returns its entries. A listing longer than 16 MiB, each entry counted with the memory its descriptor takes, is refused with dnp3.ErrProtocol, and the transfer aborted.
 
+#### func (Client) Observations
+
+```go
+func (c *Client) Observations() dnp3.Observations
+```
+
+Observations returns what became of the calls of the logger and metrics: they are made on a goroutine of their own, never on one of the client's.
+
 #### func (Client) Operate
 
 ```go
@@ -279,6 +309,8 @@ func (c *Client) Operate(ctx context.Context, mode CommandMode, cmds ...Command)
 Operate executes controls and returns the status the outstation reported for each, in order. With DirectOperateNoAck the statuses are all app.StatusSuccess: nothing is reported.
 
 A status other than success fails with a \*dnp3.CommandError for the first such control; the statuses are returned as well. A truncated response, which holds the controls up to the first that failed (IEEE 1815-2012 clause 4.4.4.3 Rule 6), returns the statuses of those only. Controls are never repeated by WithRetry.
+
+When the OPERATE or DIRECT\_OPERATE request was handed to the link layer and no response arrived, because the response timeout passed, the connection was lost, ctx ended or the client was closed, the controls may have been executed or not: the error wraps dnp3.ErrOutcomeUnknown as well as the reason (dnp3.ErrTimeout, dnp3.ErrConnectionLost, the context's error, dnp3.ErrClosed). Read the outputs back before deciding to repeat a control. An error without it means the controls were not sent, or the outstation's response says what became of them.
 
 With SelectBeforeOperate the OPERATE is sent only when the response to the SELECT repeats, octet for octet, everything that followed the function code in the request, with every status 0 and none of IIN2.0, 2.1, 2.2 and 2.4 set (clause 4.4.4.3 Rule 8); a response that differs otherwise than in its statuses fails with dnp3.ErrProtocol.
 
@@ -526,7 +558,7 @@ type Handler interface {
 
 Handler receives measurements. It is called for every fragment of every response and unsolicited response, in the order they arrived, on a goroutine of the client's own: a slow handler does not delay the protocol, and a handler may issue requests. A handler that falls far behind (64 fragments) holds back what the outstation can push: while it does, unsolicited responses are neither processed nor confirmed, so that the outstation repeats them, and the client's automatic polls wait. A panic in the handler is recovered and logged; the client goes on.
 
-A handler must not call [Client.Close](#func-client-close) itself: Close waits for the handler to return. Call it from another goroutine (go c.Close()).
+A handler may call [Client.Close](#func-client-close): Close does not wait for the goroutine it is called on. A handler that does not return within WithCloseTimeout of Close is abandoned and counted (Client.Abandoned). While it has fallen 64 fragments behind, the responses to the application's own requests are not handed to it (their Results have them): the next fragment counts them in ResponseInfo.Missed.
 
 ### type HandlerFunc
 
@@ -670,6 +702,14 @@ func WithChallengeMACs(algs ...app.MACAlgorithm) Option
 ```
 
 WithChallengeMACs limits the MAC algorithms an outstation's challenge may ask for. The challenge (g120v1, IEEE 1815-2012 A.45.1) names the algorithm of the reply and of aggressive mode requests; a challenge asking for another one fails the request with dnp3.ErrAuthentication. By default every algorithm package secauth computes is accepted except the obsolete HMAC-SHA-1 truncated to 4 octets and, over TCP/IP or UDP/IP (the built-in dialer, or a stream whose remote address is a TCP or UDP address), the truncations to 8 octets, which clauses 7.6.1.1.1 and 7.6.1.1.2 allow on serial links only; this option can allow them. The algorithm of secauth.User is the one the session key change and the outstation's key status use; it need not be in the list.
+
+#### func WithCloseTimeout
+
+```go
+func WithCloseTimeout(d time.Duration) Option
+```
+
+WithCloseTimeout sets how long Close waits at most for the goroutines of the client that run the application's code: the one that delivers to the Handler and the state handler, the one that reconnects (Dialer, StreamOpener), and the one that calls the logger and metrics. One still in that code then is abandoned and counted (Client.Abandoned). d must be positive; the default is DefaultCloseTimeout.
 
 #### func WithDialer
 
@@ -837,7 +877,7 @@ WithStartup sets what the client does each time the channel is established; see 
 func WithStateHandler(f func(state dnp3.State, err error)) Option
 ```
 
-WithStateHandler sets a function called on every change of the channel state, with the error that caused it (nil when the application closed the client). It runs on the goroutine of the [Handler](#type-handler), in order with the measurements, where a panic in it is recovered and logged; the last call, made by Close, runs on Close's goroutine. Like the Handler it must not call Close itself: call go c.Close() instead.
+WithStateHandler sets a function called on every change of the channel state, with the error that caused it (nil when the application closed the client). It runs on the goroutine of the [Handler](#type-handler), in order with the measurements, where a panic in it is recovered and logged; the last call, made by Close, runs on Close's goroutine. Changes that follow each other while the handler has not taken the first are delivered as one: the latest state with its error. It may call Close.
 
 #### func WithStream
 
@@ -916,6 +956,11 @@ type ResponseInfo struct {
 	Seq uint8
 	// FIR and FIN mark the first and the final fragment of a response.
 	FIR, FIN bool
+	// Missed counts the fragments of responses to the application's own
+	// requests that were not handed to the Handler before this one,
+	// because it had fallen behind by 64 fragments: the Results of those
+	// requests have them.
+	Missed int
 }
 ```
 

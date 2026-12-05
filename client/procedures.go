@@ -213,7 +213,7 @@ func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, 
 		c.log.Debug("repeated unsolicited response ignored", "seq", f.Control.Seq)
 		return
 	}
-	c.events.response(f, fragmentCost(f, data), true)
+	c.events.response(f, fragmentCost(f, data), true, false)
 	c.onIIN(ctx, f.IIN)
 	if sameSeq && !repeat && c.opts.autoIntegrity {
 		c.log.Debug("new unsolicited response with the previous sequence number: integrity poll", "seq", f.Control.Seq)

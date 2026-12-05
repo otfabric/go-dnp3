@@ -104,6 +104,7 @@ func TestRestartReportedWithKeyChange(t *testing.T) {
 	})
 	c = authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey}, WithLogger(log))
 	c.onIIN(context.Background(), app.IINDeviceRestart)
+	c.lane.Settle()
 	if !decided.Load() {
 		t.Fatal("no session key change decided for IIN1.7 newly set")
 	}
