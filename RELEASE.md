@@ -11,8 +11,6 @@ A client and a server no longer run the application's logger, metrics or `WithSe
 
 This is a minor release under engineering ADR-0021: the behaviour of v1 changes to fix demonstrated concurrency defects, without an option to restore the old behaviour. New exported identifiers only; see Upgrading.
 
-Closes GHSA-3gg2-xw4j-8vjc and GHSA-mw7g-rxxg-68ph.
-
 ## Upgrading
 
 ### Breaking
