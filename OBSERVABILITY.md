@@ -62,8 +62,8 @@ runs only while there is something to write; `Close` waits for it, and
 after `Server.Close` or `Group.Close` nothing more is written. When the
 logger ends that goroutine (`runtime.Goexit`), the entries in hand are lost
 and the later ones are written. The security events of the connections the
-outstation refuses go the same way, one by one ([Security
-events](#security-events)).
+outstation refuses are handed by the accept loop to the observation
+goroutine, which waits for nothing ([Security events](#security-events)).
 
 ### Context
 
@@ -98,7 +98,6 @@ identifiers.
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
 | warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote` (the latest), `limit`, `count` |
-| warn | `security events of refused connections dropped: WithSecurityEvents did not keep up` (more than 64 `EventConnectionRefused` waited for the function; see [Security events](#security-events)) | `count` |
 | warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote_addr` (the latest), `limit`, `count` |
 | warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
@@ -241,13 +240,9 @@ that no wrapper can hide. Each event names one stage, no later one:
   request for the life of the server, so that its authentication, its
   decision and the close of its connection can be joined. They are keys,
   not metric labels.
-- **Delivery.** `EventConnectionRefused` is delivered off the accept loop,
-  so that a function that has not returned does not keep the next
-  connection from being accepted: by a goroutine of the `Server` or
-  `Group` of its own, one event at a time, in the order of the refusals.
-  Every event, these and the others, is delivered on the server's
-  observation goroutine (see [Metrics](#metrics)), in the order they
-  happened, with the log entries: never on a channel's reader, an
+- **Delivery.** Every event, `EventConnectionRefused` of an accept loop
+  included, is delivered on the server's observation goroutine (see
+  [Metrics](#metrics)), in the order they happened, with the log entries: never on a channel's reader, an
   association or a timer, so a function that blocks delays the events
   after it, not a master. At most 1024 observations wait; one beyond is
   dropped and counted (`Server.Observations`). `Close` waits for those that

@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -386,4 +388,61 @@ func TestAcceptReportsWithoutATarget(t *testing.T) {
 	r.refused(refusedLimit, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1)}, 1, errMaxConnections)
 	r.acceptFailed(errors.New("accept: too many open files"))
 	r.failure(failedAccept, nil)
+}
+
+// TestRefusedConnectionEventsCountedWhenLate: the security events of
+// refused connections go to the observation goroutine at once, also while
+// the goroutine that writes the accept loop's log entries has not started:
+// each is delivered or, beyond LaneDepth waiting, dropped and counted in
+// Observations().Dropped; none is lost uncounted.
+func TestRefusedConnectionEventsCountedWhenLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const beyond = 10
+		gate := make(chan struct{})
+		var mu sync.Mutex
+		delivered := 0
+		log := &waitingLog{gate: make(chan struct{})}
+		close(log.gate)
+		s := newServer(t, WithLogger(log), WithSecurityEvents(func(e SecurityEvent) {
+			if e.Kind != EventConnectionRefused {
+				return
+			}
+			<-gate
+			mu.Lock()
+			delivered++
+			mu.Unlock()
+		}))
+		// The goroutine of the log entries starts late: when held runs.
+		var held []func()
+		r := newAcceptReports(s.log, s.observe, func(f func()) bool {
+			held = append(held, f)
+			return true
+		})
+		remote := &net.TCPAddr{IP: net.IPv4(198, 51, 100, 66), Port: 20000}
+		// The first event is in the function, which does not return; then
+		// LaneDepth wait, and the ones beyond are dropped.
+		r.refused(refusedLimit, remote, 1, errMaxConnections)
+		synctest.Wait()
+		for range logx.LaneDepth + beyond {
+			r.refused(refusedLimit, remote, 1, errMaxConnections)
+		}
+		close(gate)
+		synctest.Wait()
+		for _, f := range held {
+			f()
+		}
+		s.lane.Settle()
+		mu.Lock()
+		got := delivered
+		mu.Unlock()
+		if want := 1 + logx.LaneDepth; got != want {
+			t.Errorf("%d events delivered, want %d", got, want)
+		}
+		if d := s.Observations().Dropped; d != beyond {
+			t.Errorf("Observations().Dropped = %d, want %d", d, beyond)
+		}
+		if n := log.count("connection refused: limit reached"); n != 1+logx.LaneDepth+beyond {
+			t.Errorf("entries count %d refused connections, want %d", n, 1+logx.LaneDepth+beyond)
+		}
+	})
 }
