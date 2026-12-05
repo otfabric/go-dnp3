@@ -257,7 +257,7 @@ Constants: `DefaultPort` (20000), `DefaultTLSPort` (19999), `DefaultEventLimit` 
 `DefaultExpectedKeyChangeCount` (2000), `DefaultMaxKeyStatusRequests` (5), `MaxScheduledFreezes` (16: the FREEZE_AT_TIME
 requests the server keeps waiting at once, counted across all associations;
 a periodic one keeps its place until `Close`, and an interval below 100 ms
-is served as 100 ms); the variable `DefaultCritical`. `Class` is an event class
+is served as 100 ms); `MaxConcurrentBatches` (32: the `Database.Batch` functions that run at once on one database), `MaxBatchUpdates` (16384: the updates one `Batch` stages); the variable `DefaultCritical`. Errors of `Database.Batch`: `ErrBatchBusy`, `ErrBatchFull`, `ErrBatchConflict`, `ErrBatchInvalidated`. `Class` is an event class
 (1..3) as `PointConfig`, `Unsolicited` and `SecureAuth` take it.
 
 ### Database
@@ -268,7 +268,8 @@ is served as 100 ms); the variable `DefaultCritical`. `Class` is an event class
 | `PointConfig` | `Class`, `StaticVariation`, `EventVariation`, `Deadband` (a finite number ≥ 0), `ExcludeFromClass0`; for outputs `CommandEventClass`, `CommandEventVariation` (g13v2, g43v3) |
 | `(*Database).Add`, `Remove`, `Get`, `Len` | Points |
 | `(*Database).Update(t, index, value, mode)` | `EventMode`: `EventOnChange`, `EventForce`, `EventSuppress` |
-| `(*Database).Batch(func(*Batch) error)` | Updates whose events are reported together (`Batch.Update` and the typed forms); a function that does not return normally is logged and counts as one that returned an error, which `Batch` returns |
+| `(*Database).Batch(func(*Batch) error)` | Updates whose events are reported together. The function runs without the database locked and stages them with `Batch.Update`; they are applied at one commit when it returns nil, or not at all. The commit is refused with `ErrBatchInvalidated` (a point removed or replaced meanwhile) or `ErrBatchConflict` (a point another commit updated meanwhile); the function is never called again. At most `MaxConcurrentBatches` functions run at once (`ErrBatchBusy` beyond) and a Batch stages at most `MaxBatchUpdates` updates (`ErrBatchFull`). A function that returns an error, panics or ends its goroutine applies nothing; a panic is logged and counts as an error, which `Batch` returns |
+| `(*Database).BatchStats()` | `BatchStats`: `Committed`, `Failed`, `Refused`, `Overflowed`, `Conflicted`, `Invalidated` |
 | `AddBinaryInput` ... `AddOctetString`, `UpdateBinaryInput` ... `UpdateOctetString` | Typed forms |
 
 ### Handlers

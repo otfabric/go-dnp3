@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -400,7 +401,7 @@ func (st *station) Operate(_ context.Context, c server.Command, op server.Operat
 	}
 	p, t, _ := st.output(c)
 	db := st.srv.Database()
-	_ = db.Batch(func(b *server.Batch) error {
+	update := func(b *server.Batch) error {
 		switch v := c.Value.(type) {
 		case app.CROB:
 			on, _ := crobValue(v)
@@ -415,7 +416,14 @@ func (st *station) Operate(_ context.Context, c server.Command, op server.Operat
 			}
 		}
 		return nil
-	})
+	}
+	// A Batch refused because another commit updated its points while it
+	// ran applied nothing: the station runs it again, a few times at most.
+	for range 3 {
+		if err := db.Batch(update); !errors.Is(err, server.ErrBatchConflict) {
+			break
+		}
+	}
 	return app.StatusSuccess
 }
 

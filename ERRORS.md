@@ -192,7 +192,11 @@ through:
 |-----------|----------------|
 | A request it could not decode | IIN2 bits in the response; `Metrics.OnDecodeError` |
 | A frame of a new master address beyond `WithMaxAssociations` | dropped; `Metrics.OnDecodeError`; a debug entry |
-| A `Database.Batch` function that does not return normally | `Batch` returns an error whose message names it; no events are reported; logged with its stack |
+| A `Database.Batch` function that returns an error or does not return normally | nothing it staged is applied and no events are reported; `Batch` returns the error, or an error whose message names the function for a panic, which is logged with its stack; `BatchStats().Failed` |
+| A `Database.Batch` beyond `MaxConcurrentBatches` running functions | `server.ErrBatchBusy`; the function is not called; `BatchStats().Refused` |
+| A `Database.Batch` function that stages more than `MaxBatchUpdates` updates | the update beyond returns `server.ErrBatchFull`; the Batch applies nothing and returns `server.ErrBatchFull`; `BatchStats().Overflowed` |
+| A `Database.Batch` whose point another commit updated while its function ran | `server.ErrBatchConflict`; nothing applied, the function not called again; `BatchStats().Conflicted` |
+| A `Database.Batch` whose point was removed or replaced while its function ran, or an update staged after its function returned | `server.ErrBatchInvalidated`; nothing applied; `BatchStats().Invalidated` |
 | Events discarded because the buffer was full | EVENT_BUFFER_OVERFLOW; `ServerMetrics.OnEventsDiscarded`; a warning |
 | An unsolicited response that was never confirmed | `ServerMetrics.OnUnsolicited` with an error wrapping `ErrTimeout`; the events are reported later |
 | A failed authentication, a late reply, a refused key change or aggressive mode request | an authentication error object to the master; a warning; the security statistics (g121, g122 events) |

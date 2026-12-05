@@ -67,12 +67,50 @@ const DefaultTLSPort = 19999
 DefaultTLSPort is the port of DNP3 over TLS: IEEE 1815-2012 clause 7.8.8 makes 19999 the default, and clause 13.2.2.2 requires devices that use TLS to support it.
 
 ```go
+const MaxBatchUpdates = 16384
+```
+
+MaxBatchUpdates is how many updates one [Batch](#type-batch) stages. An update beyond it is refused with ErrBatchFull, and the Batch then commits nothing: it returns ErrBatchFull and is counted in [BatchStats](#type-batchstats).Overflowed.
+
+```go
+const MaxConcurrentBatches = 32
+```
+
+MaxConcurrentBatches is how many functions of [Database.Batch](#func-database-batch) run at once on one Database. A Batch beyond it is refused with ErrBatchBusy without calling its function, and counted in [BatchStats](#type-batchstats).Refused.
+
+```go
 const MaxScheduledFreezes = 16
 ```
 
 MaxScheduledFreezes is how many FREEZE\_AT\_TIME schedules the outstation keeps at once; a request for more is refused. A schedule belongs to the Server: a periodic one keeps its place until a new FREEZE\_AT\_TIME for its points or Close, whatever happens to the master's connection.
 
 ## Variables
+
+```go
+var (
+	// ErrBatchBusy reports a Batch refused because MaxConcurrentBatches
+	// functions were running: its function was not called.
+	ErrBatchBusy = errors.New("server: too many Database.Batch functions running")
+
+	// ErrBatchFull reports a Batch whose function staged more than
+	// MaxBatchUpdates updates.
+	ErrBatchFull = errors.New("server: Database.Batch staged too many updates")
+
+	// ErrBatchConflict reports a Batch that updates a point which another
+	// commit (a Batch, Database.Update, a freeze) updated while its
+	// function ran: committing it would overwrite a value its function did
+	// not see.
+	ErrBatchConflict = errors.New("server: Database.Batch conflicts with a commit made while its function ran")
+
+	// ErrBatchInvalidated reports a Batch that updates a point which was
+	// removed or replaced (Database.Remove, Database.Add) while its
+	// function ran, and an update staged on a Batch whose function has
+	// returned.
+	ErrBatchInvalidated = errors.New("server: Database.Batch updates a point that was removed or replaced")
+)
+```
+
+Errors of [Database.Batch](#func-database-batch). A Batch that returns one of them applied nothing and reported no event, and did not call its function again.
 
 ```go
 var DefaultCritical = secauth.DefaultCritical
@@ -159,11 +197,20 @@ Authorizer decides whether the outstation carries out a request. It is asked for
 
 ```go
 type Batch struct {
-	// contains filtered or unexported fields
+
+	// direct is a Batch of the library's own (Database.Update, a freeze):
+	// its updates are applied as they are made, with the database locked,
+	// and their events collected in events.
+
+	// start is the commit the Batch started at.
+
+	// ended is set when the function has returned; full when it staged
+	// more than MaxBatchUpdates.
+
 }
 ```
 
-Batch is a set of updates applied together: the events they produce reach the event buffers at once, so that they are reported in the same response.
+Batch is a set of updates applied together: the events they produce reach the event buffers at once, so that they are reported in the same response. The function of [Database.Batch](#func-database-batch) stages them with Update; the Batch applies them when the function returns nil.
 
 #### func (Batch) Update
 
@@ -171,7 +218,29 @@ Batch is a set of updates applied together: the events they produce reach the ev
 func (b *Batch) Update(t PointType, index uint32, v app.Value, mode EventMode) error
 ```
 
-Update is [Database.Update](#func-database-update) inside a batch.
+Update is [Database.Update](#func-database-update) inside a batch. It checks the point type, the value and that the point exists, and stages the update: it is applied, and decides on an event as mode says, when the Batch commits. [Database.Get](#func-database-get) returns the committed value until then. An update beyond MaxBatchUpdates returns ErrBatchFull and the Batch then commits nothing; one made after the function of the Batch returned returns ErrBatchInvalidated. The data of an octet string is copied.
+
+### type BatchStats
+
+```go
+type BatchStats struct {
+	// Committed counts the Batches that applied their updates.
+	Committed uint64
+	// Failed counts the Batches whose function returned an error,
+	// panicked or ended its goroutine (runtime.Goexit): nothing applied.
+	Failed uint64
+	// Refused counts the Batches refused with ErrBatchBusy.
+	Refused uint64
+	// Overflowed counts the Batches refused with ErrBatchFull.
+	Overflowed uint64
+	// Conflicted counts the Batches refused with ErrBatchConflict.
+	Conflicted uint64
+	// Invalidated counts the Batches refused with ErrBatchInvalidated.
+	Invalidated uint64
+}
+```
+
+BatchStats counts the outcomes of [Database.Batch](#func-database-batch) on one Database.
 
 ### type Class
 
@@ -218,6 +287,13 @@ type Database struct {
 
 	// sorted holds the indexes of each type in ascending order; nil when
 	// it must be rebuilt.
+
+	// seq numbers the commits that update values, under mu: a Batch
+	// conflicts with every commit numbered after the one it started at.
+
+	// running counts the Batch functions running, at most
+	// MaxConcurrentBatches: an execution-capacity reservation, never
+	// waited for.
 
 }
 ```
@@ -310,9 +386,26 @@ AddOctetString adds an octet string (groups 110 and 111).
 func (db *Database) Batch(fn func(*Batch) error) error
 ```
 
-Batch runs fn with the database locked and then hands the events it produced to every association. When fn returns an error the updates made so far are kept but no events are reported for them. A fn that panics is logged with its stack, at error level, and counts as one that returned an error, which Batch returns. A fn that ends its goroutine (runtime.Goexit) ends the caller's too, so Batch does not return: that is logged at error level and no events are reported. Either way the database is unlocked again.
+Batch runs fn, which stages updates with the Batch's Update, and then commits them together: their events reach every association at once, so that they are reported in the same response.
 
-fn runs with the database's write lock held: it must not call the Database (Get, Update, Batch), or wait for anything that does, such as a master's READ.
+fn runs on the caller's goroutine without the database locked: it may call the Database (Get, Update, Batch), and masters are served while it runs. It does not see what it stages: Get returns the committed values. When fn returns nil, Batch commits with the database locked. It first checks every update against what was committed while fn ran:
+
+  - a point that was removed or replaced (Remove, Add) refuses the commit with ErrBatchInvalidated;
+  - a point that another commit (a Batch, Database.Update, a freeze of a master) updated since Batch started refuses it with ErrBatchConflict.
+
+Otherwise it applies every update in the order staged, decides on the events as each mode says, and hands them to the associations before the next commit hands its own: every association gets the events in commit order. A refused commit applies nothing and reports no event, and Batch never calls fn again: the application decides whether to run it again.
+
+When fn returns an error, nothing it staged is applied and no event is reported; Batch returns the error. A fn that panics is logged with its stack, at error level, and counts as one that returned an error, which Batch returns. A fn that ends its goroutine (runtime.Goexit) ends the caller's too, so Batch does not return: that is logged at error level, and nothing it staged is applied.
+
+At most MaxConcurrentBatches functions run at once on a Database, and a Batch stages at most MaxBatchUpdates updates: beyond either, Batch refuses with ErrBatchBusy or ErrBatchFull. [Database.BatchStats](#func-database-batchstats) counts every outcome.
+
+#### func (Database) BatchStats
+
+```go
+func (db *Database) BatchStats() BatchStats
+```
+
+BatchStats returns the counts of the Batches of the database.
 
 #### func (Database) Get
 
@@ -344,7 +437,7 @@ Remove removes a point. It reports whether the point existed.
 func (db *Database) Update(t PointType, index uint32, v app.Value, mode EventMode) error
 ```
 
-Update sets the value of a point and produces an event as mode says. A zero Time in the value is stamped with the outstation's clock for the event. The data of an octet string is copied.
+Update sets the value of a point and produces an event as mode says. A zero Time in the value is stamped with the outstation's clock for the event. The data of an octet string is copied. Update runs no application code: it is applied at once, with the database locked, and counts as a commit for the Batches whose functions are running.
 
 #### func (Database) UpdateAnalogInput
 
