@@ -338,8 +338,9 @@ func freezeHeadersValid(hs []app.Header, clear bool) app.IIN {
 func (s *Server) freezeNow(hs []app.Header, clear bool) {
 	now := s.clock.now()
 	db := s.db
-	// The batch updates points of the kinds it reads: it cannot fail.
-	_ = db.Batch(func(b *Batch) error {
+	// One commit, applied with the database locked: the updates are of
+	// points it reads, so they cannot fail.
+	db.update(func(b *Batch) {
 		for i := range hs {
 			h := &hs[i]
 			src, dst := Counter, FrozenCounter
@@ -362,7 +363,6 @@ func (s *Server) freezeNow(hs []app.Header, clear bool) {
 				}
 			}
 		}
-		return nil
 	})
 }
 

@@ -170,7 +170,17 @@ open files. One goroutine owns all of it:
 - **The database** is shared by all associations and safe for concurrent
   use. An update that produces an event appends it to every association's
   buffer; a `Batch` hands all its events over at once, so they are reported
-  in the same response.
+  in the same response. A `Batch` function runs without the database
+  locked, on the application's goroutine, within `MaxConcurrentBatches`
+  running at once and `MaxBatchUpdates` staged updates each. When it
+  returns nil the commit takes the lock, checks that no staged point was
+  removed or replaced (`ErrBatchInvalidated`) or updated by another commit
+  since the Batch started (`ErrBatchConflict`, from a per-point commit
+  number), applies the updates and hands the events on before it releases
+  the lock to the next commit: events reach every association in commit
+  order. A function that fails applies nothing. `Database.Update` and the
+  outstation's freezes commit directly under the lock; they run no
+  application code.
 - **Event buffers** keep events in the order they occurred, which is the
   order they are reported in across point types. Events written into a
   response are *selected*; they are removed when the master confirms the

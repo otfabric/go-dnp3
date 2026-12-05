@@ -200,9 +200,9 @@ func (m *readSeen) OnFragmentReceived(_ net.Addr, f *app.Fragment, _ int) {
 
 // TestBatchGoexitUnlocksDatabase (C10, policy 1.8 DNP-1): a Database.Batch
 // function that ends its goroutine (runtime.Goexit) while a master's READ
-// waits for the database leaves the database unlocked: the READ is
-// answered with the value the function set, the next Batch and Get go
-// through, no event is reported for the batch, and the exit is logged.
+// is in progress leaves the database unlocked: the READ is answered, the
+// next Batch and Get go through, nothing the function staged is applied,
+// no event is reported for the batch, and the exit is logged.
 func TestBatchGoexitUnlocksDatabase(t *testing.T) {
 	logs := newCallbackLog()
 	m := &readSeen{seen: make(chan struct{})}
@@ -229,13 +229,13 @@ func TestBatchGoexitUnlocksDatabase(t *testing.T) {
 		})
 		t.Error("Batch returned after its function ended the goroutine")
 	}()
-	<-inFn // the database is locked
+	<-inFn // the function runs
 	read := make(chan *app.Fragment, 1)
 	go func() {
 		masters.send(1, 0)
 		read <- <-masters.inbox(1)
 	}()
-	<-m.seen // the READ is on its way to the locked database
+	<-m.seen // the READ is on its way while the function runs
 	close(exit)
 	<-exited
 
@@ -254,8 +254,8 @@ func TestBatchGoexitUnlocksDatabase(t *testing.T) {
 	if n := a.events.pending(1 << 1); n != 0 {
 		t.Errorf("%d events reported for the batch whose function ended its goroutine", n)
 	}
-	if v, ok := db.Get(BinaryInput, 0); !ok || !v.(app.Binary).Value {
-		t.Fatalf("point after the batch: %v %t, want the value the function set", v, ok)
+	if v, ok := db.Get(BinaryInput, 0); !ok || v.(app.Binary).Value {
+		t.Fatalf("point after the batch: %v %t, want the committed value: nothing of the batch applied", v, ok)
 	}
 	if err := db.Batch(func(b *Batch) error {
 		return b.Update(BinaryInput, 0, app.Binary{Flags: app.FlagOnline}, EventOnChange)

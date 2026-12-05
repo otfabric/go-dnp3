@@ -19,10 +19,10 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 | Version | Supported |
 |---------|-----------|
-| 1.21.x | Yes |
-| 1.20.x | Yes |
-| 1.4.x – 1.19.x | No: upgrade to 1.21.x |
-| 1.0.x – 1.3.x | No: upgrade to 1.21.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
+| 1.23.x | Yes |
+| 1.22.x | Yes |
+| 1.4.x – 1.21.x | No: upgrade to 1.23.x |
+| 1.0.x – 1.3.x | No: upgrade to 1.23.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
 | 0.x | No |
 
 ## Security Considerations
@@ -125,7 +125,7 @@ The library bounds what a peer can make it hold:
 - Every count and range in a request is checked against the octets that carry it before anything is allocated for it; the allocation-budget tests (`budget_test.go` in `link`, `transport`, `app` and `internal/channel`) and the fuzz targets check this
 - Received fragments wait in bounded queues; a peer that floods them loses fragments, not memory
 - Event buffers have a limit per point type (`server.WithEventLimits`)
-- The outstation limits connections (`server.WithMaxConnections`, 16 by default, counted from accept, during a TLS handshake too), associations (`server.WithMaxAssociations`: one per master link address, the number of `WithMasters` by default, else 16; a frame of another master address beyond them is dropped before anything is kept for it, and an association ends when the server is closed), controls per request (`WithMaxControls`, each point of a pattern control block counted), open files per master (16) and scheduled FREEZE_AT_TIME requests (`server.MaxScheduledFreezes`, 16, counted across all associations; a periodic interval below 100 ms is served as 100 ms)
+- The outstation limits connections (`server.WithMaxConnections`, 16 by default, counted from accept, during a TLS handshake too), associations (`server.WithMaxAssociations`: one per master link address, the number of `WithMasters` by default, else 16; a frame of another master address beyond them is dropped before anything is kept for it, and an association ends when the server is closed), controls per request (`WithMaxControls`, each point of a pattern control block counted), open files per master (16) and scheduled FREEZE_AT_TIME requests (`server.MaxScheduledFreezes`, 16, counted across all associations; a periodic interval below 100 ms is served as 100 ms), and the application's own `Database.Batch` functions running at once (`server.MaxConcurrentBatches`, 32) and the updates each stages (`server.MaxBatchUpdates`, 16384)
 - A READ plans at most four times the points of the database, plus 1024: each header is charged with the points it selects, headers that are not of points (device attributes g0, file blocks g70v5, IIN bits g80, statistics g121) with the objects they produce, file blocks before the file is read, and a request beyond that is answered with IIN2.2. Event headers are bounded by the event buffer limits: each event is reported at most once per response. Splitting a response into fragments costs time in proportion to its objects
 - `server.Close` ends the TLS handshakes in progress
 - The master's dual end point (`client.WithDualEndpoint`) has at most 8 decisions of `allow` in progress, and each source a share of them: one decision at a time for connections from one IPv4 address, or from one IPv6 /64 prefix, whose addresses share one budget. The last place is kept for the outstation's own address: the IP address given to `New`, or else that of the last connection the client dialled; a connection from exactly that address may take any free place. Connections from one source whose decisions stall therefore hold one place, and the outstation's own connection is still decided. Until the client has dialled once (`New` given a host name), or when the outstation connects from another address, 7 sources with stalled decisions can fill the places; give the dual end point a listener that only the outstation's network reaches. Its accept loop calls no logger: the connections it refuses and its `Accept` errors are logged by a goroutine of its own, one entry per kind with a `count` while the logger is busy, so that a logger that stalls does not keep the outstation's connection from being accepted (OBSERVABILITY.md)

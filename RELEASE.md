@@ -1,5 +1,86 @@
 # go-dnp3 Releases
 
+## v1.23.0
+
+**Date:** 2026-12-05
+**Previous release:** v1.22.0
+
+The function of `server.Database.Batch` runs without the database locked. Before, it ran with the database's write lock held: a function that blocked held every master's READ and every other update, and one that called `Database.Get`, `Update` or `Batch` deadlocked the outstation. The function now stages its updates; when it returns nil they are checked and applied at one commit, or not at all. A commit is refused when a point it updates was removed or replaced, or updated by another commit, while the function ran. A function that fails applies nothing. The functions that run at once and the updates each stages are bounded; what is refused is counted (`Database.BatchStats`).
+
+This is a minor release under engineering ADR-0021: the behaviour of v1 changes to fix a demonstrated concurrency defect, without an option to restore the old behaviour. New exported identifiers only; see Upgrading.
+
+## Upgrading
+
+### Breaking
+
+- `Database.Batch` calls its function without the database locked, on the caller's goroutine. Masters are served and other updates are applied while it runs, and it may call the `Database`. Before, it ran with the write lock held. Who notices: an application whose function relied on no other update happening while it ran (it now gets `ErrBatchConflict` instead, below), and one that called `Batch` from a `Handler` and saw other masters wait.
+- `Batch.Update` stages the update: it checks the point type, the value and that the point exists, and returns, without changing the point. `Database.Get` returns the committed value until the commit. Whether an update produces an event (`EventOnChange`, the deadband) is decided at the commit, against the value then. Before, the update was applied at once. Who notices: a function that expected its own updates in `Get` (before, calling `Get` there deadlocked).
+- When the function returns an error, panics or ends its goroutine (`runtime.Goexit`), nothing it staged is applied. Before, the updates made before the failure were kept, without events, and the master read values for which it never got an event. Who notices: an application that returned an error after some updates and relied on those updates being kept.
+- A commit is refused, nothing of it applied and no event reported, when a point it updates was updated by another commit (another `Batch`, `Database.Update`, the typed `Update...` methods, a freeze of a master) since `Batch` started: `ErrBatchConflict`. It is refused with `ErrBatchInvalidated` when such a point was removed (`Remove`) or replaced (`Add` of an existing index). The function is not called again: the application decides whether to run it again. Before, the lock serialized the functions and every one was applied. Who notices: an application that updates one point from more than one goroutine with `Batch`, such as a `Handler` and a polling loop.
+- At most `MaxConcurrentBatches` (32) functions run at once on one database: one more `Batch` returns `ErrBatchBusy` at once, without calling its function. Before, it waited for the lock without a bound. Who notices: an application with more than 32 goroutines in `Batch` functions at the same time.
+- A `Batch` stages at most `MaxBatchUpdates` (16384) updates: `Batch.Update` beyond returns `ErrBatchFull`, and `Batch` then applies nothing and returns `ErrBatchFull`, also when the function returned nil. Before, there was no bound. Who notices: an application that updates more than 16384 points, or one point that often, in one `Batch`.
+- `Batch.Update` on a `Batch` whose function has returned returns `ErrBatchInvalidated`. Before, it changed the point without the lock.
+- The error entry of a function that ends its goroutine reads `callback ended its goroutine: nothing of the batch applied, no events reported` (it read `... database unlocked, no events reported`).
+- `Database.Update` and the typed `Update...` methods are unchanged: they run no application code and are applied at once with the database locked. They count as commits for the `Batch`es whose functions are running.
+
+No option restores the old behaviour: running the function with the database locked is the defect (CONC-R02: application code never runs under an internal lock), and ADR-0021 Decision 3 does not permit an option, value or zero value that brings it back. The bounds are constants, not options: no value makes staging or execution unbounded.
+
+### Migration
+
+- A function that may meet a concurrent update of its points handles `ErrBatchConflict`, and runs again if it should, a bounded number of times:
+
+  ```go
+  for range 3 {
+      err := db.Batch(func(b *server.Batch) error {
+          return b.Update(server.AnalogInput, 0, app.Analog{Value: v, Flags: app.FlagOnline}, server.EventOnChange)
+      })
+      if !errors.Is(err, server.ErrBatchConflict) {
+          return err
+      }
+  }
+  ```
+
+- A function that read values with `Get` to compute updates (a read-modify-write) may now do so: a concurrent commit of a point it updates makes the commit fail with `ErrBatchConflict`, so it never overwrites a value it did not see. A point it reads but does not update is not checked.
+- Updates that must be kept when a later step fails are committed in their own `Batch`, or with `Database.Update`, before that step.
+- A single update needs no `Batch`: `Database.Update` (or the typed form) is never refused for a conflict or capacity.
+- More than `MaxBatchUpdates` updates are split into several `Batch`es; their events are then reported in separate responses, or together if the master reads them later.
+- `ErrBatchBusy` means 32 functions are running at once on the database: the application waits for its own functions or reduces their number, and calls `Batch` again.
+- `Database.BatchStats()` returns the counts: `Committed`, `Failed`, `Refused`, `Overflowed`, `Conflicted`, `Invalidated`.
+
+### Consumers
+
+The published modules of the otfabric organization whose go.mod requires `github.com/otfabric/go-dnp3`:
+
+- otfabric/dnp3ctl (go-dnp3 v1.21.1): does not call `Batch`. Its station updates points with `Database.Update` (`internal/station/station.go`: a reset of the values, the targets of controls from its `Handler`, the simulated points), which is unchanged. Not affected.
+- otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.21.1): does not call `Batch`; it updates points with `Database.Update` (`server.go`, `control.go`). Not affected.
+- In this repository: the interop fixture's outstation (`interop/fixture.go`), whose `Handler` updates an output and its target in one `Batch`, runs it again on `ErrBatchConflict`, at most 3 times; the conformance device (`internal/cmd/conformance`) returns the error of its `Batch`; the examples are unchanged.
+
+## Changes
+
+### Fixed
+
+- server: the function of `Database.Batch` runs without the database locked; its updates are staged, checked and applied at one commit, or not at all. A function that fails applies nothing.
+
+### Added
+
+- server: `ErrBatchBusy`, `ErrBatchFull`, `ErrBatchConflict`, `ErrBatchInvalidated`; `MaxConcurrentBatches`, `MaxBatchUpdates`; `BatchStats` and `Database.BatchStats`.
+
+### Tests
+
+Fail on v1.22.0 (run there with the new identifiers stubbed):
+
+- server: `TestBatchFunctionHoldsNoRead` (C1; master 1's READ not answered while a `Batch` function runs), `TestBatchFunctionCallsDatabase` (C2, C3; a function that calls `Get`, `Update` and `Batch` does not return), `TestBatchCapacityBounded` (C5, C6; 32 functions do not run at once), `TestBatchFailureAppliesNothing` (C8, C10; the updates of a function that returns an error, panics or ends its goroutine are applied), `TestBatchConflictOneCommits` (C8; a second function does not run while the first runs), `TestBatchInvalidated` (C8; `Remove` waits for the function, then the `Batch` returns nil), `TestBatchNotRetried` (C7; `Database.Update` waits for the function, then the `Batch` returns nil), `TestBatchGoexitUnlocksDatabase` (C10; now asserts that nothing of the function is applied: the staged value was kept).
+
+Also: `TestBatchUpdateChecksAtOnce` (server: `Batch.Update` still refuses a missing point or a value of another type when it is called).
+
+### Docs
+
+- `Database.Batch`, `Batch`, `Batch.Update`, `Database.Update`: the staged commit, the errors and the bounds.
+- API.md, ARCHITECTURE.md, ERRORS.md, OBSERVABILITY.md, SECURITY.md, docs/api; TESTING.md rows C1, C2, C3, C5, C6, C7, C8, C10.
+- SECURITY.md: 1.23.x and 1.22.x are the supported versions.
+
+---
+
 ## v1.22.0
 
 **Date:** 2026-12-05

@@ -4,10 +4,12 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
@@ -176,6 +178,8 @@ type point struct {
 	value app.Value
 	// last is the value of the last event, for change detection.
 	last app.Value
+	// seq is the commit that last updated the value: see Database.seq.
+	seq uint64
 }
 
 // Database holds the points of an outstation. It is safe for concurrent
@@ -188,6 +192,15 @@ type Database struct {
 	// sorted holds the indexes of each type in ascending order; nil when
 	// it must be rebuilt.
 	sorted [numPointTypes][]uint32
+	// seq numbers the commits that update values, under mu: a Batch
+	// conflicts with every commit numbered after the one it started at.
+	seq uint64
+
+	// running counts the Batch functions running, at most
+	// MaxConcurrentBatches: an execution-capacity reservation, never
+	// waited for.
+	running atomic.Int32
+	stats   batchCounters
 }
 
 func newDatabase(s *Server) *Database {
@@ -400,20 +413,118 @@ const (
 
 // Update sets the value of a point and produces an event as mode says. A
 // zero Time in the value is stamped with the outstation's clock for the
-// event. The data of an octet string is copied.
+// event. The data of an octet string is copied. Update runs no
+// application code: it is applied at once, with the database locked, and
+// counts as a commit for the Batches whose functions are running.
 func (db *Database) Update(t PointType, index uint32, v app.Value, mode EventMode) error {
-	return db.Batch(func(b *Batch) error { return b.Update(t, index, v, mode) })
+	var err error
+	db.update(func(b *Batch) { err = b.Update(t, index, v, mode) })
+	return err
+}
+
+// MaxConcurrentBatches is how many functions of [Database.Batch] run at
+// once on one Database. A Batch beyond it is refused with [ErrBatchBusy]
+// without calling its function, and counted in [BatchStats].Refused.
+const MaxConcurrentBatches = 32
+
+// MaxBatchUpdates is how many updates one [Batch] stages. An update beyond
+// it is refused with [ErrBatchFull], and the Batch then commits nothing:
+// it returns ErrBatchFull and is counted in [BatchStats].Overflowed.
+const MaxBatchUpdates = 16384
+
+// Errors of [Database.Batch]. A Batch that returns one of them applied
+// nothing and reported no event, and did not call its function again.
+var (
+	// ErrBatchBusy reports a Batch refused because MaxConcurrentBatches
+	// functions were running: its function was not called.
+	ErrBatchBusy = errors.New("server: too many Database.Batch functions running")
+
+	// ErrBatchFull reports a Batch whose function staged more than
+	// MaxBatchUpdates updates.
+	ErrBatchFull = errors.New("server: Database.Batch staged too many updates")
+
+	// ErrBatchConflict reports a Batch that updates a point which another
+	// commit (a Batch, Database.Update, a freeze) updated while its
+	// function ran: committing it would overwrite a value its function did
+	// not see.
+	ErrBatchConflict = errors.New("server: Database.Batch conflicts with a commit made while its function ran")
+
+	// ErrBatchInvalidated reports a Batch that updates a point which was
+	// removed or replaced (Database.Remove, Database.Add) while its
+	// function ran, and an update staged on a Batch whose function has
+	// returned.
+	ErrBatchInvalidated = errors.New("server: Database.Batch updates a point that was removed or replaced")
+)
+
+// BatchStats counts the outcomes of [Database.Batch] on one Database.
+type BatchStats struct {
+	// Committed counts the Batches that applied their updates.
+	Committed uint64
+	// Failed counts the Batches whose function returned an error,
+	// panicked or ended its goroutine (runtime.Goexit): nothing applied.
+	Failed uint64
+	// Refused counts the Batches refused with ErrBatchBusy.
+	Refused uint64
+	// Overflowed counts the Batches refused with ErrBatchFull.
+	Overflowed uint64
+	// Conflicted counts the Batches refused with ErrBatchConflict.
+	Conflicted uint64
+	// Invalidated counts the Batches refused with ErrBatchInvalidated.
+	Invalidated uint64
+}
+
+type batchCounters struct {
+	committed, failed, refused, overflowed, conflicted, invalidated atomic.Uint64
+}
+
+// BatchStats returns the counts of the Batches of the database.
+func (db *Database) BatchStats() BatchStats {
+	c := &db.stats
+	return BatchStats{
+		Committed: c.committed.Load(), Failed: c.failed.Load(), Refused: c.refused.Load(),
+		Overflowed: c.overflowed.Load(), Conflicted: c.conflicted.Load(), Invalidated: c.invalidated.Load(),
+	}
 }
 
 // Batch is a set of updates applied together: the events they produce
 // reach the event buffers at once, so that they are reported in the same
-// response.
+// response. The function of [Database.Batch] stages them with Update; the
+// Batch applies them when the function returns nil.
 type Batch struct {
-	db     *Database
+	db *Database
+	// direct is a Batch of the library's own (Database.Update, a freeze):
+	// its updates are applied as they are made, with the database locked,
+	// and their events collected in events.
+	direct bool
 	events []event
+
+	mu sync.Mutex
+	// start is the commit the Batch started at.
+	start  uint64
+	staged []stagedUpdate
+	// ended is set when the function has returned; full when it staged
+	// more than MaxBatchUpdates.
+	ended, full bool
 }
 
-// Update is [Database.Update] inside a batch.
+// stagedUpdate is an update of a Batch, applied at its commit.
+type stagedUpdate struct {
+	// p is the point when the update was staged: the commit checks that it
+	// is still the database's.
+	p     *point
+	t     PointType
+	index uint32
+	mode  EventMode
+	v     app.Value
+}
+
+// Update is [Database.Update] inside a batch. It checks the point type,
+// the value and that the point exists, and stages the update: it is
+// applied, and decides on an event as mode says, when the Batch commits.
+// [Database.Get] returns the committed value until then. An update beyond
+// MaxBatchUpdates returns [ErrBatchFull] and the Batch then commits
+// nothing; one made after the function of the Batch returned returns
+// [ErrBatchInvalidated]. The data of an octet string is copied.
 func (b *Batch) Update(t PointType, index uint32, v app.Value, mode EventMode) error {
 	if t >= numPointTypes || t == SecurityStatistic || t == BinaryOutputCommand || t == AnalogOutputCommand {
 		return fmt.Errorf("%w: %s", dnp3.ErrInvalidOption, t)
@@ -421,79 +532,197 @@ func (b *Batch) Update(t PointType, index uint32, v app.Value, mode EventMode) e
 	if err := valueKind(t, v); err != nil {
 		return err
 	}
-	p, ok := b.db.points[t][index]
-	if !ok {
-		return fmt.Errorf("%w: no %s at index %d", dnp3.ErrInvalidOption, t, index)
-	}
 	v = sanitize(t, v)
-	p.value = v
+	if b.direct { // the caller holds db.mu for writing
+		p, ok := b.db.points[t][index]
+		if !ok {
+			return noPoint(t, index)
+		}
+		b.events = b.db.apply(b.events, t, p, v, mode)
+		return nil
+	}
+	b.db.mu.RLock()
+	p, ok := b.db.points[t][index]
+	b.db.mu.RUnlock()
+	if !ok {
+		return noPoint(t, index)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case b.ended:
+		return fmt.Errorf("%w: the function of the Batch has returned", ErrBatchInvalidated)
+	case len(b.staged) >= MaxBatchUpdates:
+		b.full = true
+		return fmt.Errorf("%w: more than %d", ErrBatchFull, MaxBatchUpdates)
+	}
+	b.staged = append(b.staged, stagedUpdate{p: p, t: t, index: index, mode: mode, v: v})
+	return nil
+}
+
+func noPoint(t PointType, index uint32) error {
+	return fmt.Errorf("%w: no %s at index %d", dnp3.ErrInvalidOption, t, index)
+}
+
+// apply sets the value of p, of type t, and appends the event it produces
+// to evs. The caller holds db.mu for writing and has numbered the commit
+// (db.seq).
+func (db *Database) apply(evs []event, t PointType, p *point, v app.Value, mode EventMode) []event {
+	p.value, p.seq = v, db.seq
 	if p.cfg.Class == 0 || silentOutput(t, p.cfg) {
 		// A point without an event class reports no change, so the next
 		// one is measured from its current value: once ASSIGN_CLASS gives
 		// it a class, an event reports a change of the value the master
 		// can read, not of the value it had when it was added.
 		p.last = v
-		return nil
+		return evs
 	}
 	if mode == EventSuppress {
-		return nil
+		return evs
 	}
 	if mode == EventForce || changed(p.last, v, p.cfg.Deadband) {
 		p.last = v
-		b.events = append(b.events, b.db.newEvent(t, p, v))
+		evs = append(evs, db.newEvent(t, p, v))
 	}
+	return evs
+}
+
+// Batch runs fn, which stages updates with the Batch's Update, and then
+// commits them together: their events reach every association at once,
+// so that they are reported in the same response.
+//
+// fn runs on the caller's goroutine without the database locked: it may
+// call the Database (Get, Update, Batch), and masters are served while it
+// runs. It does not see what it stages: Get returns the committed values.
+// When fn returns nil, Batch commits with the database locked. It first
+// checks every update against what was committed while fn ran:
+//   - a point that was removed or replaced (Remove, Add) refuses the
+//     commit with [ErrBatchInvalidated];
+//   - a point that another commit (a Batch, Database.Update, a freeze of a
+//     master) updated since Batch started refuses it with
+//     [ErrBatchConflict].
+//
+// Otherwise it applies every update in the order staged, decides on the
+// events as each mode says, and hands them to the associations before the
+// next commit hands its own: every association gets the events in commit
+// order. A refused commit applies nothing and reports no event, and Batch
+// never calls fn again: the application decides whether to run it again.
+//
+// When fn returns an error, nothing it staged is applied and no event is
+// reported; Batch returns the error. A fn that panics is logged with its
+// stack, at error level, and counts as one that returned an error, which
+// Batch returns. A fn that ends its goroutine (runtime.Goexit) ends the
+// caller's too, so Batch does not return: that is logged at error level,
+// and nothing it staged is applied.
+//
+// At most [MaxConcurrentBatches] functions run at once on a Database, and
+// a Batch stages at most [MaxBatchUpdates] updates: beyond either, Batch
+// refuses with [ErrBatchBusy] or [ErrBatchFull]. [Database.BatchStats]
+// counts every outcome.
+func (db *Database) Batch(fn func(*Batch) error) error {
+	if db.running.Add(1) > MaxConcurrentBatches {
+		db.running.Add(-1)
+		db.stats.refused.Add(1)
+		return fmt.Errorf("%w: %d", ErrBatchBusy, MaxConcurrentBatches)
+	}
+	db.mu.RLock()
+	b := &Batch{db: db, start: db.seq}
+	db.mu.RUnlock()
+	returned := false
+	defer db.exited(b, &returned)
+	fail, err := logx.Try("Database.Batch function", func() error { return fn(b) })
+	returned = true
+	b.end()
+	if fail != nil && db.srv != nil { // a Database of no Server has no logger
+		db.srv.log.Report(fail)
+	}
+	if err != nil {
+		db.stats.failed.Add(1)
+		return err
+	}
+	if b.full {
+		db.stats.overflowed.Add(1)
+		return fmt.Errorf("%w: more than %d", ErrBatchFull, MaxBatchUpdates)
+	}
+	return db.commit(b)
+}
+
+// end marks the function of b as returned: b stages nothing more.
+func (b *Batch) end() {
+	b.mu.Lock()
+	b.ended = true
+	b.mu.Unlock()
+}
+
+// exited releases the execution capacity of a Batch. When its fn ended
+// the goroutine (runtime.Goexit, which recover does not see) instead of
+// returning, it logs that: nothing fn staged is applied, as for a fn that
+// returned an error.
+func (db *Database) exited(b *Batch, returned *bool) {
+	db.running.Add(-1)
+	if *returned {
+		return
+	}
+	b.end()
+	db.stats.failed.Add(1)
+	if db.srv != nil {
+		db.srv.log.Error("callback ended its goroutine: nothing of the batch applied, no events reported",
+			"callback", "Database.Batch function", "error", dnp3.ErrCallbackExited)
+	}
+}
+
+// commit checks the updates b staged against the commits made since it
+// started and applies them, or refuses them all.
+func (db *Database) commit(b *Batch) error {
+	db.mu.Lock()
+	for i := range b.staged {
+		u := &b.staged[i]
+		if db.points[u.t][u.index] != u.p {
+			db.mu.Unlock()
+			db.stats.invalidated.Add(1)
+			return fmt.Errorf("%w: %s %d", ErrBatchInvalidated, u.t, u.index)
+		}
+		if u.p.seq > b.start {
+			db.mu.Unlock()
+			db.stats.conflicted.Add(1)
+			return fmt.Errorf("%w: %s %d", ErrBatchConflict, u.t, u.index)
+		}
+	}
+	db.seq++
+	var evs []event
+	for i := range b.staged {
+		u := &b.staged[i]
+		evs = db.apply(evs, u.t, u.p, u.v, u.mode)
+	}
+	db.unlockAndPublish(evs)
+	db.stats.committed.Add(1)
 	return nil
 }
 
-// Batch runs fn with the database locked and then hands the events it
-// produced to every association. When fn returns an error the updates
-// made so far are kept but no events are reported for them. A fn that
-// panics is logged with its stack, at error level, and counts as one that
-// returned an error, which Batch returns. A fn that ends its goroutine
-// (runtime.Goexit) ends the caller's too, so Batch does not return: that
-// is logged at error level and no events are reported. Either way the
-// database is unlocked again.
-//
-// fn runs with the database's write lock held: it must not call the
-// Database (Get, Update, Batch), or wait for anything that does, such as a
-// master's READ.
-func (db *Database) Batch(fn func(*Batch) error) error {
+// update applies fn, updates of the library's own that run no
+// application code, as one commit: with the database locked, the events
+// handed on as a Batch's.
+func (db *Database) update(fn func(*Batch)) {
+	b := &Batch{db: db, direct: true}
 	db.mu.Lock()
-	b := &Batch{db: db}
-	returned := false
-	defer db.exited(&returned)
-	fail, err := logx.Try("Database.Batch function", func() error { return fn(b) })
-	returned = true
-	// The events are handed on in the order of the commits: the next
-	// commit cannot take the lock before this one has handed its events
-	// to every association.
-	publish := err == nil && len(b.events) > 0 && db.srv != nil
+	db.seq++
+	fn(b)
+	db.unlockAndPublish(b.events)
+}
+
+// unlockAndPublish unlocks the database, which the caller holds for
+// writing, and hands evs to every association. The events are handed on
+// in the order of the commits: the next commit cannot take the lock
+// before this one holds the server's pubMu.
+func (db *Database) unlockAndPublish(evs []event) {
+	publish := len(evs) > 0 && db.srv != nil
 	if publish {
 		db.srv.pubMu.Lock()
 	}
 	db.mu.Unlock()
-	if fail != nil && db.srv != nil { // a Database of no Server has no logger
-		db.srv.log.Report(fail)
-	}
 	if publish {
-		db.srv.publishLocked(b.events)
+		db.srv.publishLocked(evs)
 		db.srv.pubMu.Unlock()
-	}
-	return err
-}
-
-// exited unlocks the database when Batch's fn ended the goroutine
-// (runtime.Goexit, which recover does not see) instead of returning, and
-// then logs that: the updates fn made are kept, without events, as for a
-// fn that returned an error.
-func (db *Database) exited(returned *bool) {
-	if *returned {
-		return
-	}
-	db.mu.Unlock()
-	if db.srv != nil {
-		db.srv.log.Error("callback ended its goroutine: database unlocked, no events reported",
-			"callback", "Database.Batch function", "error", dnp3.ErrCallbackExited)
 	}
 }
 
