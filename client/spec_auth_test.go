@@ -922,6 +922,7 @@ func TestSpecTable7_13_CriticalNotSentWithoutKeys(t *testing.T) {
 	// The reconnection's key change loses every answer: it stays up
 	// without session keys (TestRekeyAfterFailedKeyChange).
 	lose.Store(true)
+	c.lane.Settle()
 	before := len(sent.aggressive(app.FuncDirectOperate))
 	srv.CloseConnections()
 	waitFor(t, "the reconnection without session keys", func() bool {
@@ -931,6 +932,7 @@ func TestSpecTable7_13_CriticalNotSentWithoutKeys(t *testing.T) {
 	if _, err := c.Operate(testCtx(t), DirectOperate, CROB(0, app.OpLatchOn, 0, 0)); !errors.Is(err, dnp3.ErrAuthentication) {
 		t.Fatalf("control without session keys: %v", err)
 	}
+	c.lane.Settle()
 	if n := len(sent.aggressive(app.FuncDirectOperate)); n != before {
 		t.Fatalf("%d controls sent without session keys", n-before)
 	}

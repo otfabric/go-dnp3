@@ -252,9 +252,8 @@ func TestEventBufferOverflow(t *testing.T) {
 	if last := res.Measurements()[2].Value.(app.Binary); last.Value {
 		t.Fatal("oldest events kept instead of newest")
 	}
-	if m.get(&m.eventsDropped) == 0 {
-		t.Fatal("OnEventsDiscarded not called")
-	}
+	// The metrics are called off the outstation's goroutines: wait for it.
+	waitUntil(t, "OnEventsDiscarded", func() bool { return m.get(&m.eventsDropped) != 0 })
 	res, _ = p.c.EventPoll(ctx(t))
 	if res.IIN.Has(app.IINEventBufferOverflow) {
 		t.Fatal("overflow not cleared after the events were confirmed")
@@ -759,6 +758,13 @@ func TestNoRedundantIntegrityPoll(t *testing.T) {
 		client.WithAutoIntegrity(true),
 		client.WithStartup(client.Startup{DisableUnsolicited: true, Integrity: true, EnableUnsolicited: []int{1, 2, 3}}))
 	time.Sleep(300 * time.Millisecond) // let any automatic task run
+	// The metrics are called off the outstation's goroutines: wait for the
+	// startup integrity poll's.
+	waitUntil(t, "the startup integrity poll", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.reads >= 1
+	})
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.reads != 1 {

@@ -523,9 +523,8 @@ func TestServerLinkLayer(t *testing.T) {
 				if r := runClient(t, a, port, "monitor", "--duration-ms", "1500", "--keep-alive-ms", "200"); !r.OK {
 					t.Fatalf("monitor with keep-alives: %s", r.errorCode())
 				}
-				if m.n.Load() == 0 {
-					t.Error("no REQUEST_LINK_STATUS arrived")
-				}
+				// The metrics are called off the outstation's goroutines.
+				eventually(t, "a REQUEST_LINK_STATUS", func() bool { return m.n.Load() != 0 })
 			}
 		})
 	}

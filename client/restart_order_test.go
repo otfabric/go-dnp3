@@ -57,6 +57,7 @@ func TestSpec5_1_1_1_2_Rule2_RestartDuringProcedure(t *testing.T) {
 		res, err := c.Read(testCtx(t), app.AllObjects(app.G80V1))
 		return err == nil && !res.IIN.Has(app.IINDeviceRestart)
 	})
+	c.lane.Settle()
 	n := len(sent.fragments())
 	armed.Store(true)
 	c.enqueue(context.Background(), task{name: "restart", run: c.restartProcedure})
@@ -67,6 +68,7 @@ func TestSpec5_1_1_1_2_Rule2_RestartDuringProcedure(t *testing.T) {
 		res, err := c.Read(testCtx(t), app.AllObjects(app.G80V1))
 		return err == nil && !res.IIN.Has(app.IINDeviceRestart)
 	})
+	c.lane.Settle()
 	after := sent.fragments()[n:]
 	status, change, write := -1, -1, -1
 	for i, f := range after {

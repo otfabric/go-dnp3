@@ -319,6 +319,7 @@ func TestAuthorizer_FailuresRefuse(t *testing.T) {
 			if h.calls.Load() != 1 {
 				t.Fatalf("%d handler calls, want 1", h.calls.Load())
 			}
+			m.srv.lane.Settle()
 			mu.Lock()
 			defer mu.Unlock()
 			want := EventDecision
@@ -522,6 +523,7 @@ func TestAuthorizer_SecureAuthentication(t *testing.T) {
 	if h.calls.Load() != 0 {
 		t.Fatal("refused request carried out")
 	}
+	m.srv.lane.Settle()
 	mu.Lock()
 	defer mu.Unlock()
 	if len(seen) != 1 || !seen[0].Authenticated || seen[0].User != 1 {
@@ -711,6 +713,13 @@ func TestTLSCallbackGoexit(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The place is given back before the event is reported: wait for it.
+	waitUntil(t, "the event of the failed handshake", func() bool {
+		srv.lane.Settle()
+		mu.Lock()
+		defer mu.Unlock()
+		return len(events) > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if len(events) == 0 || events[0].Kind != EventHandshakeFailed || !errors.Is(events[0].Err, dnp3.ErrCallbackExited) {

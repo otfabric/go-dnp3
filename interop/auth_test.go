@@ -230,13 +230,22 @@ func TestServerSecureAuthRoles(t *testing.T) {
 			if r := op("8", operatorKey); !r.OK || r.CommandStatus == nil || *r.CommandStatus != "SUCCESS" {
 				t.Fatalf("OPERATOR's control: %s", r.errorCode())
 			}
+			var refused, permitted bool
+			decided := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, e := range decisions {
+					refused = refused || (e.User == 7 && e.Role == secauth.RoleViewer && errors.Is(e.Err, server.ErrRoleRefused))
+					permitted = permitted || (e.User == 8 && e.Role == secauth.RoleOperator && e.Err == nil)
+				}
+				return refused && permitted
+			}
+			// The events are delivered off the outstation's goroutines.
+			for deadline := time.Now().Add(effectWindow); !decided() && time.Now().Before(deadline); {
+				time.Sleep(50 * time.Millisecond)
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			var refused, permitted bool
-			for _, e := range decisions {
-				refused = refused || (e.User == 7 && e.Role == secauth.RoleViewer && errors.Is(e.Err, server.ErrRoleRefused))
-				permitted = permitted || (e.User == 8 && e.Role == secauth.RoleOperator && e.Err == nil)
-			}
 			if !refused || !permitted {
 				t.Fatalf("role decisions %+v", decisions)
 			}
