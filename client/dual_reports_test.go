@@ -338,3 +338,49 @@ func (l *exitingListener) Accept() (net.Conn, error) {
 	}
 	return l.scriptedListener.Accept()
 }
+
+// exitingAddrConn ends the goroutine that asks for its remote address.
+type exitingAddrConn struct{ net.Conn }
+
+func (exitingAddrConn) RemoteAddr() net.Addr {
+	runtime.Goexit()
+	return nil
+}
+
+// TestDualEndpointClosesConnectionInHandOnGoexit: a connection whose
+// RemoteAddr ends the accept loop's goroutine is closed, the exit is
+// logged, and the loop goes on accepting.
+func TestDualEndpointClosesConnectionInHandOnGoexit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &gatedLog{gate: make(chan struct{})}
+		close(log.gate)
+		conn, peer := net.Pipe()
+		defer func() { _ = peer.Close() }()
+		l := newScriptedListener(exitingAddrConn{Conn: conn})
+		c, err := New("192.0.2.1:20000", quiet(WithDualEndpoint(l, nil), WithLogger(log))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		startAccept(c)
+		synctest.Wait()
+		if !closedNow(peer) {
+			t.Fatal("connection in hand not closed when its RemoteAddr ended the goroutine")
+		}
+		c.lane.Settle()
+		if n := log.count("callback ended its goroutine: the dual end point goes on accepting"); n != 1 {
+			t.Fatalf("goroutine ended: %d entries, want 1\n%s", n, log.dump())
+		}
+		time.Sleep(10 * time.Millisecond) // the pause before the loop goes on
+		next, nextPeer := net.Pipe()
+		defer func() { _ = nextPeer.Close() }()
+		c.dual.mu.Lock()
+		c.dual.inUse = true
+		c.dual.mu.Unlock()
+		l.conns <- next
+		synctest.Wait()
+		if n := log.count("outstation connection refused: already connected"); n != 1 {
+			t.Fatalf("next connection after the pause: %d refusals, want 1 (not accepted)\n%s", n, log.dump())
+		}
+	})
+}
