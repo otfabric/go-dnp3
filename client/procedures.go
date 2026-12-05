@@ -24,8 +24,8 @@ type procState struct {
 	// asks for precedes the next request (clause 4.3 Rule 13). It is a
 	// channel semaphore (Client.lockSend), so that a request waits for it
 	// only until its context ends or the client closes. The application's
-	// metrics are not called while it is held: their calls wait in a
-	// channel.Reports until it is released.
+	// metrics are not called while it is held: their calls are handed to
+	// the observation goroutine.
 	sendMu chan struct{}
 
 	// reportMu is held while the internal indications of a response are
@@ -191,7 +191,7 @@ func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, 
 		err := fmt.Errorf("%w: handler queue full (%d fragments), unsolicited response seq %d not taken", dnp3.ErrProtocol, maxNotices, f.Control.Seq)
 		c.log.Warn("unsolicited response dropped", "error", err)
 		if m := c.opts.metrics; m != nil {
-			channel.ReportsFrom(ctx).Add(func() { m.OnDecodeError(c.remoteAddr(), err) })
+			m.OnDecodeError(c.remoteAddr(), err)
 		}
 		return
 	}

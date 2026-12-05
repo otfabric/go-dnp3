@@ -49,7 +49,7 @@ func (m *reentrantMetrics) OnDecodeError(net.Addr, error)               { m.call
 
 // TestRequestFromMetricsOfARequest (C2, C3; policy 1.8 DNP-4): a READ
 // that a metric makes for the application's own READ, on its goroutine,
-// runs once the client released the turn, sendMu and the session's send
+// runs holding none of the client's turn, sendMu and the session's send
 // lock, and is answered: from OnFrameSent and OnFragmentSent of the
 // request, and from OnLateResponse of an out-of-sequence fragment of its
 // response.

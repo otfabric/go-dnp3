@@ -138,7 +138,11 @@ makes is answered. One that blocks delays the observations after it, not
 the protocol: at most 1024 wait, one beyond is dropped and counted.
 Their order relative to the `Handler` and the other handlers, which run on
 the protocol's goroutines, is not kept: a `Handler` may run before the
-metrics of the request it handles. Frames and fragments are copies, the
+metrics of the request it handles. Of a client's request (since v1.24.0),
+`OnRequest`, the request's `OnFragmentSent`, the `OnFragmentReceived` of
+each fragment of its response and `OnRequestDone` come in that order;
+before, a response's `OnFragmentReceived` could follow its request's
+`OnRequestDone`. Frames and fragments are copies, the
 method's to keep. `Close` waits for
 what waits for at most `WithCloseTimeout`; what is left then is discarded
 and counted, and an observation goroutine still in a method is abandoned

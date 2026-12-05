@@ -96,6 +96,9 @@ type Client struct {
 	// detached counts the goroutines of an Accept opener's Accept on the
 	// application's listener, which Close counts as abandoned at once.
 
+	// afterAccept, when a test sets it (under mu), runs after a response
+	// fragment was handed to its request, before receive returns.
+
 	// needTime is the NEED_TIME indication of the outstation's latest
 	// response.
 

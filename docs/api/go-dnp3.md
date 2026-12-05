@@ -163,8 +163,7 @@ type ClientMetrics interface {
 	// because the client's task queue (8 tasks) was full. name is the
 	// task: "restart", "time-sync", "integrity", "event-poll",
 	// "key-change", or "poll-<n>" for the n-th client.WithPoll, counted
-	// from 0. It is called after the client released its task queue, its
-	// turn and its send lock, so it may call into the client.
+	// from 0. It may call into the client (see Metrics).
 	OnTaskDropped(name string)
 
 	// OnLateResponse is called for each response fragment the client
@@ -175,11 +174,7 @@ type ClientMetrics interface {
 	// progress awaits: another sequence number, or no FIR (rows 3 and 5).
 	// fc is the fragment's function code: app.FuncResponse, or
 	// app.FuncAuthResponse with secure authentication.
-	//
-	// It is called after the client released its turn and its send lock:
-	// on the goroutine of the request the fragment reached, before that
-	// request returns, or else on the goroutine that delivers responses
-	// (see Metrics). It may call into the client.
+	// It may call into the client (see Metrics).
 	OnLateResponse(remote net.Addr, fc app.FunctionCode)
 }
 ```
@@ -432,6 +427,8 @@ type Metrics interface {
 Metrics is an optional callback interface for observing the channels and the traffic of a client or a server. A nil Metrics disables collection.
 
 The client or the server calls the methods on a goroutine of its own, with its log entries, one call at a time and in the order the protocol made them: never on a goroutine of the protocol (a channel's reader, a session, an association, an accept or reconnect loop, a timer), and holding none of its locks, so they may call into the client or the server, and a request they make is answered. A method that blocks delays the calls after it, not the protocol; at most a fixed number of calls wait, one beyond is dropped and counted (Observations of the client or server). The frames and fragments they get are copies, theirs to keep. A method that does not return normally is logged with its stack, at error level, and the calls after it are made.
+
+Of a client's request (since v1.24.0): RequestMetrics.OnRequest, the OnFragmentSent of the request, the OnFragmentReceived of each fragment of its response, and RequestMetrics.OnRequestDone come in that order. Before, a response's OnFragmentReceived could follow its request's OnRequestDone.
 
 Close waits for the calls that wait for at most its WithCloseTimeout; those left then are not made, and counted as discarded.
 

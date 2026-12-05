@@ -264,12 +264,11 @@ func (c *Client) answerChallenge(ctx context.Context, sess *channel.Session, seq
 }
 
 // sent reports a fragment sent: as a message sent to the security
-// statistics, and to the metrics through the Reports of ctx, once the
-// client released its turn and sendMu.
-func (c *Client) sent(ctx context.Context, f *app.Fragment, n int) {
+// statistics, and to the metrics (handed to the observation goroutine).
+func (c *Client) sent(_ context.Context, f *app.Fragment, n int) {
 	c.count(secauth.StatTotalMessagesSent)
 	if m := c.opts.metrics; m != nil {
-		channel.ReportsFrom(ctx).Add(func() { m.OnFragmentSent(c.remoteAddr(), f, n) })
+		m.OnFragmentSent(c.remoteAddr(), f, n)
 	}
 }
 
@@ -655,7 +654,6 @@ func trailingChallenge(f *app.Fragment) (app.AuthChallenge, bool) {
 // onStrayAuth handles a response no request waits for. A challenge of the
 // last CONFIRM sent is answered (clause 7.5.2.3.2 j, Figure 7-25); an
 // authentication error is counted and logged; anything else is discarded.
-// The metrics wait in the Reports of ctx.
 func (c *Client) onStrayAuth(ctx context.Context, sess *channel.Session, f *app.Fragment, raw []byte) {
 	if f.Function != app.FuncAuthResponse || c.opts.auth == nil {
 		c.log.Debug("response nobody waits for ignored", "seq", f.Control.Seq)

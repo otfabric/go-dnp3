@@ -12,7 +12,6 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
-	"github.com/otfabric/go-dnp3/internal/channel"
 	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
@@ -116,9 +115,7 @@ func (c *Client) Broadcast(ctx context.Context, dest link.Address, fc app.Functi
 			return sendError(err)
 		}
 		if m := c.opts.metrics; m != nil {
-			// Once the turn is released (attempt).
-			n := len(data)
-			channel.ReportsFrom(ctx).Add(func() { m.OnFragmentSent(c.remoteAddr(), req, n) })
+			m.OnFragmentSent(c.remoteAddr(), req, len(data))
 		}
 		c.log.DebugContext(ctx, "broadcast sent", "fragment", logx.Fragment(req), "dest", dest)
 		return nil
