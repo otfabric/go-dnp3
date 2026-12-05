@@ -13,6 +13,7 @@ import (
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/logx"
 )
 
 // Result is the answer of the outstation to a request.
@@ -195,7 +196,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 	}()
 
 	if c.log.DebugEnabled() {
-		c.log.DebugContext(ctx, "request sent", "fragment", req.String())
+		c.log.DebugContext(ctx, "request sent", "fragment", logx.Fragment(req))
 	}
 	res := &Result{request: data}
 	// sendMu is held while a fragment is handled, for its confirmation:

@@ -700,7 +700,7 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 		report.Add(func() { m.OnFragmentReceived(c.remoteAddr(), f, n) })
 	}
 	if c.log.DebugEnabled() {
-		c.log.Debug("fragment received", "fragment", f.String())
+		c.log.Debug("fragment received", "fragment", logx.Fragment(f))
 	}
 	if unsContradicts(f) {
 		// The UNS bit selects the solicited or the unsolicited reception

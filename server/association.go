@@ -749,7 +749,7 @@ func (a *association) handle(in inbound) {
 		m.OnFragmentReceived(a.remote(), req, len(in.frag))
 	}
 	if a.log.DebugEnabled() {
-		a.log.Debug("request received", "fragment", req.String())
+		a.log.Debug("request received", "fragment", logx.Fragment(req))
 	}
 	if req.Function.IsResponse() {
 		a.log.Debug("response function sent to an outstation ignored", "function", req.Function.String())
@@ -1128,11 +1128,11 @@ func (a *association) send(f *app.Fragment) []byte {
 	data, err := f.Encode()
 	if err != nil {
 		// A bug: everything the outstation sends is built to encode.
-		a.log.Error("response does not encode", "fragment", f.String(), "error", err)
+		a.log.Error("response does not encode", "fragment", logx.Fragment(f), "error", err)
 		return nil
 	}
 	if a.log.DebugEnabled() {
-		a.log.Debug("response sent", "fragment", f.String())
+		a.log.Debug("response sent", "fragment", logx.Fragment(f))
 	}
 	if m := a.srv.opts.metrics; m != nil {
 		m.OnFragmentSent(a.remote(), f, len(data))

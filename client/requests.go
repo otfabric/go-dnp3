@@ -13,6 +13,7 @@ import (
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/logx"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -119,7 +120,7 @@ func (c *Client) Broadcast(ctx context.Context, dest link.Address, fc app.Functi
 			n := len(data)
 			channel.ReportsFrom(ctx).Add(func() { m.OnFragmentSent(c.remoteAddr(), req, n) })
 		}
-		c.log.DebugContext(ctx, "broadcast sent", "fragment", req.String(), "dest", dest)
+		c.log.DebugContext(ctx, "broadcast sent", "fragment", logx.Fragment(req), "dest", dest)
 		return nil
 	})
 }

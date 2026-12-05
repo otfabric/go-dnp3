@@ -357,7 +357,7 @@ func (c *Channel) readFrames() {
 			c.cfg.Metrics.OnFrameReceived(c.cfg.Remote, &f, link.EncodedLen(len(f.Data)))
 		}
 		if c.cfg.Log.DebugEnabled() {
-			c.cfg.Log.Debug("frame received", "frame", f.String())
+			c.cfg.Log.Debug("frame received", "frame", logx.Frame(&f))
 		}
 		switch {
 		case f.Dest.Broadcast() || f.Dest == link.SelfAddress:
@@ -448,7 +448,7 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		return 0, err
 	}
 	if c.cfg.Log.DebugEnabled() {
-		c.cfg.Log.Debug("frame sent", "frame", f.String())
+		c.cfg.Log.Debug("frame sent", "frame", logx.Frame(f))
 	}
 	return len(b), nil
 }
