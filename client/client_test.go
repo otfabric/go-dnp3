@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -335,7 +336,11 @@ func TestStateHandlerAndLogging(t *testing.T) {
 	_ = c.Close()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(states) < 3 || states[0] != dnp3.StateConnecting || states[1] != dnp3.StateConnected || states[len(states)-1] != dnp3.StateDisconnected {
+	// Changes the handler has not taken yet are delivered as one, the
+	// latest: connecting may be folded into connected.
+	connected := slices.Index(states, dnp3.StateConnected)
+	if connected < 0 || states[len(states)-1] != dnp3.StateDisconnected ||
+		slices.Index(states, dnp3.StateConnecting) > connected {
 		t.Fatalf("states %v", states)
 	}
 	for _, want := range []string{"component=dnp3.client", "request sent", "fragment received", "connected"} {
