@@ -482,9 +482,6 @@ func isControl(fc app.FunctionCode) bool {
 // outcomeUnknown is err of a control request that was handed to the link
 // layer and got no response: it wraps dnp3.ErrOutcomeUnknown as well.
 func outcomeUnknown(fc app.FunctionCode, err error) error {
-	if errors.Is(err, dnp3.ErrOutcomeUnknown) {
-		return err
-	}
 	return fmt.Errorf("%w: %s sent, no response: %w", dnp3.ErrOutcomeUnknown, fc, err)
 }
 

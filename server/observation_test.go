@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"sync"
@@ -440,5 +441,66 @@ func TestFreezeTimersAfterClose(t *testing.T) {
 func TestCloseTimeoutOption(t *testing.T) {
 	if _, err := New(WithCloseTimeout(0)); err == nil {
 		t.Fatal("WithCloseTimeout(0) accepted")
+	}
+}
+
+// TestGroupCloseFromMember (C4): Group.Close called from a member's
+// Handler, or from its security events, returns without waiting for the
+// goroutine it is called on, and closes every member.
+func TestGroupCloseFromMember(t *testing.T) {
+	for _, from := range []string{"handler", "security events"} {
+		t.Run(from, func(t *testing.T) {
+			var g *Group
+			var once sync.Once
+			closed := make(chan struct{})
+			closeGroup := func() { once.Do(func() { _ = g.Close(); close(closed) }) }
+			opts := []Option{WithAddress(20), WithMasters(1), WithCloseTimeout(time.Hour)}
+			if from == "handler" {
+				opts = append(opts, WithHandler(handlerFuncs{operate: func(context.Context, Command, OperateType) app.CommandStatus {
+					closeGroup()
+					return app.StatusSuccess
+				}}))
+			} else {
+				opts = append(opts, WithSecurityEvents(func(e SecurityEvent) {
+					if e.Kind == EventConnectionOpened {
+						closeGroup()
+					}
+				}))
+			}
+			a, err := New(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = a.Database().AddBinaryOutput(0, PointConfig{}, app.Binary{Flags: app.FlagOnline})
+			b, err := New(WithAddress(21), WithMasters(1), WithCloseTimeout(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err = NewGroup(a, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = g.Serve(l) }()
+			m := newMultidrop(t, l.Addr().String(), 20)
+			if from == "handler" {
+				enc, _ := directOperate(0, 0).Encode()
+				go func() { _ = m.sess[20].Send(context.Background(), enc) }()
+			}
+			select {
+			case <-closed:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("Group.Close from a member's %s waited for its own goroutine", from)
+			}
+			if a.Abandoned() != 0 || b.Abandoned() != 0 {
+				t.Fatalf("Abandoned %d and %d, want 0", a.Abandoned(), b.Abandoned())
+			}
+			if err := b.Serve(l); !errors.Is(err, dnp3.ErrClosed) {
+				t.Fatalf("the other member after Group.Close: %v, want dnp3.ErrClosed", err)
+			}
+		})
 	}
 }

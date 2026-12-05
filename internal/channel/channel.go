@@ -464,15 +464,11 @@ func (c *Channel) writeTimedOut() {
 // stands, which a write that takes longer than WriteTimeout ends.
 func (c *Channel) acquireWrite() bool {
 	select {
-	case <-c.closing:
-		return false
-	default:
-	}
-	select {
 	case c.wmu <- struct{}{}:
 	case <-c.closing:
 		return false
 	}
+	// Both may have been ready: a closing channel takes no write.
 	select {
 	case <-c.closing:
 		<-c.wmu

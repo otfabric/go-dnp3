@@ -155,24 +155,22 @@ func (g metrics) frame(f *link.Frame) *link.Frame {
 }
 
 // fragment returns a function that gives f, or a copy of it when the call
-// is delivered later: the copy is taken from f's encoding now and decoded
-// on the lane, so that neither the caller nor the metrics see the other's
-// changes. A fragment that cannot be encoded is given without its headers.
+// is delivered later: the copy is decoded from f's encoding now, so that
+// neither the caller nor the metrics see the other's changes. A fragment
+// that cannot be encoded is given without its headers.
 func (g metrics) fragment(f *app.Fragment) func() *app.Fragment {
 	if f == nil || g.q == nil {
 		return func() *app.Fragment { return f }
 	}
-	head := &app.Fragment{Control: f.Control, Function: f.Function, IIN: f.IIN}
 	b, err := f.Encode()
+	var c *app.Fragment
+	if err == nil {
+		c, err = app.Decode(b)
+	}
 	if err != nil {
-		return func() *app.Fragment { return head }
+		c = &app.Fragment{Control: f.Control, Function: f.Function, IIN: f.IIN}
 	}
-	return func() *app.Fragment {
-		if c, err := app.Decode(b); err == nil {
-			return c
-		}
-		return head
-	}
+	return func() *app.Fragment { return c }
 }
 
 func (g metrics) OnConnect(remote net.Addr) {

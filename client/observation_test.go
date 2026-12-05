@@ -174,6 +174,37 @@ func TestCloseBoundedWhileOpenerBlocks(t *testing.T) {
 	}
 }
 
+// TestCloseAbandonsBlockedMetrics (C11): Close returns within
+// WithCloseTimeout while a metric blocks, counts the goroutine that
+// delivers the observations as abandoned, and discards and counts those
+// that wait.
+func TestCloseAbandonsBlockedMetrics(t *testing.T) {
+	m := &frameGate{entered: make(chan struct{}), release: make(chan struct{})}
+	c, o := pipeClient(t, binaryInput0, WithMetrics(m), WithCloseTimeout(100*time.Millisecond))
+	defer close(m.release)
+	m.armed.Store(true)
+	go o.send(unsolicitedNo(0, 0))
+	<-m.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := c.Read(ctx, app.AllObjects(app.G1V0)); err != nil { // its metrics wait
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while a metric blocks")
+	}
+	if c.Abandoned() != 1 {
+		t.Fatalf("Abandoned %d, want 1", c.Abandoned())
+	}
+	if obs := c.Observations(); obs.Discarded == 0 || obs.Dropped != 0 {
+		t.Fatalf("observations %+v, want the waiting ones discarded", obs)
+	}
+}
+
 // TestCloseFromHandler (C4): Close called from the Handler returns
 // without waiting for the goroutine it is called on, and delivers the
 // last state change.

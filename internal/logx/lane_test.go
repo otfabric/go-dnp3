@@ -121,6 +121,7 @@ func TestLaneNil(t *testing.T) {
 	if !ran || l.Close(0) || l.Stats() != (LaneStats{}) || l.Runs(GoID()) {
 		t.Fatal("nil Lane")
 	}
+	l.Settle()
 	l.Refresh()
 }
 

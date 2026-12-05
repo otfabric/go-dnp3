@@ -100,3 +100,21 @@ func TestCloseWaitsForNoWrite(t *testing.T) {
 		t.Fatal("the waiting writer did not return after Close")
 	}
 }
+
+// TestNoWriteAfterClose: a closed channel takes no write, also when its
+// write lock is free.
+func TestNoWriteAfterClose(t *testing.T) {
+	ch := New(newStuckStream(), Config{})
+	ch.Start()
+	ch.Close(nil)
+	for range 128 {
+		if ch.acquireWrite() {
+			t.Fatal("a closed channel took a write")
+		}
+	}
+	select {
+	case ch.wmu <- struct{}{}:
+	default:
+		t.Fatal("the write lock is held after a refused write")
+	}
+}
