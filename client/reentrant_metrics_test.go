@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 // Regression tests for policy 1.8 DNP-4: the application's metrics are
-// called after the master released its turn, sendMu and the session's
-// send lock, and a request waits for sendMu only within its context. The
+// called holding none of the master's turn, sendMu and the session's send
+// lock (on the observation goroutine since v1.22.0), and a request waits
+// for sendMu only within its context. The
 // four scenarios are those of the deterministic reproduction of DNP-4
 // (variants (a) and (b), the bounded callback, and the request queued
 // behind an automatic poll), run in a synctest bubble against an

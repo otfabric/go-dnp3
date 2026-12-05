@@ -38,8 +38,18 @@ What client and server share.
 | `*CommandError` | type | A control was not executed: `GV`, `Index`, `Status` |
 | `*FileError` | type | A file operation was refused: `Op`, `Status`, `Text` |
 | `*AuthError` | type | An authentication error from the peer: `Code`, `User`, `Text`; matches `ErrAuthentication` |
+| `ErrDecisionTimedOut` | sentinel | A decision made without the application's decision hook: it did not return within its bound, or was not called while a late call of it ran; the request or connection is refused |
+| `*DecisionError` | type | Such a decision: `Hook`, `Timeout`, `NotCalled`; matches `ErrDecisionTimedOut` |
 
 See [ERRORS.md](ERRORS.md).
+
+### Decision hooks
+
+| Symbol | Meaning |
+|--------|---------|
+| `DefaultDecisionTimeout` | 5 s: the bound of `server.WithAuthorizer`, `server.SecureAuth.Classify` and the client's `WithDualEndpoint` `allow` by default |
+| `MaxDecisionTimeout` | 1 min: the longest bound `WithDecisionTimeout` takes |
+| `DecisionStats` | `Running`, `Abandoned`, `AbandonedTotal`, `Late`, `NotCalled`: the calls of one decision hook |
 
 ### State
 
@@ -73,8 +83,10 @@ The master for one outstation.
 | `New(addr, opts...)` | A client; not connected yet. The port defaults to 20000 |
 | `Dial(ctx, addr, opts...)` | `New` and `Connect` |
 | `(*Client).Connect(ctx)` | Open the channel and run the startup sequence; when the sequence fails, the channel is closed and the client is disconnected |
-| `(*Client).Close()` | Close, stop reconnecting and the tasks; waits for the client's goroutines for at most `WithCloseTimeout`, not for the one it is called on |
-| `(*Client).Abandoned()` | Goroutines `Close` returned without, still in application code |
+| `(*Client).Close()` | Close, stop reconnecting and the tasks; closes the stream and the dual end point's listener on goroutines of their own; waits for the client's goroutines for at most `WithCloseTimeout`, not for the one it is called on |
+| `(*Client).Abandoned()` | Goroutines `Close` returned without (still in application code at its deadline, its caller, a pending `Accept`); never decreases |
+| `(*Client).AbandonedRunning()` | Those of them that have not ended yet |
+| `(*Client).DecisionStats()` | The calls of the dual end point's `allow` (`dnp3.DecisionStats`) |
 | `(*Client).Observations()` | What became of the calls of the logger and metrics (`dnp3.Observations`) |
 | `(*Client).State()`, `Addr()`, `Outstation()` | Accessors |
 | `(*Client).SecurityStatistics()` | The master's security statistics, indexed by `secauth.Statistic` (session key changes, challenges answered, errors received, ...); all zero without secure authentication |
@@ -86,7 +98,8 @@ The master for one outstation.
 | `WithAddresses(local, remote)` | 1, 10 | Link addresses of master and outstation |
 | `WithHandler(Handler)` | none | Receives the measurements of every response and unsolicited response |
 | `WithStateHandler(func(State, error))` | none | Channel state changes; consecutive ones not yet taken coalesce to the latest |
-| `WithCloseTimeout(d)` | `DefaultCloseTimeout`, 5 s | How long `Close` waits for goroutines in application code; one still there is abandoned and counted |
+| `WithCloseTimeout(d)` | `DefaultCloseTimeout`, 5 s | How long `Close` waits for goroutines in application code; one still there is abandoned and counted. At most `MaxCloseTimeout`, 1 min |
+| `WithDecisionTimeout(d)` | `dnp3.DefaultDecisionTimeout`, 5 s | The bound of each call of the dual end point's `allow`; a call that has not returned by then refuses the connection and keeps its place until it returns. At most `dnp3.MaxDecisionTimeout`, 1 min |
 | `WithLogger`, `WithMetrics` | silent | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithDialer(Dialer)` | `net.Dialer` with a 10 s timeout | TCP dialer of `Connect`, the reconnects and the dual end point's own dial (`DialContext(ctx, "tcp", addr)`, the address given to `New`); the TLS handshake that follows runs over its connection and is bounded to 10 s. A connection exactly when the error is nil: neither fails the dial, a connection with an error is closed; the error wraps `dnp3.ErrConnectFailed`. It must honour ctx (Connect's, or the reconnect attempt's), which also carries the 10 s dial timeout; nil keeps the default. `WithStream` openers do not use it |
 | `WithStream(StreamOpener)` | TCP | Any byte stream: serial, UDP (`UDP(addr)`, `UDPFrom(local, remote)` from a fixed local port, or `UDPWithDialer(Dialer, addr)` with a caller's dialer, called with network `"udp"`), an outstation that connects (`Accept(net.Listener)`, listening only, with one Accept in progress that a later attempt takes over; the client does not close the listener), a pipe |
@@ -216,8 +229,11 @@ The outstation.
 | `(*Server).CloseConnections()` | Drop the connections, keep serving |
 | `(*Server).SetUser(User)` | Add or replace a secure authentication user: `User{Number, Role, UpdateKey}` (number 1..65 535, a role of Table 7-12, an update key of 16 or 32 octets, copied; a reserved or private role, number 0 or another key length: `dnp3.ErrInvalidOption`). A replaced user's session keys are invalid from the return (key status NOT_INIT). Reported as `EventUserSet`. See [SECURITY.md](SECURITY.md#user-roles) |
 | `(*Server).RemoveUser(number)` | Remove a user, `SecureAuth.User` included, and report whether there was one; its keys are invalid from the return (key status AUTH_FAIL). Reported as `EventUserRemoved` |
-| `(*Server).Close()` | Stop everything, the TLS handshakes in progress too; waits for the goroutines for at most `WithCloseTimeout`, not for the one it is called on |
-| `(*Server).Abandoned()` | Goroutines `Close` returned without, still in application code |
+| `(*Server).Close()` | Stop everything, the TLS handshakes in progress too; closes the listeners and the streams of `ServeConn` on goroutines of their own; waits for the goroutines for at most `WithCloseTimeout`, not for the one it is called on |
+| `(*Server).Abandoned()` | Goroutines `Close` returned without (still in application code at its deadline, its caller); never decreases |
+| `(*Server).AbandonedRunning()` | Those of them that have not ended yet |
+| `(*Server).DecisionStats()` | The calls of `WithAuthorizer` and `SecureAuth.Classify` (`ServerDecisionStats`: `Authorizer`, `Classify`) |
+| `(*Group).Abandoned()`, `(*Group).AbandonedRunning()` | The same for the group's accepted connections (TLS handshakes, serving); its servers count their own |
 | `(*Server).Observations()` | What became of the calls of the logger, metrics and `WithSecurityEvents` (`dnp3.Observations`) |
 
 ### Options
@@ -232,7 +248,8 @@ The outstation.
 | `WithLogger`, `WithMetrics` | silent | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithTLS(*tls.Config)` | off | TLS for `ListenAndServe`, and the TLS client configuration of `DialAndServe` |
 | `WithDialer(Dialer)` | `net.Dialer` with a 10 s timeout | TCP dialer of `DialAndServe` (`DialContext(ctx, "tcp", addr)`; ctx carries the 10 s dial timeout and the cancel of `DialAndServe`'s context and `Close`, and a custom dialer must honour it); with `WithTLS` the handshake runs over its connection. A connection exactly when the error is nil: neither fails the attempt, a connection with an error is closed; failed attempts are logged wrapping `dnp3.ErrConnectFailed`. nil keeps the default. `server.Dialer` has the shape of `client.Dialer` |
-| `WithCloseTimeout(d)` | `DefaultCloseTimeout`, 5 s | How long `Close` waits for goroutines in application code (associations, the observation goroutine); one still there is abandoned and counted |
+| `WithCloseTimeout(d)` | `DefaultCloseTimeout`, 5 s | How long `Close` waits for goroutines in application code (associations, the observation goroutine); one still there is abandoned and counted. At most `MaxCloseTimeout`, 1 min |
+| `WithDecisionTimeout(d)` | `dnp3.DefaultDecisionTimeout`, 5 s | The bound of each call of `WithAuthorizer` and `SecureAuth.Classify`; a call that has not returned by then refuses the request (`dnp3.ErrDecisionTimedOut`), and the master's next requests until it returns. At most `dnp3.MaxDecisionTimeout`, 1 min |
 | `WithMaxConnections(n)` | 16 | Concurrent connections, counted from accept (during a TLS handshake too); a connection beyond the limit is closed |
 | `WithMaxAssociations(n)` | the number of `WithMasters`, else 16 | Associations, one per master link address, each with its event buffers; a frame of another master address beyond them is dropped, logged at debug level and reported to `OnDecodeError`. An association ends when the server is closed, so the limit counts the master addresses heard since `New`; `New` refuses n below the number of `WithMasters`; `WithMaxAssociations(65520)` puts no limit |
 | `WithMaxFragment(tx, rx)` | 2048, 2048 | Largest response sent, request reassembled |

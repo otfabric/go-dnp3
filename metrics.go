@@ -25,6 +25,12 @@ import (
 // to keep. A method that does not return normally is logged with its
 // stack, at error level, and the calls after it are made.
 //
+// Of a client's request (since v1.24.0): RequestMetrics.OnRequest, the
+// OnFragmentSent of the request, the OnFragmentReceived of each fragment
+// of its response, and RequestMetrics.OnRequestDone come in that order.
+// Before, a response's OnFragmentReceived could follow its request's
+// OnRequestDone.
+//
 // Close waits for the calls that wait for at most its WithCloseTimeout;
 // those left then are not made, and counted as discarded.
 //
@@ -125,8 +131,7 @@ type ClientMetrics interface {
 	// because the client's task queue (8 tasks) was full. name is the
 	// task: "restart", "time-sync", "integrity", "event-poll",
 	// "key-change", or "poll-<n>" for the n-th client.WithPoll, counted
-	// from 0. It is called after the client released its task queue, its
-	// turn and its send lock, so it may call into the client.
+	// from 0. It may call into the client (see Metrics).
 	OnTaskDropped(name string)
 
 	// OnLateResponse is called for each response fragment the client
@@ -137,11 +142,7 @@ type ClientMetrics interface {
 	// progress awaits: another sequence number, or no FIR (rows 3 and 5).
 	// fc is the fragment's function code: app.FuncResponse, or
 	// app.FuncAuthResponse with secure authentication.
-	//
-	// It is called after the client released its turn and its send lock:
-	// on the goroutine of the request the fragment reached, before that
-	// request returns, or else on the goroutine that delivers responses
-	// (see Metrics). It may call into the client.
+	// It may call into the client (see Metrics).
 	OnLateResponse(remote net.Addr, fc app.FunctionCode)
 }
 

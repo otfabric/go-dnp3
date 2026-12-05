@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/otfabric/go-dnp3/internal/appframe"
 )
 
 // LaneDepth is how many observations wait in a Lane at most; one beyond
@@ -35,8 +37,6 @@ type Lane struct {
 
 	delivered, dropped, discarded atomic.Uint64
 	abandoned                     atomic.Bool
-	// gid is the goroutine of the last run (GoID).
-	gid atomic.Uint64
 	// read is when refresh was last asked for (UnixNano): Refresh.
 	read atomic.Int64
 
@@ -135,9 +135,11 @@ func (l *Lane) done() {
 	l.mu.Unlock()
 }
 
-// run delivers what waits until nothing does.
-func (l *Lane) run() {
-	l.gid.Store(GoID())
+// run delivers what waits until nothing does, under the frame that tells
+// a Close from an observation (appframe.InObserve).
+func (l *Lane) run() { appframe.Observe(l.deliver) }
+
+func (l *Lane) deliver() {
 	returned := false
 	defer func() {
 		if !returned {
@@ -169,10 +171,14 @@ func (l *Lane) run() {
 // Close stops taking observations and waits at most d for those that
 // wait to be delivered. It reports whether the goroutine was still inside
 // the application's code when it returned: that goroutine is abandoned,
-// ends when the code returns, and delivers nothing more. What was not
-// delivered is discarded and counted. Called from an observation, Close
-// does not wait for its own goroutine.
-func (l *Lane) Close(d time.Duration) (abandoned bool) {
+// ends when the code returns, and delivers nothing more (Left counts it
+// until then). What was not delivered is discarded and counted.
+//
+// observing says that Close is called from an observation, of this lane
+// or of another one (appframe.InObserve): Close then does not wait for the
+// goroutine while it is inside an observation, as it may be its caller's,
+// and reports it as abandoned.
+func (l *Lane) Close(d time.Duration, observing bool) (abandoned bool) {
 	if l == nil {
 		return false
 	}
@@ -181,10 +187,10 @@ func (l *Lane) Close(d time.Duration) (abandoned bool) {
 		l.mu.Unlock()
 		return l.abandoned.Load()
 	}
-	self := l.running && l.gid.Load() == GoID()
+	skip := observing && l.running && l.inApp
 	idle := l.idle
 	l.mu.Unlock()
-	if !self {
+	if !skip {
 		t := time.NewTimer(d)
 		select {
 		case <-idle:
@@ -206,9 +212,6 @@ func (l *Lane) Close(d time.Duration) (abandoned bool) {
 	idle = l.idle
 	l.mu.Unlock()
 	l.discarded.Add(uint64(left))
-	if self {
-		return false
-	}
 	if inApp {
 		l.abandoned.Store(true)
 		return true
@@ -217,6 +220,17 @@ func (l *Lane) Close(d time.Duration) (abandoned bool) {
 	// goroutine ends at once.
 	<-idle
 	return false
+}
+
+// Left reports whether the goroutine Close abandoned (it returned true)
+// still runs: it is inside the application's code.
+func (l *Lane) Left() bool {
+	if l == nil || !l.abandoned.Load() {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.running
 }
 
 // Settle waits until no observation waits or is being delivered: for
@@ -234,17 +248,6 @@ func (l *Lane) Settle() {
 		}
 		<-idle
 	}
-}
-
-// Runs reports whether goroutine id (GoID) delivers the lane's
-// observations.
-func (l *Lane) Runs(id uint64) bool {
-	if l == nil {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.running && l.gid.Load() == id
 }
 
 // LaneStats is what a Lane counts.

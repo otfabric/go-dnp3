@@ -74,69 +74,99 @@ type Link struct {
 }
 
 type options struct {
-	address        link.Address
-	masters        []link.Address
-	selfAddress    bool
-	handler        Handler
-	logger         dnp3.Logger
-	metrics        dnp3.Metrics
-	tls            *tls.Config
-	dialer         Dialer
-	maxConns       int
-	maxAssocs      int // 0: the default of WithMaxAssociations
-	maxTxFragment  int
-	maxRxFragment  int
-	confirmTimeout time.Duration
-	selectTimeout  time.Duration
-	maxControls    int
-	unsolicited    Unsolicited
-	link           Link
-	eventLimits    map[PointType]int
-	needTime       time.Duration
-	attributes     map[uint16]*attributeSet
-	files          FileServer
-	fileTimeout    time.Duration
-	fileClass      Class
-	auth           *SecureAuth
-	masterIPs      []netip.Prefix
-	authorizer     Authorizer
-	securityEvents func(SecurityEvent)
-	closeTimeout   time.Duration
+	address         link.Address
+	masters         []link.Address
+	selfAddress     bool
+	handler         Handler
+	logger          dnp3.Logger
+	metrics         dnp3.Metrics
+	tls             *tls.Config
+	dialer          Dialer
+	maxConns        int
+	maxAssocs       int // 0: the default of WithMaxAssociations
+	maxTxFragment   int
+	maxRxFragment   int
+	confirmTimeout  time.Duration
+	selectTimeout   time.Duration
+	maxControls     int
+	unsolicited     Unsolicited
+	link            Link
+	eventLimits     map[PointType]int
+	needTime        time.Duration
+	attributes      map[uint16]*attributeSet
+	files           FileServer
+	fileTimeout     time.Duration
+	fileClass       Class
+	auth            *SecureAuth
+	masterIPs       []netip.Prefix
+	authorizer      Authorizer
+	securityEvents  func(SecurityEvent)
+	closeTimeout    time.Duration
+	decisionTimeout time.Duration
 
 	deadbandIntegerOnly bool
 }
 
 func defaultOptions() options {
 	return options{
-		address:        10,
-		handler:        NopHandler{},
-		maxConns:       16,
-		maxTxFragment:  transport.DefaultMaxFragment,
-		maxRxFragment:  transport.DefaultMaxFragment,
-		confirmTimeout: 5 * time.Second,
-		selectTimeout:  10 * time.Second,
-		maxControls:    16,
-		fileTimeout:    DefaultFileTimeout,
-		fileClass:      1,
-		closeTimeout:   DefaultCloseTimeout,
+		address:         10,
+		handler:         NopHandler{},
+		maxConns:        16,
+		maxTxFragment:   transport.DefaultMaxFragment,
+		maxRxFragment:   transport.DefaultMaxFragment,
+		confirmTimeout:  5 * time.Second,
+		selectTimeout:   10 * time.Second,
+		maxControls:     16,
+		fileTimeout:     DefaultFileTimeout,
+		fileClass:       1,
+		closeTimeout:    DefaultCloseTimeout,
+		decisionTimeout: dnp3.DefaultDecisionTimeout,
 	}
 }
 
 // DefaultCloseTimeout is the time of WithCloseTimeout by default.
 const DefaultCloseTimeout = 5 * time.Second
 
+// MaxCloseTimeout is the longest WithCloseTimeout takes. Since v1.24.0.
+const MaxCloseTimeout = time.Minute
+
 // WithCloseTimeout sets how long Close waits at most for the goroutines
 // of the outstation that run the application's code: its associations'
-// (Handler, FileServer, Authorizer) and the one that calls the logger,
+// (Handler, FileServer), the calls of its decision hooks (Authorizer,
+// SecureAuth.Classify), those that close its listeners and connections
+// (net.Listener.Close, the Close of a stream of ServeConn), the TLS
+// handshakes of accepted connections, and the one that calls the logger,
 // metrics and WithSecurityEvents. One still in that code then is
-// abandoned and counted (Server.Abandoned). d must be positive; the
+// abandoned and counted (Server.Abandoned, Server.AbandonedRunning). d
+// must be positive and at most MaxCloseTimeout (since v1.24.0); the
 // default is DefaultCloseTimeout.
 func WithCloseTimeout(d time.Duration) Option {
 	return func(o *options) error {
-		if d <= 0 {
-			return invalidOption("close timeout %v not positive", d)
+		if d <= 0 || d > MaxCloseTimeout {
+			return invalidOption("close timeout %v not positive or above %v", d, MaxCloseTimeout)
 		}
 		o.closeTimeout = d
+		return nil
+	}
+}
+
+// WithDecisionTimeout bounds each call of the outstation's decision hooks,
+// WithAuthorizer and SecureAuth.Classify. The hook runs on a goroutine of
+// its own, which the association waits for at most d. A call that has not
+// returned by then fails closed: the request is refused as the hook's
+// refusal is, with an error that matches dnp3.ErrDecisionTimedOut (the
+// Authorizer's in the EventDecision of WithSecurityEvents), and while that
+// call still runs the master's further requests are refused the same way
+// without calling the hook. A decision that returns later is discarded
+// and counted (Server.DecisionStats). d must be positive and at most
+// dnp3.MaxDecisionTimeout; the default is dnp3.DefaultDecisionTimeout.
+// Since v1.24.0.
+func WithDecisionTimeout(d time.Duration) Option {
+	return func(o *options) error {
+		if d <= 0 || d > dnp3.MaxDecisionTimeout {
+			return invalidOption("decision timeout %v not positive or above %v", d, dnp3.MaxDecisionTimeout)
+		}
+		o.decisionTimeout = d
 		return nil
 	}
 }

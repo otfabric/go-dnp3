@@ -13,6 +13,7 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/internal/decision"
 	"github.com/otfabric/go-dnp3/internal/logx"
 )
 
@@ -45,7 +46,10 @@ import (
 // which 7 sources with stalled decisions can fill. A connection that
 // arrives while its source holds its share, or while no place is free for
 // it, is closed at once, without asking allow;
-// connections from other sources are still decided. A connection whose
+// connections from other sources are still decided. Each call of allow is
+// bounded by WithDecisionTimeout: one that has not returned by then
+// refuses the connection, and keeps its place until it returns. A
+// connection whose
 // remote address is not an IP address has no source and counts against
 // the 8 only. The end point's accept loop calls no logger: its entries
 // (connections refused there, Accept errors) are written by a goroutine of
@@ -53,9 +57,10 @@ import (
 // connections. While the logger is busy, the entries of one kind are
 // combined: the next carries the details of the latest and count, the
 // number since the last entry of its kind. Close waits for the decisions
-// in progress and for these entries, and a connection
-// allow accepts after Close is closed. The end point listens from the
-// first Connect; Close closes l. With WithTLS,
+// in progress and for these entries within WithCloseTimeout, and a
+// connection allow accepts after Close is closed. The end point listens
+// from the first Connect; Close closes l, on a goroutine of its own that
+// it waits for within the same bound. With WithTLS,
 // give a listener of tls.NewListener: the client is the TLS server of the
 // connections it takes. WithStream excludes the option.
 //
@@ -85,7 +90,9 @@ type dualEndpoint struct {
 	c     *Client
 	l     net.Listener
 	allow func(net.Addr) bool
-	once  sync.Once
+	// hook bounds the calls of allow (WithDecisionTimeout).
+	hook *decision.Hook
+	once sync.Once
 	// wake ends a reconnect wait when the outstation connects.
 	wake chan struct{}
 
@@ -328,14 +335,15 @@ func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
 	go d.decide(conn, remote, src)
 }
 
-// decide asks allow about conn and offers the connection it accepts. An
-// allow that does not return normally refuses it; one that ends the
-// goroutine (runtime.Goexit) refuses it too, and is logged. Either way the
-// place among maxDecisions, and that of its source src (when valid), is
-// given back.
+// decide asks allow about conn, on a goroutine of its own and within the
+// hook's bound, and offers the connection it accepts. An allow that does
+// not return normally refuses it; one that ends its goroutine
+// (runtime.Goexit) refuses it too, and is logged; one that does not return
+// within the bound refuses it, and decide waits for it to return. Either
+// way the place among maxDecisions, and that of its source src (when
+// valid), is given back once allow has returned.
 func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) {
 	defer d.c.wg.Done()
-	returned := false
 	defer func() {
 		d.mu.Lock()
 		d.deciding--
@@ -345,14 +353,32 @@ func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) 
 			}
 		}
 		d.mu.Unlock()
-		if !returned {
-			_ = conn.Close()
-			d.c.log.Error("callback ended its goroutine: outstation connection refused",
-				"remote_addr", remote.String(), "error", dnp3.ErrCallbackExited)
-		}
 	}()
-	ok := d.allowed(remote)
-	returned = true
+	var ok bool
+	// While allow runs, this goroutine counts as inside the application's
+	// code: Close called from allow does not wait for it.
+	d.c.wg.Enter()
+	call, err := d.hook.Decide(func(f func()) bool { go f(); return true }, nil, func() {
+		v := d.allowed(remote)
+		ok = v
+	})
+	if err != nil {
+		_ = conn.Close()
+		d.c.log.Warn("outstation connection refused: allow did not return within its bound",
+			"remote_addr", remote.String(), "timeout", d.hook.Bound())
+		// The place stays held until the call returns.
+		<-call.Done()
+	}
+	d.c.wg.Leave()
+	switch {
+	case err != nil:
+		return
+	case call.Exited():
+		_ = conn.Close()
+		d.c.log.Error("callback ended its goroutine: outstation connection refused",
+			"remote_addr", remote.String(), "error", dnp3.ErrCallbackExited)
+		return
+	}
 	if !ok {
 		d.c.log.Warn("outstation connection refused: address not allowed", "remote_addr", remote.String())
 		_ = conn.Close()

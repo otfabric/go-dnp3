@@ -74,7 +74,7 @@ func newTransaction() *transaction {
 
 // discardUnread reports the fragments t was given that its request did not
 // take before it ended: they came too late for it (dnp3.ClientMetrics),
-// reported once the turn is released (the Reports of ctx). t is no longer
+// reported at once. t is no longer
 // pending, so no fragment follows them.
 func (c *Client) discardUnread(ctx context.Context, t *transaction) {
 	for {
@@ -226,11 +226,14 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 		err = sess.Send(ctx, data)
 	}
 	res.sent = time.Now()
-	c.unlockSend()
 	if err != nil {
+		c.unlockSend()
 		return nil, sendError(err)
 	}
+	// Reported while sendMu is held, so before the fragments of its
+	// response (receiveLocked).
 	c.sent(ctx, req, len(data))
+	c.unlockSend()
 	if fc.NoAck() {
 		if aggressive {
 			return res, nil
@@ -448,9 +451,9 @@ func (c *Client) do(ctx context.Context, fc app.FunctionCode, idempotent bool, f
 // turn and room in the queue: so each automatic request starts below the
 // bound of the queue (maxNotices, maxNoticeCost).
 //
-// The calls of the application's metrics that fn makes wait in the
-// Reports of its context and are made once the turn is released: a
-// metric may then call into the client.
+// The calls of the application's metrics that fn makes are handed to the
+// observation goroutine at once, in the order fn makes them: a metric
+// may call into the client, as it runs there.
 func (c *Client) attempt(ctx context.Context, fn func(ctx context.Context) error) error {
 	auto := isAutomatic(ctx)
 	for {
@@ -468,10 +471,8 @@ func (c *Client) attempt(ctx context.Context, fn func(ctx context.Context) error
 		// The queue filled while waiting for the turn.
 		c.release()
 	}
-	r := c.reports()
-	defer r.Flush() // after the release
 	defer c.release()
-	return fn(channel.WithReports(ctx, r))
+	return fn(ctx)
 }
 
 // isControl reports whether fc executes controls: OPERATE,

@@ -49,6 +49,12 @@ const DefaultTLSPort = 19999
 DefaultTLSPort is the default port of DNP3 over TLS (IEEE 1815-2012 clauses 7.8.8 and 13.2.2.2): the port of an address without one when WithTLS is set.
 
 ```go
+const MaxCloseTimeout = time.Minute
+```
+
+MaxCloseTimeout is the longest WithCloseTimeout takes. Since v1.24.0.
+
+```go
 const MaxKeyChangeCount = 1 << 31
 ```
 
@@ -87,6 +93,12 @@ type Client struct {
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
 
+	// detached counts the goroutines of an Accept opener's Accept on the
+	// application's listener, which Close counts as abandoned at once.
+
+	// afterAccept, when a test sets it (under mu), runs after a response
+	// fragment was handed to its request, before receive returns.
+
 	// needTime is the NEED_TIME indication of the outstation's latest
 	// response.
 
@@ -124,7 +136,15 @@ New returns a client for the outstation at addr ("host:port"; the port defaults 
 func (c *Client) Abandoned() int
 ```
 
-Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout). Each ends when that code returns.
+Abandoned returns the number of goroutines Close returned without: they were still in the application's code at its deadline (WithCloseTimeout), or Close was called on one of them, or they wait in the Accept of an opener of [Accept](#func-accept). Each ends when that code returns. The count never decreases; AbandonedRunning counts those that have not ended.
+
+#### func (Client) AbandonedRunning
+
+```go
+func (c *Client) AbandonedRunning() int
+```
+
+AbandonedRunning returns the number of goroutines that Close returned without (Abandoned) that have not ended yet: they are still in the application's code. Since v1.24.0.
 
 #### func (Client) ActivateConfig
 
@@ -192,9 +212,11 @@ ClearRestart clears IIN1.7 (DEVICE\_RESTART) by writing g80v1 index 7 (IEEE 1815
 func (c *Client) Close() error
 ```
 
-Close closes the channel, stops reconnecting and the automatic tasks, and fails pending requests with dnp3.ErrClosed. It waits for the client's goroutines, and for the notices and the calls of the logger and metrics that wait to be delivered, for at most the time of WithCloseTimeout. A goroutine still in the application's code then (the Handler, the state handler, a Dialer or StreamOpener, the logger or metrics) is abandoned: Close returns without it, it ends when that code returns, and it delivers nothing more. Abandoned counts them. Called from the Handler, the state handler, the logger or metrics, Close does not wait for the goroutine it is called on.
+Close closes the channel, stops reconnecting and the automatic tasks, and fails pending requests with dnp3.ErrClosed. It waits for the client's goroutines, and for the notices and the calls of the logger and metrics that wait to be delivered, for at most the time of WithCloseTimeout. The application's code that Close calls, the Close of the stream (StreamOpener) and of the dual end point's listener, runs on goroutines of their own, which Close waits for within the same bound. A goroutine still in the application's code then (the Handler, the state handler, a Dialer or StreamOpener, a stream's or listener's Close, the dual end point's allow, the logger or metrics) is abandoned: Close returns without it, it ends when that code returns, and it delivers nothing more. The Accept of an opener of [Accept](#func-accept) still waiting on the application's listener is abandoned at once: it ends when the application closes the listener. Abandoned counts them, and AbandonedRunning those that have not ended yet.
 
-The last state change, to dnp3.StateDisconnected, is delivered by Close after every earlier notice, unless the goroutine that delivers them was abandoned: then it is not delivered.
+The last state change, to dnp3.StateDisconnected, is delivered by the goroutine that delivers every notice, after the earlier ones and within the same bound; no state change follows it.
+
+Called from the Handler or the state handler, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the client is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another client); that goroutine delivers the notices still waiting, the last state change included, once the caller returns. Called from the logger or metrics, it does not wait for the goroutine that calls them while one is in progress, and counts it as abandoned likewise.
 
 #### func (Client) ColdRestart
 
@@ -211,6 +233,14 @@ func (c *Client) Connect(ctx context.Context) error
 ```
 
 Connect establishes the channel and runs the startup sequence of WithStartup (with secure authentication and an update key, the session key change first), by default an integrity poll. When the sequence fails, for example because the outstation does not answer it, the channel is closed and the error returned. It fails with dnp3.ErrBusy when the client is connected or connecting. With WithReconnect it needs to succeed only once: a lost channel is re-established by the client, and kept when only the startup sequence of the new one failed.
+
+#### func (Client) DecisionStats
+
+```go
+func (c *Client) DecisionStats() dnp3.DecisionStats
+```
+
+DecisionStats returns the counts of the calls of the client's decision hook, the allow of WithDualEndpoint, since New (see WithDecisionTimeout); zero without a dual end point. Since v1.24.0.
 
 #### func (Client) DelayMeasure
 
@@ -558,7 +588,7 @@ type Handler interface {
 
 Handler receives measurements. It is called for every fragment of every response and unsolicited response, in the order they arrived, on a goroutine of the client's own: a slow handler does not delay the protocol, and a handler may issue requests. A handler that falls far behind (64 fragments) holds back what the outstation can push: while it does, unsolicited responses are neither processed nor confirmed, so that the outstation repeats them, and the client's automatic polls wait. A panic in the handler is recovered and logged; the client goes on.
 
-A handler may call [Client.Close](#func-client-close): Close does not wait for the goroutine it is called on. A handler that does not return within WithCloseTimeout of Close is abandoned and counted (Client.Abandoned). While it has fallen 64 fragments behind, the responses to the application's own requests are not handed to it (their Results have them): the next fragment counts them in ResponseInfo.Missed.
+A handler may call [Client.Close](#func-client-close): Close does not wait for the goroutine it is called on, and counts it as abandoned until the handler returns (Client.Abandoned, Client.AbandonedRunning). A handler that does not return within WithCloseTimeout of Close is abandoned and counted alike, and is handed nothing more. While it has fallen 64 fragments behind, the responses to the application's own requests are not handed to it (their Results have them): the next fragment counts them in ResponseInfo.Missed.
 
 ### type HandlerFunc
 
@@ -709,7 +739,15 @@ WithChallengeMACs limits the MAC algorithms an outstation's challenge may ask fo
 func WithCloseTimeout(d time.Duration) Option
 ```
 
-WithCloseTimeout sets how long Close waits at most for the goroutines of the client that run the application's code: the one that delivers to the Handler and the state handler, the one that reconnects (Dialer, StreamOpener), and the one that calls the logger and metrics. One still in that code then is abandoned and counted (Client.Abandoned). d must be positive; the default is DefaultCloseTimeout.
+WithCloseTimeout sets how long Close waits at most for the goroutines of the client that run the application's code: the one that delivers to the Handler and the state handler, the one that reconnects (Dialer, StreamOpener), those that close the stream and the dual end point's listener, the calls of the dual end point's allow, and the one that calls the logger and metrics. One still in that code then is abandoned and counted (Client.Abandoned, Client.AbandonedRunning). d must be positive and at most MaxCloseTimeout (since v1.24.0); the default is DefaultCloseTimeout.
+
+#### func WithDecisionTimeout
+
+```go
+func WithDecisionTimeout(d time.Duration) Option
+```
+
+WithDecisionTimeout bounds each call of the client's decision hook, the allow of WithDualEndpoint. It runs on a goroutine of its own, which the end point waits for at most d. A call that has not returned by then fails closed: the connection is refused and closed. A decision that returns later is discarded and counted (Client.DecisionStats); the call keeps its place among the end point's decisions in progress until it returns. d must be positive and at most dnp3.MaxDecisionTimeout; the default is dnp3.DefaultDecisionTimeout. Since v1.24.0.
 
 #### func WithDialer
 
@@ -730,7 +768,7 @@ WithDualEndpoint makes the client a TCP dual end point (IEEE 1815-2012 clause 13
   - A connection the outstation establishes while the client has none is used: at once when the client is idle or waits to reconnect, and by a Connect in progress when its own dial fails.
   - One that arrives while the client is connected is closed. So is one that arrives while the client's own dial succeeds: the master has priority on the creation of TCP connections.
 
-allow, when not nil, validates the outstation's address (clause 13.2.3.1.4 b): a connection from an address it refuses is closed. It is called on a goroutine of its own for each connection, not on the end point's accept loop, so calls may overlap and allow must be safe for concurrent use. At most 8 decisions are in progress at once, and each source has a share of them: one at a time for connections from one IPv4 address, or from one IPv6 /64 prefix (the addresses of one /64 share one budget). The last of the 8 places is kept for the outstation's own address: the IP address given to New, or else that of the last connection the client dialled. A connection from exactly that address may take any free place, beyond its source's share. Until the client has dialled once (New given a host name), or when the outstation connects from another address, its connection competes for the other 7 places, which 7 sources with stalled decisions can fill. A connection that arrives while its source holds its share, or while no place is free for it, is closed at once, without asking allow; connections from other sources are still decided. A connection whose remote address is not an IP address has no source and counts against the 8 only. The end point's accept loop calls no logger: its entries (connections refused there, Accept errors) are written by a goroutine of their own, so that a logger that stalls delays them but not the connections. While the logger is busy, the entries of one kind are combined: the next carries the details of the latest and count, the number since the last entry of its kind. Close waits for the decisions in progress and for these entries, and a connection allow accepts after Close is closed. The end point listens from the first Connect; Close closes l. With WithTLS, give a listener of tls.NewListener: the client is the TLS server of the connections it takes. WithStream excludes the option.
+allow, when not nil, validates the outstation's address (clause 13.2.3.1.4 b): a connection from an address it refuses is closed. It is called on a goroutine of its own for each connection, not on the end point's accept loop, so calls may overlap and allow must be safe for concurrent use. At most 8 decisions are in progress at once, and each source has a share of them: one at a time for connections from one IPv4 address, or from one IPv6 /64 prefix (the addresses of one /64 share one budget). The last of the 8 places is kept for the outstation's own address: the IP address given to New, or else that of the last connection the client dialled. A connection from exactly that address may take any free place, beyond its source's share. Until the client has dialled once (New given a host name), or when the outstation connects from another address, its connection competes for the other 7 places, which 7 sources with stalled decisions can fill. A connection that arrives while its source holds its share, or while no place is free for it, is closed at once, without asking allow; connections from other sources are still decided. Each call of allow is bounded by WithDecisionTimeout: one that has not returned by then refuses the connection, and keeps its place until it returns. A connection whose remote address is not an IP address has no source and counts against the 8 only. The end point's accept loop calls no logger: its entries (connections refused there, Accept errors) are written by a goroutine of their own, so that a logger that stalls delays them but not the connections. While the logger is busy, the entries of one kind are combined: the next carries the details of the latest and count, the number since the last entry of its kind. Close waits for the decisions in progress and for these entries within WithCloseTimeout, and a connection allow accepts after Close is closed. The end point listens from the first Connect; Close closes l, on a goroutine of its own that it waits for within the same bound. With WithTLS, give a listener of tls.NewListener: the client is the TLS server of the connections it takes. WithStream excludes the option.
 
 	l, _ := net.Listen("tcp", ":20000")
 	c, err := client.New("192.0.2.10:20000", client.WithDualEndpoint(l, nil))
@@ -877,7 +915,7 @@ WithStartup sets what the client does each time the channel is established; see 
 func WithStateHandler(f func(state dnp3.State, err error)) Option
 ```
 
-WithStateHandler sets a function called on every change of the channel state, with the error that caused it (nil when the application closed the client). It runs on the goroutine of the [Handler](#type-handler), in order with the measurements, where a panic in it is recovered and logged; the last call, made by Close, runs on Close's goroutine. Changes that follow each other while the handler has not taken the first are delivered as one: the latest state with its error. It may call Close.
+WithStateHandler sets a function called on every change of the channel state, with the error that caused it (nil when the application closed the client). It runs on the goroutine of the [Handler](#type-handler), in order with the measurements, where a panic in it is recovered and logged. The last call, StateDisconnected when Close is called, runs there too, after the earlier ones: Close waits for it within WithCloseTimeout, and counts it as abandoned when it does not return by then (since v1.24.0; before, it ran on Close's goroutine without a bound). Changes that follow each other while the handler has not taken the first are delivered as one: the latest state with its error. It may call Close.
 
 #### func WithStream
 
@@ -1066,7 +1104,7 @@ func Accept(l net.Listener) StreamOpener
 
 Accept returns a StreamOpener for an outstation that establishes the connection (the dual end point of IEEE 1815-2012): it waits for the outstation to connect on l. Use it with WithStream; with WithReconnect the client waits for the next connection when one ends. The client does not close l. For TLS, give a listener of tls.NewListener: the master is the TLS server of such a connection.
 
-The opener has at most one Accept on l in progress. An attempt that ends before a connection came, by its context, leaves that Accept to the next attempt, which takes the connection it returns; only after the client is closed is a connection it returns closed. The pending Accept ends when l is closed.
+The opener has at most one Accept on l in progress. An attempt that ends before a connection came, by its context, leaves that Accept to the next attempt, which takes the connection it returns. The pending Accept ends when l is closed: Client.Close does not wait for it, and counts its goroutine as abandoned (Client.Abandoned, Client.AbandonedRunning until the application closes l); a connection it returns after Close is closed.
 
 	l, _ := net.Listen("tcp", ":20000")
 	c, err := client.New("outstation", client.WithStream(client.Accept(l)))

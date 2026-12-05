@@ -178,8 +178,12 @@ type point struct {
 	value app.Value
 	// last is the value of the last event, for change detection.
 	last app.Value
-	// seq is the commit that last updated the value: see Database.seq.
-	seq uint64
+	// added is the commit that added the point (Add): a Batch that
+	// started before it is refused (ErrBatchInvalidated).
+	added uint64
+	// changed is the last commit that changed what can be read of the
+	// value, its value or flags (sameReading): see Database.seq.
+	changed uint64
 }
 
 // Database holds the points of an outstation. It is safe for concurrent
@@ -192,8 +196,10 @@ type Database struct {
 	// sorted holds the indexes of each type in ascending order; nil when
 	// it must be rebuilt.
 	sorted [numPointTypes][]uint32
-	// seq numbers the commits that update values, under mu: a Batch
-	// conflicts with every commit numbered after the one it started at.
+	// seq numbers the commits that update values or add points, under
+	// mu: a Batch conflicts with every commit numbered after the one it
+	// started at that changed the value or flags of a point it updates,
+	// and is invalidated by one that added such a point.
 	seq uint64
 
 	// running counts the Batch functions running, at most
@@ -241,7 +247,8 @@ func valueKind(t PointType, v app.Value) error {
 
 // Add adds a point with its configuration and initial value. Adding an
 // index that exists replaces its configuration and value. The data of an
-// octet string is copied.
+// octet string is copied. A Batch whose function started before Add does
+// not commit an update of the point it adds (ErrBatchInvalidated).
 func (db *Database) Add(t PointType, index uint32, cfg PointConfig, initial app.Value) error {
 	if t >= numPointTypes || t == SecurityStatistic || t == BinaryOutputCommand || t == AnalogOutputCommand {
 		return fmt.Errorf("%w: %s", dnp3.ErrInvalidOption, t)
@@ -262,7 +269,11 @@ func (db *Database) Add(t PointType, index uint32, cfg PointConfig, initial app.
 	defer db.mu.Unlock()
 	_, existed := db.points[t][index]
 	initial = sanitize(t, initial)
-	db.points[t][index] = &point{index: index, cfg: cfg, def: cfg, value: initial, last: initial}
+	// A commit of its own: a Batch that started before it does not
+	// commit an update of this point, whether the index was new, replaced
+	// or removed and added again.
+	db.seq++
+	db.points[t][index] = &point{index: index, cfg: cfg, def: cfg, value: initial, last: initial, added: db.seq, changed: db.seq}
 	if !existed {
 		db.rebuildSorted(t)
 	}
@@ -443,16 +454,18 @@ var (
 	// MaxBatchUpdates updates.
 	ErrBatchFull = errors.New("server: Database.Batch staged too many updates")
 
-	// ErrBatchConflict reports a Batch that updates a point which another
-	// commit (a Batch, Database.Update, a freeze) updated while its
-	// function ran: committing it would overwrite a value its function did
-	// not see.
+	// ErrBatchConflict reports a Batch that updates a point whose value or
+	// flags another commit (a Batch, Database.Update, a freeze) changed
+	// while its function ran: committing it would overwrite a value its
+	// function did not see. A commit that changes only the time of the
+	// value is not one (since v1.24.0).
 	ErrBatchConflict = errors.New("server: Database.Batch conflicts with a commit made while its function ran")
 
 	// ErrBatchInvalidated reports a Batch that updates a point which was
-	// removed or replaced (Database.Remove, Database.Add) while its
-	// function ran, and an update staged on a Batch whose function has
-	// returned.
+	// removed, replaced or added (Database.Remove, Database.Add) while its
+	// function ran, whether before or after the function staged its update
+	// (before v1.24.0, only after), and an update staged on a Batch whose
+	// function has returned.
 	ErrBatchInvalidated = errors.New("server: Database.Batch updates a point that was removed or replaced")
 )
 
@@ -568,7 +581,10 @@ func noPoint(t PointType, index uint32) error {
 // to evs. The caller holds db.mu for writing and has numbered the commit
 // (db.seq).
 func (db *Database) apply(evs []event, t PointType, p *point, v app.Value, mode EventMode) []event {
-	p.value, p.seq = v, db.seq
+	if !sameReading(p.value, v) {
+		p.changed = db.seq
+	}
+	p.value = v
 	if p.cfg.Class == 0 || silentOutput(t, p.cfg) {
 		// A point without an event class reports no change, so the next
 		// one is measured from its current value: once ASSIGN_CLASS gives
@@ -596,11 +612,17 @@ func (db *Database) apply(evs []event, t PointType, p *point, v app.Value, mode 
 // runs. It does not see what it stages: Get returns the committed values.
 // When fn returns nil, Batch commits with the database locked. It first
 // checks every update against what was committed while fn ran:
-//   - a point that was removed or replaced (Remove, Add) refuses the
-//     commit with [ErrBatchInvalidated];
-//   - a point that another commit (a Batch, Database.Update, a freeze of a
-//     master) updated since Batch started refuses it with
-//     [ErrBatchConflict].
+//   - a point that was removed, replaced or added (Remove, Add) since
+//     Batch started refuses the commit with [ErrBatchInvalidated], also
+//     when the function staged its update after the replacement;
+//   - a point whose value or flags another commit (a Batch,
+//     Database.Update, a freeze of a master) changed since Batch started
+//     refuses it with [ErrBatchConflict]. A commit that changes only the
+//     time of a point's value, such as FREEZE_CLEAR of a counter at 0,
+//     does not: what fn could read of the point is unchanged. A counter a
+//     master clears (FREEZE_CLEAR) is refused at each clear that changes
+//     it; update such a counter with Database.Update, or with a short fn
+//     run again on ErrBatchConflict.
 //
 // Otherwise it applies every update in the order staged, decides on the
 // events as each mode says, and hands them to the associations before the
@@ -677,12 +699,12 @@ func (db *Database) commit(b *Batch) error {
 	db.mu.Lock()
 	for i := range b.staged {
 		u := &b.staged[i]
-		if db.points[u.t][u.index] != u.p {
+		if db.points[u.t][u.index] != u.p || u.p.added > b.start {
 			db.mu.Unlock()
 			db.stats.invalidated.Add(1)
 			return fmt.Errorf("%w: %s %d", ErrBatchInvalidated, u.t, u.index)
 		}
-		if u.p.seq > b.start {
+		if u.p.changed > b.start {
 			db.mu.Unlock()
 			db.stats.conflicted.Add(1)
 			return fmt.Errorf("%w: %s %d", ErrBatchConflict, u.t, u.index)
@@ -766,6 +788,35 @@ func withTime(v app.Value, ts app.Timestamp) app.Value {
 		return x
 	default:
 		return v
+	}
+}
+
+// sameReading reports whether v reads as old: the same value and flags,
+// whatever its time. A commit that leaves the reading of a point as it
+// was (a counter cleared at 0, a value updated with a new time only) does
+// not refuse a Batch that updates the point (ErrBatchConflict).
+func sameReading(old, v app.Value) bool {
+	switch x := v.(type) {
+	case app.Binary:
+		o, ok := old.(app.Binary)
+		return ok && o.Value == x.Value && o.Flags == x.Flags
+	case app.DoubleBitBinary:
+		o, ok := old.(app.DoubleBitBinary)
+		return ok && o.Value == x.Value && o.Flags == x.Flags
+	case app.Counter:
+		o, ok := old.(app.Counter)
+		return ok && o.Value == x.Value && o.Flags == x.Flags
+	case app.Analog:
+		o, ok := old.(app.Analog)
+		return ok && math.Float64bits(o.Value) == math.Float64bits(x.Value) && o.Flags == x.Flags
+	case app.OctetString:
+		o, ok := old.(app.OctetString)
+		return ok && string(o.Data) == string(x.Data)
+	case app.AbsoluteTime:
+		o, ok := old.(app.AbsoluteTime)
+		return ok && o == x
+	default:
+		return false
 	}
 }
 

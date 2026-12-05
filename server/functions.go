@@ -521,15 +521,18 @@ func (s *Server) scheduleFreeze(key string, when time.Time, interval time.Durati
 		when = when.Add((now.Sub(when)/interval + 1) * interval)
 	}
 	f := &scheduledFreeze{first: when, interval: interval}
-	current := func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.freezes[key] == f
-	}
 	f.timer = time.AfterFunc(when.Sub(now), func() {
-		if !current() {
+		// Counted among the server's goroutines while the schedule is
+		// current, under s.mu: Close, which ends the schedules under
+		// s.mu, waits for a freeze that started, and none starts after.
+		s.mu.Lock()
+		if s.freezes[key] != f {
+			s.mu.Unlock()
 			return // replaced, cancelled or closed
 		}
+		s.wg.Add(1)
+		s.mu.Unlock()
+		defer s.wg.Done()
 		s.freezeNow(hs, false)
 		s.mu.Lock()
 		defer s.mu.Unlock()

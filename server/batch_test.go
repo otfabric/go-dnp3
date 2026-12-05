@@ -325,10 +325,10 @@ func TestBatchConflictOneCommits(t *testing.T) {
 			}
 		}
 	})
-	first := start(binOn)
+	first := start(binOff)
 	runs = append(runs, first)
 	within(t, first.entered, "the first Batch function was not called")
-	second := start(binOff)
+	second := start(binOn) // a change of the reading: binOff before
 	runs = append(runs, second)
 	within(t, second.entered, "the second Batch function did not run while the first one ran")
 	close(second.release)
@@ -341,12 +341,12 @@ func TestBatchConflictOneCommits(t *testing.T) {
 	if !errors.Is(first.err, ErrBatchConflict) {
 		t.Fatalf("the Batch that committed second: %v, want ErrBatchConflict", first.err)
 	}
-	if binaryState(t, db, 0) {
+	if !binaryState(t, db, 0) {
 		t.Fatal("the value is the refused Batch's")
 	}
 
 	// A Database.Update while a function runs is a commit too.
-	third := start(binOn)
+	third := start(binOff)
 	runs = append(runs, third)
 	within(t, third.entered, "the third Batch function was not called")
 	updated := make(chan struct{})
@@ -361,15 +361,16 @@ func TestBatchConflictOneCommits(t *testing.T) {
 		t.Fatalf("Batch after a Database.Update of its point: %v, want ErrBatchConflict", third.err)
 	}
 
-	// The commits, in order: the second Batch (binOff), the Update (binOn,
+	// The commits, in order: the second Batch (binOn), the Update (binOn,
 	// forced). Nothing of the refused Batches.
 	for _, m := range []link.Address{1, 2} {
 		evs := bufferedEvents(srv, m)
 		if len(evs) != 2 {
 			t.Fatalf("master %d holds %d events, want 2", m, len(evs))
 		}
-		if a, b := evs[0].value.(app.Binary), evs[1].value.(app.Binary); a.Value || !b.Value || b.Flags&app.FlagLocalForced == 0 {
-			t.Errorf("master %d: events %v, %v; want binOff, then on forced", m, a, b)
+		if a, b := evs[0].value.(app.Binary), evs[1].value.(app.Binary); !a.Value || a.Flags&app.FlagLocalForced != 0 ||
+			!b.Value || b.Flags&app.FlagLocalForced == 0 {
+			t.Errorf("master %d: events %v, %v; want binOn, then on forced", m, a, b)
 		}
 	}
 	want := BatchStats{Committed: 1, Conflicted: 2}

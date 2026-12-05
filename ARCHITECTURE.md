@@ -43,13 +43,32 @@ dnp3 (root)          errors, State, Logger, Metrics          imports: app, link
   ├── transport      segmentation, reassembly                  imports: nothing
   ├── app            fragments, headers, objects               imports: nothing
   ├── secauth        MACs, key wrap, statistics                 imports: app
-  ├── internal/logx  structured or formatted log entries        imports: root
+  ├── internal/appframe  the frames application code runs under  imports: nothing
+  ├── internal/workers   goroutines Close waits for, in a bound    imports: nothing
+  ├── internal/decision  bounded calls of decision hooks           imports: root, appframe
+  ├── internal/logx  structured or formatted log entries        imports: root, appframe
   ├── internal/channel  link procedures, sessions               imports: root, link, transport, logx
-  ├── client         master                                     imports: root, app, link, transport, secauth, channel, logx
-  └── server         outstation                                 imports: root, app, link, transport, secauth, channel, logx
+  ├── client         master                                     imports: root, app, link, transport, secauth, channel, logx, appframe, workers, decision
+  └── server         outstation                                 imports: root, app, link, transport, secauth, channel, logx, appframe, workers, decision
 ```
 
-`client` and `server` never import each other. The client's tests use an
+`client` and `server` never import each other.
+
+The goroutines that call the application's code enter it through two
+functions of `internal/appframe` that are never inlined: `Serve` (an
+association, the client's dispatcher, a decision hook's call) and
+`Observe` (the observation goroutine). `Close` recognises a call from the
+application's code by those functions' frames on its own stack, not by a
+goroutine identifier: it then does not wait for the goroutine it is called
+on, and counts it as abandoned. `internal/workers` counts the goroutines
+`Close` waits for, and of them those in the application's code, so that
+`Close` stops waiting once only its caller's is left, or at
+`WithCloseTimeout`. The `Close` of the application's listeners and streams
+runs on such goroutines, never on `Close`'s own. A decision hook
+(`WithAuthorizer`, `SecureAuth.Classify`, the dual end point's `allow`)
+runs on a goroutine of its own under `internal/decision`, which waits for
+it at most `WithDecisionTimeout` and fails closed; a late call keeps its
+capacity until it returns. The client's tests use an
 outstation as their peer, the server's tests a scripted master, and `e2e`
 uses both.
 
@@ -150,7 +169,8 @@ null unsolicited response can be sent before the master speaks.
 Scheduled FREEZE_AT_TIME requests are `time.AfterFunc` timers of the
 `Server`, outside the associations' goroutines: they run on the
 outstation's synchronized clock, at most `MaxScheduledFreezes` wait, and
-only `Close` stops them.
+only `Close` stops them; one that is due when `Close` is called commits
+before `Close` returns (within `WithCloseTimeout`), or not at all.
 
 The state of a master lives in its **association**, keyed by the master's
 link address and kept across connections: its event buffer, internal
@@ -174,9 +194,11 @@ open files. One goroutine owns all of it:
   locked, on the application's goroutine, within `MaxConcurrentBatches`
   running at once and `MaxBatchUpdates` staged updates each. When it
   returns nil the commit takes the lock, checks that no staged point was
-  removed or replaced (`ErrBatchInvalidated`) or updated by another commit
-  since the Batch started (`ErrBatchConflict`, from a per-point commit
-  number), applies the updates and hands the events on before it releases
+  removed, replaced or added (`ErrBatchInvalidated`) or had its value or
+  flags changed by another commit since the Batch started
+  (`ErrBatchConflict`; per point, the number of the commit that added it
+  and of the last that changed its reading; a commit that changes only
+  the time does not count), applies the updates and hands the events on before it releases
   the lock to the next commit: events reach every association in commit
   order. A function that fails applies nothing. `Database.Update` and the
   outstation's freezes commit directly under the lock; they run no

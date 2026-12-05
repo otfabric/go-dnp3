@@ -10,7 +10,6 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
-	"github.com/otfabric/go-dnp3/internal/channel"
 )
 
 // task is work the client does on its own: answering internal indications,
@@ -27,9 +26,9 @@ type task struct {
 // enqueue queues t unless a task of its name is queued already, or drops it
 // when the task queue is full.
 //
-// A drop is reported to ClientMetrics.OnTaskDropped through the Reports of
-// ctx: after taskMu, and after the turn or sendMu that the caller may hold.
-func (c *Client) enqueue(ctx context.Context, t task) {
+// A drop is reported to ClientMetrics.OnTaskDropped after taskMu (handed
+// to the observation goroutine).
+func (c *Client) enqueue(_ context.Context, t task) {
 	c.taskMu.Lock()
 	dropped := false
 	if !c.queued[t.name] {
@@ -49,7 +48,7 @@ func (c *Client) enqueue(ctx context.Context, t task) {
 	c.log.Debug("automatic task dropped: queue full", "task", t.name)
 	if c.cm != nil {
 		name := t.name
-		channel.ReportsFrom(ctx).Add(func() { c.cm.OnTaskDropped(name) })
+		c.cm.OnTaskDropped(name)
 	}
 }
 
@@ -182,8 +181,6 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 
 // onIIN queues the tasks the internal indications of a response call
 // for.
-//
-// The metrics it calls for wait in the Reports of ctx.
 func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
 	o := c.opts
 	restart := iin.Has(app.IINDeviceRestart) && c.hasRestartSteps()
