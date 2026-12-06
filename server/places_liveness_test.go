@@ -338,7 +338,7 @@ func TestRefusedMasterScansBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 	from := func(i int) source {
 		return sourceOf(tcpFrom(fmt.Sprintf("10.0.%d.%d", i>>8, i&0xff), 1))
 	}
