@@ -74,6 +74,8 @@ type Server struct {
 	// has none.
 	idleQ    idleQueue
 	srcIdleQ map[source]*idleQueue
+	// placePasses bounds the passes of associate (maxPlacePasses).
+	placePasses int
 	// placeVisits counts the associations reclaimable took from the front
 	// of an idle queue, which a test bounds.
 	placeVisits int
@@ -171,6 +173,7 @@ func New(opts ...Option) (*Server, error) {
 		idleAge:      o.associationIdleAge(),
 		connSources:  sourceCounts{},
 		assocSources: sourceCounts{},
+		placePasses:  maxPlacePasses,
 		idleQ:        idleQueue{global: true},
 		srcIdleQ:     map[source]*idleQueue{},
 		bound:        make(map[*channel.Channel][]*association),

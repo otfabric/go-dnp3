@@ -286,7 +286,9 @@ defines no coding for it.
   source is idle, also while its master polls. Over UDP an association
   remembers the 16 other sources its master was heard from most recently,
   and its charge follows the most recent of them that has room in its
-  share of the associations and of the FREEZE_AT_TIME schedules. A party
+  share of the associations and of the FREEZE_AT_TIME schedules, or that
+  is given room when its own association that may be idle first follows
+  its master elsewhere; one such association per source is tried. A party
   with 16 sources that names the master from each after its polls, and
   leaves each of them without room in one of those shares when a place is
   needed, can keep the charge from following: the master's association

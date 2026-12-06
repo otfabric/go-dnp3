@@ -68,7 +68,9 @@ type placeState struct {
 	// positions in the queue of all associations and in its source's
 	// (idleQueue). A charged association is in both unless a stream
 	// connection of its source keeps it live: the end of the last one puts
-	// it back (unbindLocked).
+	// it back (unbindLocked). One whose charge followed its master to the
+	// source of a stream bound to it is put in them, and taken out when it
+	// reaches their front (reclaimable).
 	idleAt  time.Time
 	qi, sqi int
 }
@@ -171,7 +173,7 @@ func (s *Server) associate(m link.Address, ch *channel.Channel, src source) (*as
 		// total are checked again when a follow changed them, at most
 		// maxPlacePasses times; then the master is refused.
 		for pass := 0; ; pass++ {
-			if pass >= maxPlacePasses {
+			if pass >= s.placePasses {
 				s.mu.Unlock()
 				s.limits.associations.Add(1)
 				return nil, errTooManyAssociations
@@ -347,33 +349,71 @@ func (s *Server) heardOther(a *association, src source) {
 // source has room (moveCharge): a master that came back from another
 // address keeps its association. A stream connection bound to a is live
 // until it ends; over datagrams, each source its master was heard from
-// (heardOther) within the idle age, the most recent first. It reports
+// (heardOther) within the idle age, the most recent first. With room, a
+// source at its share is given room when its association that may be
+// idle first follows its own master elsewhere (makeRoom). It reports
 // whether it did. The caller holds s.mu.
-func (s *Server) follow(a *association, now time.Time) bool {
+func (s *Server) follow(a *association, now time.Time, room bool) bool {
 	p := &a.place
+	var buf [maxHeardSources + 4]source
+	targets := buf[:0]
 	for _, src := range p.streams {
-		if src != p.src && s.moveCharge(a, src, now) {
-			return true
+		if src != p.src && !slices.Contains(targets, src) {
+			targets = append(targets, src)
 		}
 	}
 	type heardAt struct {
 		src source
 		at  time.Time
 	}
-	var buf [maxHeardSources]heardAt
-	recent := buf[:0]
+	var hbuf [maxHeardSources]heardAt
+	recent := hbuf[:0]
 	for src, at := range p.heard {
-		if src != p.src && now.Sub(at) < s.idleAge {
+		if src != p.src && now.Sub(at) < s.idleAge && !slices.Contains(targets, src) {
 			recent = append(recent, heardAt{src, at})
 		}
 	}
 	slices.SortFunc(recent, func(x, y heardAt) int { return y.at.Compare(x.at) })
 	for _, h := range recent {
-		if s.moveCharge(a, h.src, now) {
+		targets = append(targets, h.src)
+	}
+	for _, src := range targets {
+		if s.moveCharge(a, src, now) {
+			return true
+		}
+	}
+	if !room {
+		return false
+	}
+	for _, src := range targets {
+		if s.assocSources[src] >= s.assocShare && s.makeRoom(src, now) && s.moveCharge(a, src, now) {
 			return true
 		}
 	}
 	return false
+}
+
+// makeRoom gives src room for one more association when its association
+// that may be idle first is idle and its charge follows its own master
+// elsewhere (follow, without making room in turn). The caller holds s.mu.
+func (s *Server) makeRoom(src source, now time.Time) bool {
+	q := s.srcIdleQ[src]
+	for {
+		b := q.front()
+		if b == nil || b.place.idleAt.After(now) {
+			return false
+		}
+		s.placeVisits++
+		live, isLive := b.lastLive()
+		switch {
+		case isLive:
+			s.untrack(b)
+		case !live.Add(s.idleAge).Equal(b.place.idleAt):
+			s.track(b, live)
+		default:
+			return s.follow(b, now, false)
+		}
+	}
 }
 
 // moveCharge charges a to src, live from now, when src has room for it: an
@@ -523,7 +563,7 @@ func (s *Server) reclaimable(now time.Time, of *source) *association {
 			s.untrack(a)
 		case !live.Add(s.idleAge).Equal(a.place.idleAt):
 			s.track(a, live)
-		case !s.follow(a, now):
+		case !s.follow(a, now, true):
 			return a
 		}
 	}

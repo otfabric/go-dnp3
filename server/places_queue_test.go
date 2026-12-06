@@ -266,66 +266,40 @@ func TestStreamLiveAssociationsNotVisited(t *testing.T) {
 	})
 }
 
-// TestNewMasterRefusedAfterPlacePasses: charges that follow their masters
-// into and out of the source of a new master at each pass give it room and
-// take it again; after maxPlacePasses it is refused, no association ends,
-// and every source stays within its share.
+// TestNewMasterRefusedAfterPlacePasses: a new master given room and then
+// none again by the follows of each pass is refused once the passes are
+// spent, and no association ends.
 func TestNewMasterRefusedAfterPlacePasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, err := New(WithMaxAssociations(9), WithMaxAssociationsPerSource(3))
+		srv, err := New(WithMaxAssociations(2), WithMaxAssociationsPerSource(1))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = srv.Close() }()
-		x, q, s, u := sourceNo(1), sourceNo(2), sourceNo(3), sourceNo(4)
-		assoc := func(m link.Address, src source) (*association, *channel.Channel) {
-			t.Helper()
-			ch := channel.New(nopStream{}, channel.Config{})
-			a, err := srv.associate(m, ch, src)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return a, ch
+		x, q := sourceNo(1), sourceNo(2)
+		ch := channel.New(nopStream{}, channel.Config{})
+		b, err := srv.associate(1, ch, q)
+		if err != nil {
+			t.Fatal(err)
 		}
-		y1, y1ch := assoc(1, q)
-		assoc(2, q)
-		assoc(3, q)
-		y2, y2ch := assoc(4, s)
-		assoc(5, s)
-		assoc(6, s)
-		_, zch := assoc(7, u)
-		x2, x2ch := assoc(8, x)
-		x3, x3ch := assoc(9, x)
-		// Idle from these times, the first first.
-		for _, ch := range []*channel.Channel{y1ch, y2ch, zch, x2ch, x3ch} {
-			endStream(srv, ch)
-			time.Sleep(time.Second)
+		if _, err := srv.associate(2, channel.New(nopStream{}, channel.Config{}), sourceNo(3)); err != nil {
+			t.Fatal(err)
 		}
+		endStream(srv, ch)
 		time.Sleep(srv.idleAge + time.Second)
 		srv.mu.Lock()
-		now := time.Now()
-		for a, from := range map[*association]source{y1: x, y2: x, x2: q, x3: s} {
-			a.place.heard = map[source]time.Time{from: now}
-		}
+		b.place.heard = map[source]time.Time{x: time.Now()} // its master heard from x
+		srv.placePasses = 1
 		srv.mu.Unlock()
-		if _, err := srv.associate(100, channel.New(nopStream{}, channel.Config{}), x); !errors.Is(err, errTooManyAssociations) {
-			t.Fatalf("new master of x: %v, want refused", err)
+		// The follow of master 1 to x takes the room x had: x's new master
+		// needs another pass.
+		if _, err := srv.associate(10, channel.New(nopStream{}, channel.Config{}), x); !errors.Is(err, errTooManyAssociations) {
+			t.Fatalf("new master of x: %v, want refused once the passes are spent", err)
 		}
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
-		if len(srv.assocs) != 9 || srv.limits.reclaimed.Load() != 0 {
-			t.Fatalf("%d associations, %d reclaimed; want 9, none", len(srv.assocs), srv.limits.reclaimed.Load())
-		}
-		want := map[*association]source{y1: x, y2: x, x2: q, x3: s}
-		for a, src := range want {
-			if a.place.src != src {
-				t.Fatalf("master %d charged to %v, want %v", a.master, a.place.src, src)
-			}
-		}
-		for src, n := range srv.assocSources {
-			if n > srv.assocShare {
-				t.Fatalf("source %v holds %d associations, its share is %d", src, n, srv.assocShare)
-			}
+		if len(srv.assocs) != 2 || srv.limits.reclaimed.Load() != 0 || b.place.src != x {
+			t.Fatalf("%d associations, %d reclaimed, master 1 charged to x %v; want 2, none, true", len(srv.assocs), srv.limits.reclaimed.Load(), b.place.src == x)
 		}
 	})
 }
@@ -481,4 +455,107 @@ func TestGroupConnectionRefusedByLaterServerGivesPlacesBack(t *testing.T) {
 			t.Fatal("the first server's place of the source not given back")
 		}
 	})
+}
+
+// TestFollowMakesRoomInTargetSource: an idle association whose master is
+// live from a source at its share follows it there once that source's own
+// idle association follows its master elsewhere, instead of giving its
+// place.
+func TestFollowMakesRoomInTargetSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, err := New(WithMaxAssociations(3), WithMaxAssociationsPerSource(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		a, b, c, d, e := sourceNo(1), sourceNo(2), sourceNo(3), sourceNo(4), sourceNo(5)
+		assoc := func(m link.Address, src source) *channel.Channel {
+			t.Helper()
+			ch := channel.New(nopStream{}, channel.Config{})
+			if _, err := srv.associate(m, ch, src); err != nil {
+				t.Fatalf("master %d: %v", m, err)
+			}
+			return ch
+		}
+		v := assoc(1, a) // master 1, charged to a
+		w := assoc(2, b) // master 2, charged to b
+		assoc(1, b)      // master 1 also from b, at its share
+		assoc(2, c)      // master 2 also from c, with room
+		assoc(3, e)      // live
+		endStream(srv, v)
+		time.Sleep(time.Second)
+		endStream(srv, w)
+		time.Sleep(srv.idleAge + 2*time.Second)
+		if _, err := srv.associate(4, channel.New(nopStream{}, channel.Config{}), d); !errors.Is(err, errTooManyAssociations) {
+			t.Fatalf("new master: %v, want refused: masters 1 and 2 follow their live connections", err)
+		}
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		m1, m2 := srv.assocs[1], srv.assocs[2]
+		if m1 == nil || m2 == nil || m1.place.src != b || m2.place.src != c {
+			t.Fatalf("master 1 kept %v, master 2 kept %v; want them charged to b and c", m1 != nil, m2 != nil)
+		}
+	})
+}
+
+// TestFollowGivesPlaceWhenTargetCannotMakeRoom: an idle association whose
+// master is live from a source at its share gives its place when that
+// source's association that may be idle first cannot follow its own
+// master elsewhere: its master's other source has no room, it was heard
+// since its key was set, or a stream of its source keeps it live.
+func TestFollowGivesPlaceWhenTargetCannotMakeRoom(t *testing.T) {
+	for _, tc := range []string{"no room", "heard since", "live stream"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, err := New(WithMaxAssociations(4), WithMaxAssociationsPerSource(1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = srv.Close() }()
+				a, b, c, d, e, z := sourceNo(1), sourceNo(2), sourceNo(3), sourceNo(4), sourceNo(5), sourceNo(6)
+				assoc := func(m link.Address, src source) *channel.Channel {
+					t.Helper()
+					ch := channel.New(nopStream{}, channel.Config{})
+					if _, err := srv.associate(m, ch, src); err != nil {
+						t.Fatalf("master %d: %v", m, err)
+					}
+					return ch
+				}
+				v := assoc(1, a)
+				assoc(1, b) // master 1 also from b
+				assoc(3, e) // live
+				assoc(4, c) // c at its share
+				if tc == "live stream" {
+					// Master 2's charge follows it to its stream from b,
+					// which keeps it live there.
+					w := assoc(2, z)
+					assoc(2, b)
+					endStream(srv, w)
+					time.Sleep(srv.idleAge + time.Second)
+					if _, err := srv.associate(9, channel.New(nopStream{}, channel.Config{}), d); err == nil {
+						t.Fatal("a new master served while every place is live")
+					}
+				} else {
+					w := assoc(2, b)
+					assoc(2, c) // master 2 also from c, at its share
+					endStream(srv, w)
+				}
+				endStream(srv, v)
+				time.Sleep(srv.idleAge + time.Second)
+				if tc == "heard since" {
+					srv.mu.Lock()
+					srv.assocs[2].place.live = time.Now().Add(-time.Second) // as a poll from b would
+					srv.mu.Unlock()
+				}
+				if _, err := srv.associate(10, channel.New(nopStream{}, channel.Config{}), d); err != nil {
+					t.Fatalf("new master: %v, want served: master 1 gives its place", err)
+				}
+				srv.mu.Lock()
+				defer srv.mu.Unlock()
+				if srv.assocs[1] != nil || srv.assocs[2] == nil || srv.assocs[2].place.src != b {
+					t.Fatalf("master 1 kept %v, master 2 kept on b %v; want master 1 gone, master 2 on b", srv.assocs[1] != nil, srv.assocs[2] != nil && srv.assocs[2].place.src == b)
+				}
+			})
+		})
+	}
 }

@@ -1697,6 +1697,8 @@ type Server struct {
 	// idle (reclaimable); srcIdleQ those of each source, forgotten when it
 	// has none.
 
+	// placePasses bounds the passes of associate (maxPlacePasses).
+
 	// placeVisits counts the associations reclaimable took from the front
 	// of an idle queue, which a test bounds.
 
