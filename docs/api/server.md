@@ -96,6 +96,12 @@ const MaxScheduledFreezes = 16
 
 MaxScheduledFreezes is how many FREEZE\_AT\_TIME schedules the outstation keeps at once; a request for more is refused. A schedule belongs to the Server: a periodic one keeps its place until a new FREEZE\_AT\_TIME for its points or Close, whatever happens to the master's connection, or, since v1.25.0, until its association gives its place to a new master (WithMaxAssociations). Since v1.25.0 one association, and one source, holds at most a share of them (WithMaxScheduledFreezesPerAssociation).
 
+```go
+const MinAssociationIdleAge = time.Second
+```
+
+MinAssociationIdleAge is the shortest WithAssociationIdleAge takes. Since v1.25.0.
+
 ## Variables
 
 ```go
@@ -914,7 +920,7 @@ WithAddress sets the link address of the outstation. The default is 10.
 func WithAssociationIdleAge(d time.Duration) Option
 ```
 
-WithAssociationIdleAge sets how long an association that a master's frame made (without WithMasters) must have been without a live connection before its place may be given to a new master (see WithMaxAssociations). d must be positive and at most MaxAssociationIdleAge. The default is a minute or twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled), whichever is longer: two minutes with the default Link. Since v1.25.0.
+WithAssociationIdleAge sets how long an association that a master's frame made (without WithMasters) must have been without a live connection before its place may be given to a new master (see WithMaxAssociations). d must be at least MinAssociationIdleAge (a second) and at most MaxAssociationIdleAge. The default is a minute or twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled), whichever is longer: two minutes with the default Link. Since v1.25.0.
 
 #### func WithAttributeSet
 
