@@ -274,9 +274,10 @@ that no wrapper can hide. Each event names one stage, no later one:
   not metric labels.
 - **Delivery.** Every event, `EventConnectionRefused` of an accept loop
   included, is delivered on a goroutine of the server's, in the order they
-  happened: never on a channel's reader, an association, an accept loop
-  or a timer, so a function that blocks delays the events after it, not a
-  master. Since v1.25.0 that goroutine is the security events' own, not
+  happened, save that a refusal counted into one of its reason that waits
+  takes that one's place: never on a channel's reader, an association, an
+  accept loop or a timer, so a function that blocks delays the events
+  after it, not a master. Since v1.25.0 that goroutine is the security events' own, not
   the one of the log entries and metrics calls ([Metrics](#metrics)), and
   at most 1024 events wait on it apart from those: a logger or metrics
   that does not keep up neither delays the events nor has them dropped.

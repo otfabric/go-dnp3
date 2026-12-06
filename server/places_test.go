@@ -229,7 +229,7 @@ func (a stringAddr) String() string  { return string(a) }
 
 // TestShareOptions: the shares are an eighth of the total by default, at
 // least 1; an explicit share must be positive and below the total, or 1
-// with a total of 1.
+// with a total of 1; with WithMasters, where no share applies, positive.
 func TestShareOptions(t *testing.T) {
 	for _, tc := range []struct {
 		opts              []Option
@@ -243,11 +243,12 @@ func TestShareOptions(t *testing.T) {
 		{opts: []Option{WithMaxConnections(64), WithMaxAssociations(100)}, conns: 8, assocs: 12, fz: 2, ok: true},
 		{opts: []Option{WithMaxConnections(3), WithMaxConnectionsPerSource(2)}, conns: 2, assocs: 2, fz: 2, ok: true},
 		{opts: []Option{WithMaxAssociationsPerSource(15), WithMaxScheduledFreezesPerAssociation(15)}, conns: 2, assocs: 15, fz: 15, ok: true},
+		{opts: []Option{WithMasters(1, 2), WithMaxAssociationsPerSource(2)}, conns: 2, assocs: 2, fz: 2, ok: true},
+		{opts: []Option{WithMasters(1, 2), WithMaxAssociationsPerSource(0)}},
 		{opts: []Option{WithMaxConnections(3), WithMaxConnectionsPerSource(3)}},
 		{opts: []Option{WithMaxConnectionsPerSource(16)}},
 		{opts: []Option{WithMaxConnections(1), WithMaxConnectionsPerSource(2)}},
 		{opts: []Option{WithMaxAssociationsPerSource(16)}},
-		{opts: []Option{WithMasters(1, 2), WithMaxAssociationsPerSource(2)}},
 		{opts: []Option{WithMaxConnectionsPerSource(0)}},
 		{opts: []Option{WithMaxAssociationsPerSource(-1)}},
 		{opts: []Option{WithMaxScheduledFreezesPerAssociation(0)}},

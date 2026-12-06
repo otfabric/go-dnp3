@@ -331,7 +331,9 @@ func WithMaxConnectionsPerSource(n int) Option {
 //
 // The default is an eighth of WithMaxAssociations, at least 1: 2 of the
 // default 16. n must be positive and below WithMaxAssociations, or 1 when
-// that is 1; New refuses another value. Since v1.25.0.
+// that is 1; New refuses another value. With WithMasters, where no frame
+// makes an association, n has no effect and need only be positive. Since
+// v1.25.0.
 func WithMaxAssociationsPerSource(n int) Option {
 	return func(o *options) error {
 		if n < 1 {

@@ -441,7 +441,8 @@ type SecurityEvent struct {
 
 // WithSecurityEvents makes the outstation report the security events of
 // [SecurityEventKind] to f. They are delivered on a goroutine of the
-// Server, one at a time and in the order they happened: never on a
+// Server, one at a time and in the order they happened, save that a
+// refusal counted into one that waits takes its place: never on a
 // goroutine of the protocol (a channel's reader, an association, an accept
 // loop, a timer), so f delays the events after it, not a master. Since
 // v1.25.0 that goroutine is their own, not the one of the log entries and
@@ -491,12 +492,6 @@ type batchedEvent struct {
 // however many, take one place of the lane per reason. A refusal the lane
 // drops is counted as dropped there (Observations.SecurityDropped).
 func (s *Server) observeBatched(f func(SecurityEvent), e SecurityEvent) {
-	if s.sec == nil {
-		// No lane to batch on: TryAdd would call f here, under batchMu.
-		e.Count = 1
-		_ = logx.Run(s.log, "WithSecurityEvents", func() { f(e) })
-		return
-	}
 	k := batchKey{kind: e.Kind}
 	if e.Err != nil {
 		k.reason = e.Err.Error()

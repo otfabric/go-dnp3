@@ -1087,7 +1087,7 @@ func WithMaxAssociationsPerSource(n int) Option
 
 WithMaxAssociationsPerSource limits the associations a source may make to n, a share of WithMaxAssociations. An association that a master's frame makes (without WithMasters) is counted against the source of the connection the frame came on, or the source of the datagram over UDP, until it ends or, once it has been idle for its source for WithAssociationIdleAge, its charge follows its master to another source with room that the master is live from; the frame of a new master from a source that holds n is dropped as one beyond WithMaxAssociations is, and counted (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource. The associations of WithMasters are counted against no source.
 
-The default is an eighth of WithMaxAssociations, at least 1: 2 of the default 16. n must be positive and below WithMaxAssociations, or 1 when that is 1; New refuses another value. Since v1.25.0.
+The default is an eighth of WithMaxAssociations, at least 1: 2 of the default 16. n must be positive and below WithMaxAssociations, or 1 when that is 1; New refuses another value. With WithMasters, where no frame makes an association, n has no effect and need only be positive. Since v1.25.0.
 
 #### func WithMaxConnections
 
@@ -1155,7 +1155,7 @@ WithSecureAuthentication enables Secure Authentication: critical requests are ex
 func WithSecurityEvents(f func(SecurityEvent)) Option
 ```
 
-WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. They are delivered on a goroutine of the Server, one at a time and in the order they happened: never on a goroutine of the protocol (a channel's reader, an association, an accept loop, a timer), so f delays the events after it, not a master. Since v1.25.0 that goroutine is their own, not the one of the log entries and metrics calls, with a bound of its own: a logger or metrics that does not keep up neither delays the events nor has them dropped. At most a fixed number of events wait; one beyond is dropped and counted (Server.Observations, SecurityDropped). Refusals of the same kind and reason are counted into the one that waits (SecurityEvent.Count). Close waits for those that wait for at most WithCloseTimeout; those left are discarded and counted. A panic in f is logged and changes nothing the outstation does; the event is a copy.
+WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. They are delivered on a goroutine of the Server, one at a time and in the order they happened, save that a refusal counted into one that waits takes its place: never on a goroutine of the protocol (a channel's reader, an association, an accept loop, a timer), so f delays the events after it, not a master. Since v1.25.0 that goroutine is their own, not the one of the log entries and metrics calls, with a bound of its own: a logger or metrics that does not keep up neither delays the events nor has them dropped. At most a fixed number of events wait; one beyond is dropped and counted (Server.Observations, SecurityDropped). Refusals of the same kind and reason are counted into the one that waits (SecurityEvent.Count). Close waits for those that wait for at most WithCloseTimeout; those left are discarded and counted. A panic in f is logged and changes nothing the outstation does; the event is a copy.
 
 #### func WithSelectTimeout
 
@@ -1693,18 +1693,12 @@ type Server struct {
 	// a frame made, by the source they are charged to
 	// (WithMaxAssociationsPerSource).
 
-	// chargedBy are the associations charged to each source.
+	// idleQ orders the associations a frame made by when they may be
+	// idle (reclaimable); srcIdleQ those of each source, forgotten when it
+	// has none.
 
-	// reclaimAfter, when not zero, is a time before which no association
-	// may give its place: a scan of every association found none, and
-	// each change that may make one idle sooner lowers it (mayIdleAt).
-
-	// sourceReclaimAfter is reclaimAfter for the associations of one
-	// source: set by a scan of them that found none, lowered by
-	// mayIdleAt for their source, forgotten when the source has none.
-
-	// placeVisits counts the associations reclaimable visited, which a
-	// test bounds.
+	// placeVisits counts the associations reclaimable took from the front
+	// of an idle queue, which a test bounds.
 
 	// bound are the associations bound to each channel that has not
 	// ended (bindLocked): whether an association has a live connection.

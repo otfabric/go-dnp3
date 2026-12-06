@@ -98,9 +98,6 @@ type Session struct {
 	// heard is when the last frame addressed to this station, not a
 	// broadcast, came from the peer (UnixNano); 0 before the first.
 	heard atomic.Int64
-	// heardFrom is, on a datagram channel, when (since epoch, monotonic)
-	// and from which sender the last such frame came; nil before the first.
-	heardFrom atomic.Pointer[heardMark]
 	// owner, when set (SetOwner), says which datagram senders' frames
 	// count for OwnerHeard; ownerHeard is when the last of them came, with
 	// the owner it was matched by.
@@ -157,14 +154,13 @@ func (s *Session) Heard() time.Time {
 }
 
 // epoch is the origin of heardMark's time: a reading of the monotonic
-// clock, so that a step of the wall clock moves no HeardFrom.
+// clock, so that a step of the wall clock moves no OwnerHeard.
 var epoch = time.Now()
 
-// heardMark is when, and from which datagram sender, a frame was heard.
+// heardMark is when a frame of a sender of a session's owner was heard.
 type heardMark struct {
 	at    time.Duration // since epoch
-	from  net.Addr
-	owner *Owner // the owner that matched from, for ownerHeard
+	owner *Owner        // the owner that matched the sender
 }
 
 // Owner says which datagram senders a session belongs to (SetOwner).
@@ -184,36 +180,17 @@ func (s *Session) SetOwner(o *Owner) {
 	s.owner.Store(o)
 }
 
-// OwnerHeard returns when the last frame addressed to this station came
-// from a sender of the session's current owner (SetOwner), on the
-// monotonic clock as HeardFrom; the zero time before the first, or when no
-// owner is set. On a stream channel it is Heard.
+// OwnerHeard returns when the last frame addressed to this station, not a
+// broadcast, came on a datagram channel from a sender of the session's
+// current owner (SetOwner), on the monotonic clock: the zero time before
+// the first, when no owner is set, and on a stream channel.
 func (s *Session) OwnerHeard() time.Time {
-	if !s.ch.datagram {
-		return s.Heard()
-	}
 	o := s.owner.Load()
 	m := s.ownerHeard.Load()
 	if o == nil || m == nil || m.owner != o {
 		return time.Time{}
 	}
 	return epoch.Add(m.at)
-}
-
-// HeardFrom returns when the last frame addressed to this station came from
-// the peer (as Heard, but with a reading of the monotonic clock), and the
-// address it came from: on a datagram channel the datagram's sender, else
-// the channel's remote. It is the zero time and a nil address before the
-// first such frame on a datagram channel.
-func (s *Session) HeardFrom() (time.Time, net.Addr) {
-	if !s.ch.datagram {
-		return s.Heard(), s.ch.cfg.Remote
-	}
-	m := s.heardFrom.Load()
-	if m == nil {
-		return time.Time{}, nil
-	}
-	return epoch.Add(m.at), m.from
 }
 
 // Remove stops the session's goroutines; frames for its address pair are
@@ -553,16 +530,11 @@ func (s *Session) handleFrame(f link.Frame) {
 	broadcast := f.Dest.Broadcast()
 	if !broadcast {
 		s.heard.Store(now)
-		if s.ch.datagram {
-			from := s.ch.Peer()
-			mark := &heardMark{at: time.Since(epoch), from: from}
-			s.heardFrom.Store(mark)
-			if o := s.owner.Load(); o != nil && o.Match != nil {
-				if o.Match(from) {
-					s.ownerHeard.Store(&heardMark{at: mark.at, from: from, owner: o})
-				} else if o.Other != nil {
-					o.Other(from)
-				}
+		if o := s.owner.Load(); o != nil && o.Match != nil && s.ch.datagram {
+			if from := s.ch.Peer(); o.Match(from) {
+				s.ownerHeard.Store(&heardMark{at: time.Since(epoch), owner: o})
+			} else if o.Other != nil {
+				o.Other(from)
 			}
 		}
 	}

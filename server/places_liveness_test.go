@@ -330,70 +330,45 @@ func TestSourceGivenRoomByFollowKeepsItsOther(t *testing.T) {
 	})
 }
 
-// TestRefusedMasterCostBounded: the frame of a new master from a source
-// at its share whose associations are all live visits only that source's
-// associations, a bounded number of times, and the next such frame none;
-// one refused because every place is taken and none may be given visits
-// every association once, and the next such frame none, until a change may
-// make one idle.
+// TestRefusedMasterCostBounded: the frame of a new master refused, past
+// the idle age, because its source holds its share, or because every place
+// is taken, by associations that a stream connection of their source keeps
+// live visits none of them: they wait in no idle queue until that
+// connection ends.
 func TestRefusedMasterCostBounded(t *testing.T) {
-	srv, err := New(WithMaxAssociations(4096))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = srv.Close() }()
-	from := func(i int) source {
-		return sourceOf(tcpFrom(fmt.Sprintf("10.0.%d.%d", i>>8, i&0xff), 1))
-	}
-	m := link.Address(0)
-	var last int
-	for src := 0; len(srv.assocs) < 4096; src++ {
-		for k := 0; k < srv.assocShare && len(srv.assocs) < 4096; k++ {
-			if _, err := srv.associate(m, channel.New(nopStream{}, channel.Config{}), from(src)); err != nil {
-				t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		const total = 4096
+		srv, err := New(WithMaxAssociations(total))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		m := link.Address(0)
+		var last int
+		for src := 0; len(srv.assocs) < total; src++ {
+			for k := 0; k < srv.assocShare && len(srv.assocs) < total; k++ {
+				if _, err := srv.associate(m, channel.New(nopStream{}, channel.Config{}), sourceNo(src)); err != nil {
+					t.Fatal(err)
+				}
+				m++
+				last = src
 			}
-			m++
-			last = src
 		}
-	}
-	visits := func(f func()) int {
-		srv.mu.Lock()
-		srv.placeVisits = 0
-		srv.mu.Unlock()
-		f()
-		srv.mu.Lock()
-		defer srv.mu.Unlock()
-		return srv.placeVisits
-	}
-	if n := visits(func() {
-		if _, err := srv.associate(m+1, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
-			t.Fatalf("associate: %v, want refused per source", err)
+		time.Sleep(srv.idleAge + time.Second)
+		refused := func(master link.Address, src source, want error) func() {
+			return func() {
+				if _, err := srv.associate(master, channel.New(nopStream{}, channel.Config{}), src); !errors.Is(err, want) {
+					t.Fatalf("associate: %v, want %v", err, want)
+				}
+			}
 		}
-	}); n > maxPlacePasses*srv.assocShare {
-		t.Fatalf("a master refused per source visited %d associations, want at most %d", n, maxPlacePasses*srv.assocShare)
-	}
-	if n := visits(func() {
-		if _, err := srv.associate(m+4, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
-			t.Fatalf("associate: %v, want refused per source", err)
+		if n := placeVisitsOf(srv, refused(m+1, sourceNo(0), errSourceAssociations)); n != 0 {
+			t.Fatalf("a master refused per source visited %d associations, want none", n)
 		}
-	}); n != 0 {
-		t.Fatalf("the next master refused per source visited %d associations, want none", n)
-	}
-	other := from(last + 1)
-	if n := visits(func() {
-		if _, err := srv.associate(m+2, channel.New(nopStream{}, channel.Config{}), other); !errors.Is(err, errTooManyAssociations) {
-			t.Fatalf("associate: %v, want refused", err)
+		if n := placeVisitsOf(srv, refused(m+2, sourceNo(last+1), errTooManyAssociations)); n != 0 {
+			t.Fatalf("a master refused for the total visited %d associations, want none", n)
 		}
-	}); n > 4096 {
-		t.Fatalf("the first master refused for the total visited %d associations, want at most 4096", n)
-	}
-	if n := visits(func() {
-		if _, err := srv.associate(m+3, channel.New(nopStream{}, channel.Config{}), other); !errors.Is(err, errTooManyAssociations) {
-			t.Fatalf("associate: %v, want refused", err)
-		}
-	}); n != 0 {
-		t.Fatalf("the next master refused for the total visited %d associations, want none", n)
-	}
+	})
 }
 
 // TestDatagramFollowsSourceThatGainedRoom: a source that held its share
@@ -475,10 +450,11 @@ func TestDatagramFollowsAnyRecentSourceWithRoom(t *testing.T) {
 	})
 }
 
-// TestReclaimCacheClearedWhenConnectionEnds: once a new master was refused
-// because every place was taken by a live connection, the end of one of
-// them lets the next new master have its place after the idle age.
-func TestReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
+// TestConnectionEndAfterRefusalGivesPlace: once a new master was refused
+// because every place was taken by a connection live for longer than the
+// idle age, the end of one of them lets the next new master have its place
+// after the idle age.
+func TestConnectionEndAfterRefusalGivesPlace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRefusals()
 		srv := assocServer(t, r, WithMaxAssociations(3))
@@ -486,6 +462,7 @@ func TestReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
 		for i := range 3 {
 			peers = append(peers, connect(t, srv, tcpFrom(fmt.Sprintf("192.0.2.%d", 1+i), 1), link.Address(1+i)))
 		}
+		time.Sleep(srv.idleAge + time.Second)
 		if p := connect(t, srv, tcpFrom("198.51.100.1", 1), 9); p.answered(9) != 0 {
 			t.Fatal("a master served beyond every place while all are live")
 		}
@@ -500,16 +477,16 @@ func TestReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
 	})
 }
 
-// TestSourceReclaimCacheClearedWhenConnectionEnds: the same for a source
-// at its share: once one of its new masters was refused, the end of one of
-// its connections lets its next new master have that place after the idle
-// age.
-func TestSourceReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
+// TestSourceConnectionEndAfterRefusalGivesPlace: the same for a source at
+// its share: once one of its new masters was refused, the end of one of its
+// connections lets its next new master have that place after the idle age.
+func TestSourceConnectionEndAfterRefusalGivesPlace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRefusals()
 		srv := assocServer(t, r) // 16 places, a share of 2
 		a := connect(t, srv, tcpFrom("192.0.2.1", 1), 1)
 		b := connect(t, srv, tcpFrom("192.0.2.1", 2), 2)
+		time.Sleep(srv.idleAge + time.Second)
 		b.request(3, 1) // on a live connection: the source's connection share is taken
 		synctest.Wait()
 		if b.answered(3) != 0 || r.count(errSourceAssociations) != 1 {

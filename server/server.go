@@ -69,18 +69,13 @@ type Server struct {
 	// a frame made, by the source they are charged to
 	// (WithMaxAssociationsPerSource).
 	connSources, assocSources sourceCounts
-	// chargedBy are the associations charged to each source.
-	chargedBy map[source]map[*association]struct{}
-	// reclaimAfter, when not zero, is a time before which no association
-	// may give its place: a scan of every association found none, and
-	// each change that may make one idle sooner lowers it (mayIdleAt).
-	reclaimAfter time.Time
-	// sourceReclaimAfter is reclaimAfter for the associations of one
-	// source: set by a scan of them that found none, lowered by
-	// mayIdleAt for their source, forgotten when the source has none.
-	sourceReclaimAfter map[source]time.Time
-	// placeVisits counts the associations reclaimable visited, which a
-	// test bounds.
+	// idleQ orders the associations a frame made by when they may be
+	// idle (reclaimable); srcIdleQ those of each source, forgotten when it
+	// has none.
+	idleQ    idleQueue
+	srcIdleQ map[source]*idleQueue
+	// placeVisits counts the associations reclaimable took from the front
+	// of an idle queue, which a test bounds.
 	placeVisits int
 	// bound are the associations bound to each channel that has not
 	// ended (bindLocked): whether an association has a live connection.
@@ -146,7 +141,11 @@ func New(opts ...Option) (*Server, error) {
 	}
 	assocShare, err := checkShare("max associations", o.assocShare, maxAssocs)
 	if err != nil {
-		return nil, err
+		if len(o.masters) == 0 {
+			return nil, err
+		}
+		// With WithMasters no frame makes an association: no share applies.
+		assocShare = o.assocShare
 	}
 	freezeShare := o.freezeShare
 	if freezeShare == 0 {
@@ -154,27 +153,27 @@ func New(opts ...Option) (*Server, error) {
 	}
 	lane := logx.NewLane()
 	s := &Server{
-		opts:               o,
-		clock:              newClock(),
-		lane:               lane,
-		sec:                logx.NewLane(),
-		batched:            make(map[batchKey]*batchedEvent),
-		log:                logx.New(o.logger, "server", "outstation", o.address).On(lane),
-		freezes:            make(map[string]*scheduledFreeze),
-		assocs:             make(map[link.Address]*association),
-		channels:           make(map[*channel.Channel]struct{}),
-		listeners:          make(map[net.Listener]struct{}),
-		closeCh:            make(chan struct{}),
-		maxAssocs:          maxAssocs,
-		connShare:          connShare,
-		assocShare:         assocShare,
-		freezeShare:        freezeShare,
-		idleAge:            o.associationIdleAge(),
-		connSources:        sourceCounts{},
-		assocSources:       sourceCounts{},
-		chargedBy:          map[source]map[*association]struct{}{},
-		sourceReclaimAfter: map[source]time.Time{},
-		bound:              make(map[*channel.Channel][]*association),
+		opts:         o,
+		clock:        newClock(),
+		lane:         lane,
+		sec:          logx.NewLane(),
+		batched:      make(map[batchKey]*batchedEvent),
+		log:          logx.New(o.logger, "server", "outstation", o.address).On(lane),
+		freezes:      make(map[string]*scheduledFreeze),
+		assocs:       make(map[link.Address]*association),
+		channels:     make(map[*channel.Channel]struct{}),
+		listeners:    make(map[net.Listener]struct{}),
+		closeCh:      make(chan struct{}),
+		maxAssocs:    maxAssocs,
+		connShare:    connShare,
+		assocShare:   assocShare,
+		freezeShare:  freezeShare,
+		idleAge:      o.associationIdleAge(),
+		connSources:  sourceCounts{},
+		assocSources: sourceCounts{},
+		idleQ:        idleQueue{global: true},
+		srcIdleQ:     map[source]*idleQueue{},
+		bound:        make(map[*channel.Channel][]*association),
 	}
 	s.authHook = decision.New("Authorizer", o.decisionTimeout)
 	s.classifyHook = decision.New("SecureAuth.Classify", o.decisionTimeout)
@@ -795,11 +794,7 @@ func (s *Server) bind(ch *channel.Channel, master link.Address) *channel.Session
 			a.receive(sess, frag, dest)
 		},
 	})
-	if !s.sessionBound(a, sess) {
-		return nil
-	}
-	a.attach(sess)
-	return sess
+	return s.attachSession(a, sess)
 }
 
 // CloseConnections closes every current client connection without
