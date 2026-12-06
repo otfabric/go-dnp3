@@ -284,10 +284,18 @@ defines no coding for it.
   schedules (`WithMaxScheduledFreezesPerAssociation`): schedules added
   meanwhile can keep it where it is, and it then gives its place once that
   source is idle, also while its master polls. Over UDP an association
-  remembers the 16 other sources its master was heard from most recently:
-  with `WithMaxAssociationsPerSource` below a sixteenth of the total, a
-  party that fills the shares of 16 sources and names the master from each
-  after its polls can keep the charge from following it.
+  remembers the 16 other sources its master was heard from most recently,
+  and its charge follows the most recent of them that has room in its
+  share of the associations and of the FREEZE_AT_TIME schedules. A party
+  with 16 sources that names the master from each after its polls, and
+  leaves each of them without room in one of those shares when a place is
+  needed, can keep the charge from following: the master's association
+  then gives its place once its own source has been idle for the idle
+  age, also while the master polls from another source. Name such masters
+  with `WithMasters`, or serve them over TCP or TLS.
+- **IPv6 link-local sources**: an IPv6 address is taken without its zone,
+  so the link-local addresses (fe80::/64) of every interface are one
+  source.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

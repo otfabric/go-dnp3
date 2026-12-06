@@ -172,7 +172,7 @@ func (s *Server) associate(m link.Address, ch *channel.Channel, src source) (*as
 				// that may give its place gives it to its new master. One
 				// whose master is live from another source with room is
 				// charged to that source instead, which gives src room.
-				v := s.reclaimable(now, func(a *association) bool { return a.place.src == src })
+				v := s.reclaimable(now, &src)
 				if s.assocSources[src] < s.assocShare {
 					// A charge of src followed its master to another
 					// source: src has room, and none of its own ends.
@@ -193,7 +193,10 @@ func (s *Server) associate(m link.Address, ch *channel.Channel, src source) (*as
 			if len(s.assocs) < s.maxAssocs {
 				break
 			}
-			v := s.reclaimable(now, nil)
+			var v *association
+			if s.reclaimAfter.IsZero() || !now.Before(s.reclaimAfter) {
+				v = s.reclaimable(now, nil)
+			}
 			if s.assocSources[src] >= s.assocShare {
 				// A charge followed its master to src: src's share again.
 				continue
@@ -212,7 +215,9 @@ func (s *Server) associate(m link.Address, ch *channel.Channel, src source) (*as
 		a = newAssociation(s, m)
 		a.place.charged, a.place.src, a.place.owner = true, src, s.ownerOf(a, src)
 		s.assocSources[src]++
+		s.chargeTo(a, src)
 		s.start(a, now)
+		s.mayIdleAt(now)
 	}
 	s.bindLocked(a, ch, src, now)
 	s.mu.Unlock()
@@ -264,11 +269,37 @@ func (p *placeState) liveStream() bool {
 const maxPlacePasses = 4
 
 // maxHeardSources bounds the other sources an association remembers its
-// master was heard from over datagrams. To keep a master that polls from a
-// source with room from being followed, a party must fill the share of
-// every source remembered with it: with 16 and the default shares (an
-// eighth of the total) that is more than every place.
+// master was heard from over datagrams (LIMITATIONS.md).
 const maxHeardSources = 16
+
+// chargeTo and unchargeFrom keep chargedBy: a is charged to src. The
+// caller holds s.mu.
+func (s *Server) chargeTo(a *association, src source) {
+	set := s.chargedBy[src]
+	if set == nil {
+		set = map[*association]struct{}{}
+		s.chargedBy[src] = set
+	}
+	set[a] = struct{}{}
+}
+
+func (s *Server) unchargeFrom(a *association, src source) {
+	if set := s.chargedBy[src]; set != nil {
+		delete(set, a)
+		if len(set) == 0 {
+			delete(s.chargedBy, src)
+		}
+	}
+}
+
+// mayIdleAt records that an association was live at t, and may be idle
+// for the idle age from t + idle age: reclaimAfter is lowered to it. The
+// caller holds s.mu.
+func (s *Server) mayIdleAt(t time.Time) {
+	if at := t.Add(s.idleAge); !s.reclaimAfter.IsZero() && at.Before(s.reclaimAfter) {
+		s.reclaimAfter = at
+	}
+}
 
 // ownerOf returns the owner of the datagram sessions of a, charged to
 // src: the senders of src keep a live; a frame of another sender is
@@ -281,16 +312,16 @@ func (s *Server) ownerOf(a *association, src source) *channel.Owner {
 }
 
 // heardOther records that a's master was heard on a datagram channel from
-// src, not the source a is charged to: when src has room, a's charge
-// follows it there once a is idle by its own source for the idle age, now
-// if it is (moveCharge), else when a place is needed (follow). A source
-// without room is not recorded: a source at its share keeps no other
-// source's master from being followed. It runs on the channel's reader.
+// src, not the source a is charged to: a's charge follows it there once a
+// is idle by its own source for the idle age, now if it is, else when a
+// place is needed (follow), when src then has room (moveCharge). The
+// maxHeardSources sources heard most recently are remembered. It runs on
+// the channel's reader.
 func (s *Server) heardOther(a *association, src source) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := &a.place
-	if s.closed || s.assocs[a.master] != a || !p.charged || src == p.src || s.assocSources[src] >= s.assocShare {
+	if s.closed || s.assocs[a.master] != a || !p.charged || src == p.src {
 		return
 	}
 	now := time.Now()
@@ -331,7 +362,8 @@ func (s *Server) follow(a *association, now time.Time) bool {
 		src source
 		at  time.Time
 	}
-	recent := make([]heardAt, 0, len(p.heard))
+	var buf [maxHeardSources]heardAt
+	recent := buf[:0]
 	for src, at := range p.heard {
 		if src != p.src && now.Sub(at) < s.idleAge {
 			recent = append(recent, heardAt{src, at})
@@ -368,10 +400,13 @@ func (s *Server) moveCharge(a *association, src source, now time.Time) bool {
 		return false
 	}
 	s.assocSources.give(a.place.src)
+	s.unchargeFrom(a, a.place.src)
 	a.place.src, a.place.owner = src, s.ownerOf(a, src)
 	a.place.heard = nil
 	s.assocSources[src]++
+	s.chargeTo(a, src)
 	a.place.live = now
+	s.mayIdleAt(now)
 	for ch, sess := range a.place.sessions {
 		if ch.Datagram() {
 			sess.SetOwner(a.place.owner)
@@ -441,6 +476,9 @@ func (s *Server) unbindLocked(ch *channel.Channel, now time.Time) {
 		}
 		delete(p.sessions, ch)
 	}
+	if len(s.bound[ch]) > 0 {
+		s.mayIdleAt(now)
+	}
 	delete(s.bound, ch)
 }
 
@@ -472,26 +510,54 @@ func (a *association) lastLive() (time.Time, bool) {
 }
 
 // reclaimable returns the association that gives its place to a new master
-// at now, or nil: of those a frame made (and, when of is not nil, of which
-// of reports true) that have had no live connection of their source for
+// at now, or nil: of those a frame made (charged to *of, when of is not
+// nil) that have had no live connection of their source for
 // WithAssociationIdleAge, and whose master is not live now from another
 // source with room for it (follow, which charges it there), the one live
-// least recently, the older first. The caller holds s.mu.
-func (s *Server) reclaimable(now time.Time, of func(*association) bool) *association {
-	s.placeScans++
+// least recently, the older first. A scan of every association that finds
+// none sets reclaimAfter: until then, or a change that may make one idle
+// sooner (mayIdleAt), none is scanned again. The caller holds s.mu.
+func (s *Server) reclaimable(now time.Time, of *source) *association {
 	var victim *association
 	var victimLive time.Time
-	for _, a := range s.assocs {
-		if !a.place.charged || (of != nil && !of(a)) {
-			continue
-		}
+	next := now.Add(100 * 365 * 24 * time.Hour) // none may idle before a change
+	consider := func(a *association) {
+		s.placeVisits++
 		live, isLive := a.lastLive()
-		if isLive || now.Sub(live) < s.idleAge || s.follow(a, now) {
-			continue
+		if isLive {
+			return // its connection's end lowers reclaimAfter
+		}
+		if now.Sub(live) < s.idleAge {
+			if at := live.Add(s.idleAge); at.Before(next) {
+				next = at
+			}
+			return
+		}
+		if s.follow(a, now) {
+			if at := now.Add(s.idleAge); at.Before(next) {
+				next = at
+			}
+			return
 		}
 		if victim == nil || live.Before(victimLive) || (live.Equal(victimLive) && a.place.seq < victim.place.seq) {
 			victim, victimLive = a, live
 		}
+	}
+	if of != nil {
+		for a := range s.chargedBy[*of] {
+			consider(a)
+		}
+		return victim
+	}
+	for _, a := range s.assocs {
+		if a.place.charged {
+			consider(a)
+		}
+	}
+	if victim == nil {
+		s.reclaimAfter = next
+	} else {
+		s.reclaimAfter = time.Time{}
 	}
 	return victim
 }
@@ -512,6 +578,7 @@ type reclaimed struct {
 func (s *Server) reclaim(a *association) *reclaimed {
 	delete(s.assocs, a.master)
 	s.assocSources.give(a.place.src)
+	s.unchargeFrom(a, a.place.src)
 	for key, f := range s.freezes {
 		if f.owner == a {
 			s.cancelFreeze(key)

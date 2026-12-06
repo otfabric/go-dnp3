@@ -69,8 +69,15 @@ type Server struct {
 	// a frame made, by the source they are charged to
 	// (WithMaxAssociationsPerSource).
 	connSources, assocSources sourceCounts
-	// placeScans counts the scans of reclaimable, which a test bounds.
-	placeScans int
+	// chargedBy are the associations charged to each source.
+	chargedBy map[source]map[*association]struct{}
+	// reclaimAfter, when not zero, is a time before which no association
+	// may give its place: a scan of every association found none, and
+	// each change that may make one idle sooner lowers it (mayIdleAt).
+	reclaimAfter time.Time
+	// placeVisits counts the associations reclaimable visited, which a
+	// test bounds.
+	placeVisits int
 	// bound are the associations bound to each channel that has not
 	// ended (bindLocked): whether an association has a live connection.
 	bound map[*channel.Channel][]*association
@@ -161,6 +168,7 @@ func New(opts ...Option) (*Server, error) {
 		idleAge:      o.associationIdleAge(),
 		connSources:  sourceCounts{},
 		assocSources: sourceCounts{},
+		chargedBy:    map[source]map[*association]struct{}{},
 		bound:        make(map[*channel.Channel][]*association),
 	}
 	s.authHook = decision.New("Authorizer", o.decisionTimeout)

@@ -1693,7 +1693,14 @@ type Server struct {
 	// a frame made, by the source they are charged to
 	// (WithMaxAssociationsPerSource).
 
-	// placeScans counts the scans of reclaimable, which a test bounds.
+	// chargedBy are the associations charged to each source.
+
+	// reclaimAfter, when not zero, is a time before which no association
+	// may give its place: a scan of every association found none, and
+	// each change that may make one idle sooner lowers it (mayIdleAt).
+
+	// placeVisits counts the associations reclaimable visited, which a
+	// test bounds.
 
 	// bound are the associations bound to each channel that has not
 	// ended (bindLocked): whether an association has a live connection.

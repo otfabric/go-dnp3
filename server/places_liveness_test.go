@@ -330,10 +330,12 @@ func TestSourceGivenRoomByFollowKeepsItsOther(t *testing.T) {
 	})
 }
 
-// TestRefusedMasterScansBounded: the frame of a new master from a source
-// at its share whose associations are all live is refused after at most
-// maxPlacePasses scans of the associations, whatever their number.
-func TestRefusedMasterScansBounded(t *testing.T) {
+// TestRefusedMasterCostBounded: the frame of a new master from a source
+// at its share whose associations are all live visits only that source's
+// associations, a bounded number of times; one refused because every place
+// is taken and none may be given visits every association once, and the
+// next such frame none, until a change may make one idle.
+func TestRefusedMasterCostBounded(t *testing.T) {
 	srv, err := New(WithMaxAssociations(4096))
 	if err != nil {
 		t.Fatal(err)
@@ -343,26 +345,87 @@ func TestRefusedMasterScansBounded(t *testing.T) {
 		return sourceOf(tcpFrom(fmt.Sprintf("10.0.%d.%d", i>>8, i&0xff), 1))
 	}
 	m := link.Address(0)
+	var last int
 	for src := 0; len(srv.assocs) < 4096; src++ {
 		for k := 0; k < srv.assocShare && len(srv.assocs) < 4096; k++ {
 			if _, err := srv.associate(m, channel.New(nopStream{}, channel.Config{}), from(src)); err != nil {
 				t.Fatal(err)
 			}
 			m++
+			last = src
 		}
 	}
-	srv.mu.Lock()
-	srv.placeScans = 0
-	srv.mu.Unlock()
-	if _, err := srv.associate(m+1, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
-		t.Fatalf("associate: %v, want refused per source", err)
+	visits := func(f func()) int {
+		srv.mu.Lock()
+		srv.placeVisits = 0
+		srv.mu.Unlock()
+		f()
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.placeVisits
 	}
-	srv.mu.Lock()
-	n := srv.placeScans
-	srv.mu.Unlock()
-	if n > maxPlacePasses {
-		t.Fatalf("%d scans of the associations for one refused master, want at most %d", n, maxPlacePasses)
+	if n := visits(func() {
+		if _, err := srv.associate(m+1, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
+			t.Fatalf("associate: %v, want refused per source", err)
+		}
+	}); n > maxPlacePasses*srv.assocShare {
+		t.Fatalf("a master refused per source visited %d associations, want at most %d", n, maxPlacePasses*srv.assocShare)
 	}
+	other := from(last + 1)
+	if n := visits(func() {
+		if _, err := srv.associate(m+2, channel.New(nopStream{}, channel.Config{}), other); !errors.Is(err, errTooManyAssociations) {
+			t.Fatalf("associate: %v, want refused", err)
+		}
+	}); n > 4096 {
+		t.Fatalf("the first master refused for the total visited %d associations, want at most 4096", n)
+	}
+	if n := visits(func() {
+		if _, err := srv.associate(m+3, channel.New(nopStream{}, channel.Config{}), other); !errors.Is(err, errTooManyAssociations) {
+			t.Fatalf("associate: %v, want refused", err)
+		}
+	}); n != 0 {
+		t.Fatalf("the next master refused for the total visited %d associations, want none", n)
+	}
+}
+
+// TestDatagramFollowsSourceThatGainedRoom: a source that held its share
+// when the master was heard from it is remembered: once it has room, the
+// association follows the master there instead of giving its place.
+func TestDatagramFollowsSourceThatGainedRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(3)) // a share of 1
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		connect(t, srv, tcpFrom("198.51.100.1", 1), 30).hangUp() // y holds its share
+		connect(t, srv, tcpFrom("192.0.2.31", 1), 31)            // stays live
+		time.Sleep(time.Second)
+		c, y := udpAt("192.0.2.1", 40000), udpAt("198.51.100.1", 40000)
+		if !datagramPoll(t, pc, c, 1, 1) {
+			t.Fatal("master 1 not served")
+		}
+		start := time.Now()
+		seq := uint8(2)
+		for time.Since(start) < srv.idleAge+time.Second {
+			time.Sleep(10 * time.Second)
+			datagramPoll(t, pc, y, 1, seq) // master 1 polls from y, at its share
+			seq++
+		}
+		// Master 30, live least recently, gives its place: y has room.
+		connect(t, srv, tcpFrom("203.0.113.40", 1), 40)
+		if got := reclaimedMasters(srv, r); len(got) != 1 || got[0] != 30 {
+			t.Fatalf("reclaimed %v, want master 30", got)
+		}
+		connect(t, srv, tcpFrom("203.0.113.41", 1), 41)
+		for _, m := range reclaimedMasters(srv, r) {
+			if m == 1 {
+				t.Fatal("master 1 gave its place although it polls from a source with room")
+			}
+		}
+		if n := srv.chargedTo("198.51.100.1"); n != 1 {
+			t.Fatalf("y charged %d, want master 1's association", n)
+		}
+	})
 }
 
 // TestDatagramFollowsAnyRecentSourceWithRoom: over UDP, a sender that names
