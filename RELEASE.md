@@ -1,5 +1,53 @@
 # go-dnp3 Releases
 
+## v1.24.1
+
+**Date:** 2026-12-06
+**Previous release:** v1.24.0
+
+`Client.Close` abandons the pending `Accept` of an opener of `client.Accept` whatever ended the client's last attempt, and a connection that `Accept` returns once no attempt will take it is closed. In v1.24.0 this held only when an attempt was in progress at `Close`: when the last attempt had ended by its own context (a `Connect` whose context expired before the outstation connected), a connection the pending `Accept` returned stayed open after `Close`, and one it had returned before `Close` was not counted.
+
+## Upgrading
+
+### Changed
+
+- After `Client.Close`, a connection the pending `Accept` of an opener of `client.Accept` returns is closed, also when the client's last attempt ended by its own context. Before, that connection stayed open.
+- A connection the pending `Accept` returned while no attempt was waiting is held by the `Accept`'s goroutine until the next attempt takes it. At `Close` that goroutine is counted as abandoned (`Abandoned` 1 more; `AbandonedRunning` until it has closed the connection), and the connection is closed. Before, the goroutine had ended, uncounted, and the connection stayed open. Who notices: an application that checks `Abandoned() == 0` after `Close` with an `Accept` opener; `AbandonedRunning()` comes down to 0 once the connection is closed.
+
+No option restores the old behaviour: a connection left open after `Close` is the defect, and ADR-0021 Decision 3 does not permit an option that brings it back. No exported identifier changes.
+
+### Migration
+
+- None for most applications. One that counts on `Abandoned() == 0` after `Close` with an `Accept` opener checks `AbandonedRunning() == 0` instead, once the application has closed its listener.
+
+### Consumers
+
+The published modules of the otfabric organization whose go.mod requires `github.com/otfabric/go-dnp3`:
+
+- otfabric/dnp3ctl v0.17.2 (go-dnp3 v1.23.0; v1.24.0 in its open PR #68): builds unchanged against this release; its tests and e2e suite pass with `-race`. Its `--listen` opener (`internal/dnp/conn.go`) wraps `client.Accept` and passes the attempt's context on; `Session.Close` closes its listener right after `Client.Close`, and it does not read `Abandoned`. A connection that arrives after a `--listen` attempt timed out is now closed at `Close`. Not otherwise affected.
+- otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.21.1 on main; v1.24.0 in its open PR #103): does not use `client.Accept`. Not affected.
+- In this repository: the interop fixture, the conformance device and the examples are unchanged.
+
+Correction to v1.24.0: its notes (Upgrading, Breaking; Changes, Fixed) and the documentation of `client.Accept` said that `Client.Close` counts the pending `Accept` as abandoned and that a connection it returns after `Close` is closed. When the client's last attempt had ended by its own context, the connection was not closed, and one returned before `Close` was not counted. Fixed in this release.
+
+## Changes
+
+### Fixed
+
+- client: the pending `Accept` of an opener of `client.Accept` holds the connection it returns until an attempt takes it; once the client is closed it closes the connection instead, whatever ended the last attempt (`client/udp.go`). Its goroutine is counted in the client's `Abandoned` and `AbandonedRunning` until it ends.
+
+### Tests
+
+- client: `TestAcceptConnClosedWhateverEndedTheLastAttempt` (C11): the last attempt ends by its own context; a connection the `Accept` returns after `Close`, or returned before `Close`, is closed, `Abandoned` is 1 and `AbandonedRunning` comes down to 0. At v1.24.0 the connection is open 2 s after `Close` in both cases.
+- internal/workers: `TestDetached` also checks `Closed`.
+
+### Docs
+
+- `client.Accept`, `Client.Close` (docs/api/client.md): the pending `Accept` is abandoned whatever ended the last attempt.
+- TESTING.md: row C11.
+
+---
+
 ## v1.24.0
 
 **Date:** 2026-12-05

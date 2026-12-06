@@ -62,7 +62,8 @@ func TestGroup(t *testing.T) {
 
 // TestDetached: Close reports those running as abandoned at once, and a
 // goroutine that starts after Close as it starts; Left counts them until
-// they end.
+// they end. Closed is ready after the first Close, which a second Close
+// does not repeat.
 func TestDetached(t *testing.T) {
 	var abandoned int
 	d := NewDetached(func(n int) { abandoned += n })
@@ -72,9 +73,20 @@ func TestDetached(t *testing.T) {
 	if d.Left() != 0 || abandoned != 0 {
 		t.Fatalf("before Close: Left %d, abandoned %d", d.Left(), abandoned)
 	}
+	select {
+	case <-d.Closed():
+		t.Fatal("Closed ready before Close")
+	default:
+	}
+	d.Close()
 	d.Close()
 	if d.Left() != 1 || abandoned != 1 {
 		t.Fatalf("after Close: Left %d, abandoned %d, want 1, 1", d.Left(), abandoned)
+	}
+	select {
+	case <-d.Closed():
+	default:
+		t.Fatal("Closed not ready after Close")
 	}
 	d.Start()
 	if d.Left() != 2 || abandoned != 2 {
@@ -88,4 +100,7 @@ func TestDetached(t *testing.T) {
 	var nilD *Detached
 	nilD.Start()
 	nilD.Done()
+	if nilD.Closed() != nil {
+		t.Fatal("Closed of a nil Detached is not nil")
+	}
 }

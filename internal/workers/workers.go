@@ -139,11 +139,25 @@ type Detached struct {
 	n         int
 	closed    bool
 	abandoned func(int)
+	// done is closed by Close.
+	done chan struct{}
 }
 
 // NewDetached returns a Detached that reports the goroutines it abandons
 // to abandoned.
-func NewDetached(abandoned func(int)) *Detached { return &Detached{abandoned: abandoned} }
+func NewDetached(abandoned func(int)) *Detached {
+	return &Detached{abandoned: abandoned, done: make(chan struct{})}
+}
+
+// Closed returns a channel that Close closes: a goroutine it counts that
+// holds something for the client, such as an accepted connection, lets go
+// of it there. Nil (never ready) for a nil Detached.
+func (d *Detached) Closed() <-chan struct{} {
+	if d == nil {
+		return nil
+	}
+	return d.done
+}
 
 // Start counts a goroutine that starts; Done counts it out.
 func (d *Detached) Start() {
@@ -173,8 +187,13 @@ func (d *Detached) Done() {
 // starts later as it starts.
 func (d *Detached) Close() {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
 	d.closed = true
 	n := d.n
+	close(d.done)
 	d.mu.Unlock()
 	if n > 0 {
 		d.abandoned(n)

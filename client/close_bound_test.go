@@ -333,10 +333,7 @@ func TestAcceptConnAfterCloseIsClosed(t *testing.T) {
 			}
 			near, far := net.Pipe()
 			if before {
-				l.conns <- near
-				if !closeSettles(func() bool { a.mu.Lock(); defer a.mu.Unlock(); return len(a.pending.ch) == 1 }) {
-					t.Fatal("the Accept's outcome did not arrive")
-				}
+				l.conns <- near // the Accept returns it: its goroutine holds it
 			}
 			closed, cancel := context.WithCancelCause(context.Background())
 			cancel(dnp3.ErrClosed)
@@ -359,6 +356,63 @@ func TestAcceptConnAfterCloseIsClosed(t *testing.T) {
 			break
 		}
 	}
+}
+
+// TestAcceptConnClosedWhateverEndedTheLastAttempt: when the client's last
+// attempt ended by its own context, Close abandons the pending Accept all
+// the same. A connection it returns after Close, or returned before Close
+// with no attempt to take it, is closed, and its goroutine is counted as
+// abandoned until it ends. Before v1.24.1 that connection stayed open, and
+// one returned before Close was not counted.
+func TestAcceptConnClosedWhateverEndedTheLastAttempt(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		l := &enteredListener{chanListener: newChanListener(), entered: make(chan struct{})}
+		c, err := New("outstation", WithStream(Accept(l)), WithStartup(Startup{}), WithAutoIntegrity(false),
+			WithAutoEventPoll(false), WithCloseTimeout(200*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		connected := make(chan error, 1)
+		go func() { connected <- c.Connect(ctx) }()
+		<-l.entered // the attempt's Accept is in progress
+		cancel()
+		if err := <-connected; err == nil {
+			t.Fatal("Connect returned nil without an outstation")
+		}
+		near, far := net.Pipe()
+		if before {
+			l.conns <- near // the Accept returns it, with no attempt to take it
+		}
+		_ = c.Close()
+		if !before {
+			l.conns <- near
+		}
+		_ = far.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("returned before Close %v: the connection is open after Close: %v", before, err)
+		}
+		if !closeSettles(func() bool { return c.AbandonedRunning() == 0 }) {
+			t.Errorf("returned before Close %v: AbandonedRunning %d after the connection was closed", before, c.AbandonedRunning())
+		}
+		if c.Abandoned() != 1 {
+			t.Errorf("returned before Close %v: Abandoned %d, want 1 (the pending Accept)", before, c.Abandoned())
+		}
+		_ = far.Close()
+		_ = l.Close()
+	}
+}
+
+// enteredListener closes entered at its first Accept.
+type enteredListener struct {
+	*chanListener
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (l *enteredListener) Accept() (net.Conn, error) {
+	l.once.Do(func() { close(l.entered) })
+	return l.chanListener.Accept()
 }
 
 // TestCloseFromDualAllow (C4): Client.Close called from the dual end

@@ -557,8 +557,9 @@ func (c *Client) isClosed() bool {
 // dual end point's allow, the logger or metrics) is abandoned: Close
 // returns without it, it ends when that code returns, and it delivers
 // nothing more. The Accept of an opener of [Accept] still waiting on the
-// application's listener is abandoned at once: it ends when the
-// application closes the listener. Abandoned counts them, and
+// application's listener is abandoned at once, whatever ended the last
+// attempt: it ends when the application closes the listener, and a
+// connection it returns is closed. Abandoned counts them, and
 // AbandonedRunning those that have not ended yet.
 //
 // The last state change, to dnp3.StateDisconnected, is delivered by the
