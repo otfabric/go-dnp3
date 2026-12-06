@@ -171,6 +171,10 @@ type heardMark struct {
 type Owner struct {
 	// Match reports whether a frame from the sender counts for OwnerHeard.
 	Match func(net.Addr) bool
+	// Other, when not nil, is called on the reader goroutine with the
+	// sender of each frame addressed to this station alone that Match does
+	// not accept.
+	Other func(net.Addr)
 }
 
 // SetOwner sets which senders' frames count for OwnerHeard from now on: on
@@ -553,8 +557,12 @@ func (s *Session) handleFrame(f link.Frame) {
 			from := s.ch.Peer()
 			mark := &heardMark{at: time.Since(epoch), from: from}
 			s.heardFrom.Store(mark)
-			if o := s.owner.Load(); o != nil && o.Match != nil && o.Match(from) {
-				s.ownerHeard.Store(&heardMark{at: mark.at, from: from, owner: o})
+			if o := s.owner.Load(); o != nil && o.Match != nil {
+				if o.Match(from) {
+					s.ownerHeard.Store(&heardMark{at: mark.at, from: from, owner: o})
+				} else if o.Other != nil {
+					o.Other(from)
+				}
 			}
 		}
 	}

@@ -190,3 +190,84 @@ func TestGroupConnectionsCountInServerShare(t *testing.T) {
 		})
 	}
 }
+
+// TestFollowKeepsSourceWithinShare: when a place is needed and an idle
+// association's charge follows its master to the source of the new master,
+// that source is at its share: the new master is refused, and the source
+// holds no more than its share.
+func TestFollowKeepsSourceWithinShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(4)) // a share of 1
+		for i := range 4 {
+			connect(t, srv, tcpFrom(fmt.Sprintf("192.0.2.%d", 1+i), 1), link.Address(1+i)).hangUp()
+		}
+		p := newPlacePeer(t, srv.ServeConn, tcpFrom("203.0.113.1", 1))
+		synctest.Wait()
+		p.request(1, 1)
+		synctest.Wait()
+		time.Sleep(srv.idleAge + time.Second)
+		p.request(50, 1)
+		synctest.Wait()
+		srv.settle()
+		if n := srv.chargedTo("203.0.113.1"); n > srv.assocShare {
+			t.Fatalf("source charged %d associations, its share is %d", n, srv.assocShare)
+		}
+		if p.answered(50) != 0 || r.count(errSourceAssociations) != 1 {
+			t.Fatalf("new master answered %d, %d refusals per source; want refused once", p.answered(50), r.count(errSourceAssociations))
+		}
+		if got := reclaimedMasters(srv, r); len(got) != 0 {
+			t.Fatalf("reclaimed %v for a master that was refused", got)
+		}
+	})
+}
+
+// TestDatagramChargeFollowsMasterBackDespiteSourceAtShare: an association
+// whose charge followed its master to another source follows it back when
+// the master polls again over UDP, however often a source at its share
+// names the master after each poll: it is not reclaimed while the master
+// polls.
+func TestDatagramChargeFollowsMasterBackDespiteSourceAtShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(4)) // a share of 1
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		m1, m3 := udpAt("192.0.2.1", 40000), udpAt("192.0.2.3", 40000)
+		x, y := udpAt("203.0.113.1", 40000), udpAt("203.0.113.2", 40000)
+		n, n2 := udpAt("198.51.100.7", 40000), udpAt("198.51.100.8", 40000)
+		datagramPoll(t, pc, m1, 1, 1)
+		datagramPoll(t, pc, udpAt("192.0.2.2", 40000), 2, 1)
+		datagramPoll(t, pc, m3, 3, 1)
+		datagramPoll(t, pc, y, 30, 1) // y holds its share
+		// Master 1 is away for the idle age.
+		start := time.Now()
+		for time.Since(start) < srv.idleAge+time.Second {
+			datagramPoll(t, pc, m3, 3, 2)
+			datagramPoll(t, pc, y, 30, 2)
+			time.Sleep(5 * time.Second)
+		}
+		datagramPoll(t, pc, x, 1, 5) // the charge follows to x
+		if !datagramPoll(t, pc, n, 7, 1) {
+			t.Fatal("new master not served")
+		}
+		// Master 1 is back and polls every 5 s; y names it after each poll.
+		start = time.Now()
+		for time.Since(start) < srv.idleAge+time.Second {
+			datagramPoll(t, pc, m1, 1, 6)
+			datagramPoll(t, pc, y, 1, 6)
+			datagramPoll(t, pc, m3, 3, 2)
+			datagramPoll(t, pc, y, 30, 2)
+			datagramPoll(t, pc, n, 7, 2)
+			time.Sleep(5 * time.Second)
+		}
+		datagramPoll(t, pc, m1, 1, 7)
+		datagramPoll(t, pc, y, 1, 7)
+		datagramPoll(t, pc, n2, 8, 1)
+		for _, m := range reclaimedMasters(srv, r) {
+			if m == 1 {
+				t.Fatal("master 1 gave its place while it polled every 5 s")
+			}
+		}
+	})
+}
