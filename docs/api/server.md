@@ -67,6 +67,12 @@ const DefaultTLSPort = 19999
 DefaultTLSPort is the port of DNP3 over TLS: IEEE 1815-2012 clause 7.8.8 makes 19999 the default, and clause 13.2.2.2 requires devices that use TLS to support it.
 
 ```go
+const MaxAssociationIdleAge = 24 * time.Hour
+```
+
+MaxAssociationIdleAge is the longest WithAssociationIdleAge takes. Since v1.25.0.
+
+```go
 const MaxBatchUpdates = 16384
 ```
 
@@ -88,7 +94,7 @@ MaxConcurrentBatches is how many functions of [Database.Batch](#func-database-ba
 const MaxScheduledFreezes = 16
 ```
 
-MaxScheduledFreezes is how many FREEZE\_AT\_TIME schedules the outstation keeps at once; a request for more is refused. A schedule belongs to the Server: a periodic one keeps its place until a new FREEZE\_AT\_TIME for its points or Close, whatever happens to the master's connection.
+MaxScheduledFreezes is how many FREEZE\_AT\_TIME schedules the outstation keeps at once; a request for more is refused. A schedule belongs to the Server: a periodic one keeps its place until a new FREEZE\_AT\_TIME for its points or Close, whatever happens to the master's connection, or, since v1.25.0, until its association gives its place to a new master (WithMaxAssociations). Since v1.25.0 one association, and one source, holds at most a share of them (WithMaxScheduledFreezesPerAssociation).
 
 ## Variables
 
@@ -148,7 +154,7 @@ func ServeByMasterIP(l net.Listener, routes ...Route) error
 
 ServeByMasterIP accepts connections on l and gives each to the route of the master's IP address: method 1 of IEEE 1815-2012 clause 13.2.3.5.1, which clause 13.2.3.5.4 requires of an outstation that supports multiple masters. The first route whose prefix holds the address takes the connection; one that no route takes is closed. Method 2, a port for each master, is a listener for each Server or Group.
 
-The targets serve the connections as their own Serve does, with their TLS handshake, WithMaxConnections and WithMasterIPs; give l a listener of tls.NewListener for TLS. Closing a target closes its connections; closing l stops the accepting. ServeByMasterIP returns the error that stopped l, wrapping net.ErrClosed after l.Close.
+The targets serve the connections as their own Serve does, with their TLS handshake, WithMaxConnections, WithMaxConnectionsPerSource and WithMasterIPs; give l a listener of tls.NewListener for TLS. Closing a target closes its connections; closing l stops the accepting. ServeByMasterIP returns the error that stopped l, wrapping net.ErrClosed after l.Close.
 
 	l, _ := net.Listen("tcp", ":20000")
 	go server.ServeByMasterIP(l,
@@ -642,6 +648,11 @@ FileServer serves file transfer (group 70). Its methods are called on the gorout
 ```go
 type Group struct {
 
+	// sources counts the connections by source
+	// (WithMaxConnectionsPerSource).
+
+	// limits counts the connections the group refused (LimitStats).
+
 	// wg counts the goroutines of the accepted connections: their TLS
 	// handshakes, then serving them.
 
@@ -688,6 +699,14 @@ func (g *Group) Close() error
 
 Close stops the listeners and closes every server of the group, and with them the connections, at once: it takes no longer than the longest WithCloseTimeout of its servers. The listeners' Close runs on a goroutine of its own, which the first server's Close waits for and counts as its own, and the members' Close each on one, so that one that blocks holds neither the caller nor the rest. The goroutines of the group's accepted connections (their TLS handshakes, with the callbacks of the application's tls.Config) are waited for until the same deadline; one still running then is abandoned and counted (Group.Abandoned, Group.AbandonedRunning). Called from a member's Handler, decision hook or observations, Close closes each member as that member's Close does when called there.
 
+#### func (Group) LimitStats
+
+```go
+func (g *Group) LimitStats() LimitStats
+```
+
+LimitStats returns the connections the group refused since NewGroup; the associations are its servers' (Server.LimitStats). Since v1.25.0.
+
 #### func (Group) ListenAndServe
 
 ```go
@@ -702,7 +721,7 @@ ListenAndServe listens on the TCP address addr, with the TLS configuration of th
 func (g *Group) Serve(l net.Listener) error
 ```
 
-Serve accepts connections on l and serves each until Close. A connection is refused while the group holds as many as the smallest WithMaxConnections of its servers. It returns nil after Close, otherwise the error that stopped the listener.
+Serve accepts connections on l and serves each until Close. A connection is refused while the group holds as many as the smallest WithMaxConnections of its servers, or, since v1.25.0, while its source holds as many as the smallest WithMaxConnectionsPerSource of its servers (Group.LimitStats). It returns nil after Close, otherwise the error that stopped the listener.
 
 #### func (Group) ServeConn
 
@@ -710,7 +729,7 @@ Serve accepts connections on l and serves each until Close. A connection is refu
 func (g *Group) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error
 ```
 
-ServeConn serves one stream, for example a serial port, for every outstation of the group until it ends or the group is closed.
+ServeConn serves one stream, for example a serial port, for every outstation of the group until it ends or the group is closed. Since v1.25.0 the stream counts against the group's connections and the share of its source, as an accepted connection does (see Server.ServeConn): a stream beyond either is closed at once, and ServeConn returns an error that matches dnp3.ErrRefused.
 
 #### func (Group) ServeUDP
 
@@ -770,6 +789,30 @@ func (HandlerFunc) Select(context.Context, Command) app.CommandStatus
 ```
 
 Select returns app.StatusSuccess.
+
+### type LimitStats
+
+```go
+type LimitStats struct {
+	// ConnectionsRefused counts the connections closed at once because the
+	// server held WithMaxConnections connections; ConnectionsRefusedPerSource
+	// those closed because their source held its share
+	// (WithMaxConnectionsPerSource).
+	ConnectionsRefused, ConnectionsRefusedPerSource uint64
+	// AssociationsRefused counts the frames of new masters dropped because
+	// every association place was taken and none could be given
+	// (WithMaxAssociations, WithAssociationIdleAge);
+	// AssociationsRefusedPerSource those dropped because their source held
+	// its share (WithMaxAssociationsPerSource).
+	AssociationsRefused, AssociationsRefusedPerSource uint64
+	// AssociationsReclaimed counts the associations that ended to give
+	// their place to a new master, and EventsDropped the buffered events
+	// they had (EventAssociationReclaimed).
+	AssociationsReclaimed, EventsDropped uint64
+}
+```
+
+LimitStats counts what the outstation's limits refused, and the associations that gave their place to a new master, since New. Since v1.25.0.
 
 ### type Link
 
@@ -864,6 +907,14 @@ func WithAddress(a link.Address) Option
 ```
 
 WithAddress sets the link address of the outstation. The default is 10.
+
+#### func WithAssociationIdleAge
+
+```go
+func WithAssociationIdleAge(d time.Duration) Option
+```
+
+WithAssociationIdleAge sets how long an association that a master's frame made (without WithMasters) must have been without a live connection before its place may be given to a new master (see WithMaxAssociations). d must be positive and at most MaxAssociationIdleAge. The default is a minute or twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled), whichever is longer: two minutes with the default Link. Since v1.25.0.
 
 #### func WithAttributeSet
 
@@ -1018,7 +1069,19 @@ func WithMaxAssociations(n int) Option
 
 WithMaxAssociations limits the associations the outstation keeps to n: one per master link address that has spoken to it, each with its event buffer. A frame from a master address beyond the limit is dropped, logged at debug level and reported to the OnDecodeError of WithMetrics; the associations that exist go on as before. The default is the number of WithMasters addresses when they are given, whose associations exist from the start (n may not be smaller), else 16.
 
-An association frees its place when it ends, and it ends when the server is closed: it outlives the connections of its master (CloseConnections keeps it, and its events), so the limit counts the master addresses heard since New. WithMaxAssociations(65520), one place for every master address (0 to 0xFFEF), puts no limit on them.
+An association outlives the connections of its master: CloseConnections keeps it, and its events. One of WithMasters ends when the server is closed. Since v1.25.0, one that a master's frame made also ends when a new master needs its place, every place is taken, and it has had no live connection for WithAssociationIdleAge (a master over UDP: has not been heard for that long): of those, the one whose master was live least recently gives its place. Its buffered events are dropped and counted (EventAssociationReclaimed, Server.LimitStats), and its FREEZE\_AT\_TIME schedules end. While no place may be given, the new master's frame is dropped; nothing waits. While places are free, no association ends. Use WithMasters for masters whose events must be kept however long they are away. WithMaxAssociations(65520), one place for every master address (0 to 0xFFEF), puts no limit on them in all.
+
+Each source makes at most a share of them (WithMaxAssociationsPerSource), whatever the total.
+
+#### func WithMaxAssociationsPerSource
+
+```go
+func WithMaxAssociationsPerSource(n int) Option
+```
+
+WithMaxAssociationsPerSource limits the associations a source may make to n, a share of WithMaxAssociations. An association that a master's frame makes (without WithMasters) is counted against the source of the connection the frame came on, or the source of the datagram over UDP, until it ends; the frame of a new master from a source that holds n is dropped as one beyond WithMaxAssociations is, and counted (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource. The associations of WithMasters are counted against no source.
+
+The default is an eighth of WithMaxAssociations, at least 1: 2 of the default 16. n must be positive and below WithMaxAssociations, or 1 when that is 1; New refuses another value. Since v1.25.0.
 
 #### func WithMaxConnections
 
@@ -1027,6 +1090,18 @@ func WithMaxConnections(n int) Option
 ```
 
 WithMaxConnections limits concurrent connections; further ones are closed at once. An accepted connection counts from the moment it is accepted, also during its TLS handshake. The default is 16.
+
+Each source holds at most a share of them (WithMaxConnectionsPerSource): the connections of Serve, ListenAndServe, ServeByMasterIP and, since v1.25.0, of ServeConn count against both. The sockets of ServeUDP, ServeUDPTo and ServeUDPFixed and the connections of DialAndServe count against the total only.
+
+#### func WithMaxConnectionsPerSource
+
+```go
+func WithMaxConnectionsPerSource(n int) Option
+```
+
+WithMaxConnectionsPerSource limits the connections one source may hold at once to n, a share of WithMaxConnections: a connection of a source that holds n is closed at once, as one beyond WithMaxConnections is, before its TLS handshake, and counted (Server.LimitStats). A source is an IPv4 address, or an IPv6 address by its /64 prefix; every stream whose remote address is nil or not an IP address (a serial line, a pipe) is of one and the same source. The share applies whatever the connection's master, TLS session or secure authentication.
+
+The default is an eighth of WithMaxConnections, at least 1: 2 of the default 16. n must be positive and below WithMaxConnections, or 1 when that is 1; New refuses another value. Since v1.25.0.
 
 #### func WithMaxControls
 
@@ -1043,6 +1118,14 @@ func WithMaxFragment(tx, rx int) Option
 ```
 
 WithMaxFragment sets the largest response fragment the outstation sends (tx) and the largest request it reassembles (rx). The defaults are 2048; IEEE 1815-2012 requires at least 249.
+
+#### func WithMaxScheduledFreezesPerAssociation
+
+```go
+func WithMaxScheduledFreezesPerAssociation(n int) Option
+```
+
+WithMaxScheduledFreezesPerAssociation limits the FREEZE\_AT\_TIME schedules one association may hold at once to n, a share of MaxScheduledFreezes; the schedules of an association that a master's frame made are counted against its source as well (WithMaxAssociationsPerSource), which holds at most n too. A request beyond either is refused as one beyond MaxScheduledFreezes is (IIN2.2 PARAMETER\_ERROR). A schedule that a request of another association replaces moves to that association. n must be positive and below MaxScheduledFreezes; the default is 2. Since v1.25.0.
 
 #### func WithMetrics
 
@@ -1066,7 +1149,7 @@ WithSecureAuthentication enables Secure Authentication: critical requests are ex
 func WithSecurityEvents(f func(SecurityEvent)) Option
 ```
 
-WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. They are delivered on a goroutine of the Server, with its log entries and metrics calls, one at a time and in the order they happened: never on a goroutine of the protocol (a channel's reader, an association, an accept loop, a timer), so f delays the events after it, not a master. At most a fixed number of events, entries and calls wait; one beyond is dropped and counted (Server.Observations). Close waits for those that wait for at most WithCloseTimeout; those left are discarded and counted. A panic in f is logged and changes nothing the outstation does; the event is a copy.
+WithSecurityEvents makes the outstation report the security events of [SecurityEventKind](#type-securityeventkind) to f. They are delivered on a goroutine of the Server, one at a time and in the order they happened: never on a goroutine of the protocol (a channel's reader, an association, an accept loop, a timer), so f delays the events after it, not a master. Since v1.25.0 that goroutine is their own, not the one of the log entries and metrics calls, with a bound of its own: a logger or metrics that does not keep up neither delays the events nor has them dropped. At most a fixed number of events wait; one beyond is dropped and counted (Server.Observations, SecurityDropped). Refusals of the same kind and reason are counted into the one that waits (SecurityEvent.Count). Close waits for those that wait for at most WithCloseTimeout; those left are discarded and counted. A panic in f is logged and changes nothing the outstation does; the event is a copy.
 
 #### func WithSelectTimeout
 
@@ -1470,6 +1553,16 @@ type SecurityEvent struct {
 	Permissions secauth.Permissions
 	// Err is the reason of a refusal or failure, nil otherwise.
 	Err error
+	// Count is the number of refusals an EventConnectionRefused or
+	// EventMasterRefused stands for, at least 1: while one waits to be
+	// delivered, the next refusals of the same kind and reason are counted
+	// into it, and it carries the latest one's Connection, Remote and
+	// Master. 0 for the other kinds. Since v1.25.0.
+	Count uint64
+	// DroppedEvents is the number of buffered events an
+	// EventAssociationReclaimed dropped; 0 for the other kinds. Since
+	// v1.25.0.
+	DroppedEvents uint64
 }
 ```
 
@@ -1485,9 +1578,12 @@ SecurityEventKind is the kind of a [SecurityEvent](#type-securityevent).
 
 ```go
 const (
-	// EventConnectionRefused: an accepted connection was closed before
-	// it was served: its address is not among WithMasterIPs, or the
-	// server holds WithMaxConnections connections (Err says which).
+	// EventConnectionRefused: an accepted connection, or a stream of
+	// ServeConn, was closed before it was served: its address is not among
+	// WithMasterIPs, the server holds WithMaxConnections connections, or
+	// its source holds its share of them (WithMaxConnectionsPerSource,
+	// since v1.25.0). Err says which; Count says how many refusals of
+	// that reason the event stands for.
 	EventConnectionRefused SecurityEventKind = iota + 1
 	// EventHandshakeFailed: the TLS handshake of an accepted connection
 	// failed, and the connection was closed.
@@ -1499,7 +1595,10 @@ const (
 	EventConnectionClosed
 	// EventMasterRefused: a frame of a master link address was dropped
 	// before an association was made for it: the address is not among
-	// WithMasters, or the server holds WithMaxAssociations associations.
+	// WithMasters, the server holds WithMaxAssociations associations and
+	// none may give its place, or the frame's source holds its share of
+	// them (WithMaxAssociationsPerSource, since v1.25.0). Err says which;
+	// Count says how many refusals of that reason the event stands for.
 	EventMasterRefused
 	// EventAuthentication: secure authentication verified a critical
 	// request (Err nil) or refused it (Err wraps dnp3.ErrAuthentication):
@@ -1541,6 +1640,13 @@ const (
 	// Role when it had one); its keys are invalid from then on.
 	// Connection and Master are 0.
 	EventUserRemoved
+	// EventAssociationReclaimed: the association of Master, which a
+	// master's frame made, ended to give its place to a new master: every
+	// place was taken and it had had no live connection for
+	// WithAssociationIdleAge. Its buffered events were dropped
+	// (DroppedEvents) and its FREEZE_AT_TIME schedules ended. Connection
+	// is 0. Since v1.25.0.
+	EventAssociationReclaimed
 )
 ```
 
@@ -1561,6 +1667,11 @@ type Server struct {
 
 	// maxAssocs is the limit of WithMaxAssociations.
 
+	// connShare, assocShare and freezeShare are the shares of
+	// WithMaxConnectionsPerSource, WithMaxAssociationsPerSource and
+	// WithMaxScheduledFreezesPerAssociation; idleAge is
+	// WithAssociationIdleAge.
+
 	// timeSync is the synchronization state of clock.
 
 	// handles assigns file handles, unique to the outstation.
@@ -1570,14 +1681,33 @@ type Server struct {
 	// that are not among channels yet, in their TLS handshake: they count
 	// against WithMaxConnections from the moment they are accepted.
 
+	// connSources counts the connections reserve took a place for, by
+	// source (WithMaxConnectionsPerSource); assocSources the associations
+	// a frame made, by the source they are charged to
+	// (WithMaxAssociationsPerSource).
+
+	// bound are the associations bound to each channel that has not
+	// ended (bindLocked): whether an association has a live connection.
+
+	// placeSeq numbers the associations in the order they were made.
+
+	// limits counts what the limits refused or reclaimed (LimitStats).
+
 	// users are the secure authentication users (users.go); userGen
 	// numbers their credentials.
 
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
 
-	// lane delivers the calls of the application's logger, metrics and
-	// WithSecurityEvents, off the outstation's goroutines.
+	// lane delivers the calls of the application's logger and metrics,
+	// and sec those of WithSecurityEvents, off the outstation's
+	// goroutines: each lane has its own goroutine, bound and counts, so
+	// that the security events are neither dropped for nor held behind the
+	// other calls.
+
+	// batchMu guards batched, the refusal events that wait in sec, by
+	// kind and reason: the next refusal of the same kind and reason is
+	// counted into the one that waits (observeBatched).
 
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
@@ -1674,6 +1804,14 @@ Only one connection to the master stands at a time, and the master's own has pri
 
 The connection is opened by the dialer of WithDialer, by default a net.Dialer. A failed attempt is logged with an error that wraps dnp3.ErrConnectFailed and the dialer's error. DialAndServe fails with dnp3.ErrInvalidOption when r.Jitter is not within \[0, 1].
 
+#### func (Server) LimitStats
+
+```go
+func (s *Server) LimitStats() LimitStats
+```
+
+LimitStats returns what the server's limits refused, and the associations that gave their place, since New. Since v1.25.0.
+
 #### func (Server) ListenAndServe
 
 ```go
@@ -1696,7 +1834,7 @@ Now returns the time of the outstation's clock, which time synchronization sets.
 func (s *Server) Observations() dnp3.Observations
 ```
 
-Observations returns what became of the calls of the logger, metrics and WithSecurityEvents: they are made on a goroutine of their own, never on one of the outstation's.
+Observations returns what became of the calls of the logger, metrics and WithSecurityEvents: they are made on goroutines of their own, never on one of the outstation's. Since v1.25.0 the calls of WithSecurityEvents have a goroutine, a bound and counts of their own (the Security fields), which the totals include.
 
 #### func (Server) RemoveUser
 
@@ -1732,6 +1870,8 @@ func (s *Server) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error
 
 ServeConn serves one stream, for example a serial port or a connection accepted elsewhere, until it ends or the server is closed. remote names the peer in logs and metrics and may be nil. It returns the reason the stream ended: nil after Close.
 
+Since v1.25.0 the stream counts against WithMaxConnections and the share of its source (WithMaxConnectionsPerSource), as an accepted connection does; every stream whose remote is nil or not an IP address is of one source. A stream beyond either is closed at once and not served: ServeConn returns an error that matches dnp3.ErrRefused, reported as an EventConnectionRefused and counted (Server.LimitStats).
+
 #### func (Server) ServeUDP
 
 ```go
@@ -1741,6 +1881,8 @@ func (s *Server) ServeUDP(pc net.PacketConn) error
 ServeUDP serves DNP3 over UDP on pc until Close. Each datagram carries link frames; responses go to the address the last datagram came from, so one socket serves one master at a time (a master behind another address takes over the socket when it sends).
 
 Until a master has sent a datagram there is nowhere to send to: what the outstation sends before (the null unsolicited response, for one) is dropped, as an unreachable datagram would be, and repeated by the unsolicited retries. Use ServeUDPTo to name the master's address up front.
+
+The socket counts against WithMaxConnections, not against a source's share. An association that a datagram makes is counted against the datagram's source (WithMaxAssociationsPerSource), and gives its place to a new master as WithMaxAssociations says once its master has not been heard for WithAssociationIdleAge.
 
 #### func (Server) ServeUDPFixed
 

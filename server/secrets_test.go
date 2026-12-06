@@ -31,7 +31,7 @@ func TestUnencodableResponseLogsNoSecret(t *testing.T) {
 	if data := a.send(f); data != nil {
 		t.Fatal("an unencodable response was sent")
 	}
-	srv.lane.Settle()
+	srv.settle()
 	out := logs.String()
 	if !strings.Contains(out, "response does not encode") || !strings.Contains(out, "RESPONSE FIR FIN seq=0 headers=2") {
 		t.Fatalf("entry:\n%s", out)

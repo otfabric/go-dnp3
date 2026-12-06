@@ -30,7 +30,12 @@ type Group struct {
 	mu        sync.Mutex
 	listeners map[net.Listener]struct{}
 	conns     int
-	closed    bool
+	// sources counts the connections by source
+	// (WithMaxConnectionsPerSource).
+	sources sourceCounts
+	closed  bool
+	// limits counts the connections the group refused (LimitStats).
+	limits limitCounts
 	// wg counts the goroutines of the accepted connections: their TLS
 	// handshakes, then serving them.
 	wg workers.Group
@@ -59,7 +64,7 @@ func NewGroup(servers ...*Server) (*Group, error) {
 		}
 		seen[s.opts.address] = true
 	}
-	g := &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}}
+	g := &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}, sources: sourceCounts{}}
 	first := g.servers[0]
 	var observe func(SecurityEvent)
 	if first.opts.securityEvents != nil {
@@ -89,8 +94,10 @@ func (g *Group) ListenAndServe(addr string) error {
 
 // Serve accepts connections on l and serves each until Close. A
 // connection is refused while the group holds as many as the smallest
-// WithMaxConnections of its servers. It returns nil after Close,
-// otherwise the error that stopped the listener.
+// WithMaxConnections of its servers, or, since v1.25.0, while its source
+// holds as many as the smallest WithMaxConnectionsPerSource of its
+// servers (Group.LimitStats). It returns nil after Close, otherwise the
+// error that stopped the listener.
 func (g *Group) Serve(l net.Listener) error {
 	g.mu.Lock()
 	if g.closed {
@@ -128,25 +135,23 @@ func (g *Group) Serve(l net.Listener) error {
 			g.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			continue
 		}
-		if !g.acquire() {
+		src := sourceOf(remote)
+		if err := g.admit(src, func() { g.serveAccepted(c, remote, src, g.handshake) }); err != nil {
 			_ = c.Close()
-			g.accepts.refused(refusedLimit, remote, g.limit(), errMaxConnections)
+			if errors.Is(err, dnp3.ErrClosed) {
+				return nil // accepted as Close closed the listener
+			}
+			g.refused(remote, err)
 			continue
-		}
-		if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {
-			// Accepted as Close closed the listener.
-			g.release()
-			_ = c.Close()
-			return nil
 		}
 	}
 }
 
-// serveAccepted runs in the goroutine of one accepted connection: the
-// handshake, then ServeConn; it releases the connection's slot (acquire)
-// when the connection ends.
-func (g *Group) serveAccepted(c net.Conn, remote net.Addr, handshake func(net.Conn) error) {
-	defer g.release()
+// serveAccepted runs in the goroutine of one accepted connection of src:
+// the handshake, then the connection is served; it releases the
+// connection's place (acquire) when the connection ends.
+func (g *Group) serveAccepted(c net.Conn, remote net.Addr, src source, handshake func(net.Conn) error) {
+	defer g.release(src)
 	handshaken := false
 	defer func() {
 		if !handshaken {
@@ -163,7 +168,7 @@ func (g *Group) serveAccepted(c net.Conn, remote net.Addr, handshake func(net.Co
 		g.servers[0].observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: err})
 		return
 	}
-	_ = g.ServeConn(c, remote)
+	_ = g.serve(c, remote)
 }
 
 // handshake is the TLS handshake of a connection the group accepted: it
@@ -185,19 +190,35 @@ func (g *Group) spawn(f func()) bool {
 }
 
 // ServeConn serves one stream, for example a serial port, for every
-// outstation of the group until it ends or the group is closed.
+// outstation of the group until it ends or the group is closed. Since
+// v1.25.0 the stream counts against the group's connections and the share
+// of its source, as an accepted connection does (see Server.ServeConn): a
+// stream beyond either is closed at once, and ServeConn returns an error
+// that matches dnp3.ErrRefused.
 func (g *Group) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error {
+	src := sourceOf(remote)
+	if err := g.acquire(src); err != nil {
+		_ = rw.Close()
+		g.refused(remote, err)
+		return err
+	}
+	defer g.release(src)
+	return g.serve(rw, remote)
+}
+
+// serve serves rw for the outstations of the group.
+func (g *Group) serve(rw io.ReadWriteCloser, remote net.Addr) error {
 	if g.isClosed() {
 		_ = rw.Close()
 		return dnp3.ErrClosed
 	}
-	return serveConn(rw, remote, g.servers, false)
+	return serveConn(rw, remote, g.servers, nil)
 }
 
 // ServeUDP serves the outstations of the group over UDP on pc, as
 // [Server.ServeUDP] does for one.
 func (g *Group) ServeUDP(pc net.PacketConn) error {
-	return g.ServeConn(&udpStream{pc: pc, allow: g.masterIPAllowed}, pc.LocalAddr())
+	return g.serve(&udpStream{pc: pc, allow: g.masterIPAllowed}, pc.LocalAddr())
 }
 
 // masterIPAllowed reports whether every server of the group takes a master
@@ -220,24 +241,77 @@ func (g *Group) limit() int {
 	return limit
 }
 
-// acquire counts a connection in, unless the group holds its limit.
-func (g *Group) acquire() bool {
-	limit := g.limit()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.conns >= limit {
-		return false
+// share is the smallest WithMaxConnectionsPerSource of the group's
+// servers.
+func (g *Group) share() int {
+	share := g.servers[0].connShare
+	for _, s := range g.servers[1:] {
+		share = min(share, s.connShare)
 	}
-	g.conns++
-	return true
+	return share
 }
 
-// release counts a connection out.
-func (g *Group) release() {
+// acquire counts a connection of src in, unless the group holds its limit
+// (errMaxConnections) or src its share (errSourceConnections); a refusal
+// is counted.
+func (g *Group) acquire(src source) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.acquireLocked(src)
+}
+
+// admit is acquire for an accepted connection, and starts f, its
+// goroutine, under the same lock as spawn does: it returns dnp3.ErrClosed,
+// with nothing counted or started, once the group is closed.
+func (g *Group) admit(src source, f func()) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return dnp3.ErrClosed
+	}
+	if err := g.acquireLocked(src); err != nil {
+		return err
+	}
+	g.wg.Go(f)
+	return nil
+}
+
+// acquireLocked is acquire for a caller that holds g.mu.
+func (g *Group) acquireLocked(src source) error {
+	limit, share := g.limit(), g.share()
+	if g.conns >= limit {
+		g.limits.connections.Add(1)
+		return errMaxConnections
+	}
+	if !g.sources.take(src, share) {
+		g.limits.connectionsPerSource.Add(1)
+		return errSourceConnections
+	}
+	g.conns++
+	return nil
+}
+
+// release counts a connection of src out.
+func (g *Group) release(src source) {
 	g.mu.Lock()
 	g.conns--
+	g.sources.give(src)
 	g.mu.Unlock()
 }
+
+// refused reports a connection from remote that acquire refused with err,
+// which is closed.
+func (g *Group) refused(remote net.Addr, err error) {
+	kind, limit := refusedLimit, g.limit()
+	if errors.Is(err, errSourceConnections) {
+		kind, limit = refusedSourceLimit, g.share()
+	}
+	g.accepts.refused(kind, remote, limit, err)
+}
+
+// LimitStats returns the connections the group refused since NewGroup;
+// the associations are its servers' (Server.LimitStats). Since v1.25.0.
+func (g *Group) LimitStats() LimitStats { return g.limits.stats() }
 
 func (g *Group) isClosed() bool {
 	g.mu.Lock()

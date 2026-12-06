@@ -34,7 +34,8 @@ func roleServer(t *testing.T, r *relay, fs *memFS) (*server.Server, string, func
 	t.Helper()
 	var mu sync.Mutex
 	var events []server.SecurityEvent
-	srv, err := server.New(server.WithMasters(7, 8, 9, 18), server.WithHandler(r), server.WithFileServer(fs),
+	// Every master connects from the loopback address: one source.
+	srv, err := server.New(server.WithMasters(7, 8, 9, 18), server.WithHandler(r), server.WithFileServer(fs), server.WithMaxConnectionsPerSource(15),
 		server.WithSecurityEvents(func(e server.SecurityEvent) { mu.Lock(); events = append(events, e); mu.Unlock() }),
 		server.WithSecureAuthentication(server.SecureAuth{
 			Users: []server.User{

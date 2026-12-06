@@ -35,7 +35,7 @@ func freezeReq(seq uint8, at app.AbsoluteTime, hs ...app.Header) *app.Fragment {
 // which replaces it. Every schedule of a request is checked before any is
 // applied.
 func TestSpecTable4_11_FreezeAtTime(t *testing.T) {
-	m := newMaster(t)
+	m := newMaster(t, WithMaxScheduledFreezesPerAssociation(MaxScheduledFreezes-1))
 	db := m.srv.Database()
 	_ = db.AddCounter(1, PointConfig{}, app.Counter{Value: 4, Flags: app.FlagOnline})
 	_ = db.AddFrozenCounter(0, PointConfig{}, app.Counter{Flags: app.FlagOnline})

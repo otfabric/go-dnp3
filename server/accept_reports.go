@@ -14,6 +14,7 @@ const (
 	acceptFailed = iota
 	refusedNotMasterIP
 	refusedLimit
+	refusedSourceLimit
 	failedAccept
 	failedRemoteAddr
 	failedClose
@@ -96,6 +97,8 @@ func (r *acceptReports) write(kind int, e logx.Entry) {
 		r.log.Warn("connection refused: address not among WithMasterIPs", "remote", e.Remote, "count", e.Count)
 	case refusedLimit:
 		r.log.Warn("connection refused: limit reached", "remote", e.Remote, "limit", e.Limit, "count", e.Count)
+	case refusedSourceLimit:
+		r.log.Warn("connection refused: limit per source reached", "remote", e.Remote, "limit", e.Limit, "count", e.Count)
 	default: // failedAccept, failedRemoteAddr, failedClose
 		r.log.Report(e.Fail)
 	}

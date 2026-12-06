@@ -136,7 +136,7 @@ func TestFreezeLimitAcrossRequests(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			<-start
-			iin := s.freezeAtTime([]app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later}),
+			iin := s.freezeAtTime(nil, []app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later}),
 				app.IndexRange(app.G20V0, uint32(i), uint32(i))})
 			if iin == 0 {
 				mu.Lock()
@@ -176,7 +176,7 @@ func TestFreezeIntervalFloor(t *testing.T) {
 		{uint32(minFreezeInterval / time.Millisecond), minFreezeInterval},
 		{60000, time.Minute},
 	} {
-		if iin := s.freezeAtTime([]app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later, Interval: tc.ms}), points}); iin != 0 {
+		if iin := s.freezeAtTime(nil, []app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later, Interval: tc.ms}), points}); iin != 0 {
 			t.Fatalf("interval %d ms: IIN %s", tc.ms, iin)
 		}
 		if got := interval(); got != tc.want {
@@ -184,7 +184,7 @@ func TestFreezeIntervalFloor(t *testing.T) {
 		}
 	}
 	// Time 0 with an interval: from the start of the hour, at the floor.
-	if iin := s.freezeAtTime([]app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Interval: 1}), points}); iin != 0 {
+	if iin := s.freezeAtTime(nil, []app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Interval: 1}), points}); iin != 0 {
 		t.Fatalf("time 0, interval 1 ms: IIN %s", iin)
 	}
 	if got := interval(); got != minFreezeInterval {

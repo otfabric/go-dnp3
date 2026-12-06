@@ -42,6 +42,12 @@ type Server struct {
 	sm    dnp3.ServerMetrics
 	// maxAssocs is the limit of WithMaxAssociations.
 	maxAssocs int
+	// connShare, assocShare and freezeShare are the shares of
+	// WithMaxConnectionsPerSource, WithMaxAssociationsPerSource and
+	// WithMaxScheduledFreezesPerAssociation; idleAge is
+	// WithAssociationIdleAge.
+	connShare, assocShare, freezeShare int
+	idleAge                            time.Duration
 	// timeSync is the synchronization state of clock.
 	timeSync syncState
 	// handles assigns file handles, unique to the outstation.
@@ -58,6 +64,18 @@ type Server struct {
 	// against WithMaxConnections from the moment they are accepted.
 	pending int
 	closed  bool
+	// connSources counts the connections reserve took a place for, by
+	// source (WithMaxConnectionsPerSource); assocSources the associations
+	// a frame made, by the source they are charged to
+	// (WithMaxAssociationsPerSource).
+	connSources, assocSources sourceCounts
+	// bound are the associations bound to each channel that has not
+	// ended (bindLocked): whether an association has a live connection.
+	bound map[*channel.Channel][]*association
+	// placeSeq numbers the associations in the order they were made.
+	placeSeq uint64
+	// limits counts what the limits refused or reclaimed (LimitStats).
+	limits limitCounts
 
 	// users are the secure authentication users (users.go); userGen
 	// numbers their credentials.
@@ -71,9 +89,17 @@ type Server struct {
 	closeCtx    context.Context
 	cancelClose context.CancelFunc
 	wg          workers.Group
-	// lane delivers the calls of the application's logger, metrics and
-	// WithSecurityEvents, off the outstation's goroutines.
-	lane *logx.Lane
+	// lane delivers the calls of the application's logger and metrics,
+	// and sec those of WithSecurityEvents, off the outstation's
+	// goroutines: each lane has its own goroutine, bound and counts, so
+	// that the security events are neither dropped for nor held behind the
+	// other calls.
+	lane, sec *logx.Lane
+	// batchMu guards batched, the refusal events that wait in sec, by
+	// kind and reason: the next refusal of the same kind and reason is
+	// counted into the one that waits (observeBatched).
+	batchMu sync.Mutex
+	batched map[batchKey]*batchedEvent
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
 	abandoned atomic.Int64
@@ -101,18 +127,39 @@ func New(opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	connShare, err := checkShare("max connections", o.connShare, o.maxConns)
+	if err != nil {
+		return nil, err
+	}
+	assocShare, err := checkShare("max associations", o.assocShare, maxAssocs)
+	if err != nil {
+		return nil, err
+	}
+	freezeShare := o.freezeShare
+	if freezeShare == 0 {
+		freezeShare = shareOf(MaxScheduledFreezes)
+	}
 	lane := logx.NewLane()
 	s := &Server{
-		opts:      o,
-		clock:     newClock(),
-		lane:      lane,
-		log:       logx.New(o.logger, "server", "outstation", o.address).On(lane),
-		freezes:   make(map[string]*scheduledFreeze),
-		assocs:    make(map[link.Address]*association),
-		channels:  make(map[*channel.Channel]struct{}),
-		listeners: make(map[net.Listener]struct{}),
-		closeCh:   make(chan struct{}),
-		maxAssocs: maxAssocs,
+		opts:         o,
+		clock:        newClock(),
+		lane:         lane,
+		sec:          logx.NewLane(),
+		batched:      make(map[batchKey]*batchedEvent),
+		log:          logx.New(o.logger, "server", "outstation", o.address).On(lane),
+		freezes:      make(map[string]*scheduledFreeze),
+		assocs:       make(map[link.Address]*association),
+		channels:     make(map[*channel.Channel]struct{}),
+		listeners:    make(map[net.Listener]struct{}),
+		closeCh:      make(chan struct{}),
+		maxAssocs:    maxAssocs,
+		connShare:    connShare,
+		assocShare:   assocShare,
+		freezeShare:  freezeShare,
+		idleAge:      o.associationIdleAge(),
+		connSources:  sourceCounts{},
+		assocSources: sourceCounts{},
+		bound:        make(map[*channel.Channel][]*association),
 	}
 	s.authHook = decision.New("Authorizer", o.decisionTimeout)
 	s.classifyHook = decision.New("SecureAuth.Classify", o.decisionTimeout)
@@ -135,7 +182,7 @@ func New(opts ...Option) (*Server, error) {
 	s.opts.metrics = logx.Metrics(o.metrics, s.log, lane)
 	s.db = newDatabase(s)
 	for _, m := range o.masters {
-		s.association(m)
+		s.configure(m)
 	}
 	return s, nil
 }
@@ -196,40 +243,6 @@ func (s *Server) associations() []*association {
 		out = append(out, a)
 	}
 	return out
-}
-
-// association returns the association of master m, creating it. It
-// returns nil once the server is closed, and when m is new and the server
-// holds WithMaxAssociations associations.
-func (s *Server) association(m link.Address) *association {
-	a, _ := s.associate(m)
-	return a
-}
-
-// errTooManyAssociations is the error a frame of a new master gets while
-// the server holds WithMaxAssociations associations.
-var errTooManyAssociations = errors.New("server: frame of a new master dropped: the outstation holds as many associations as WithMaxAssociations allows")
-
-// associate is association, which reports errTooManyAssociations for a new
-// master beyond the limit: the frame is dropped before an association, or
-// anything else, is made for it.
-func (s *Server) associate(m link.Address) (*association, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, nil
-	}
-	if a, ok := s.assocs[m]; ok {
-		return a, nil
-	}
-	if len(s.assocs) >= s.maxAssocs {
-		return nil, errTooManyAssociations
-	}
-	a := newAssociation(s, m)
-	s.assocs[m] = a
-	s.wg.Add(1)
-	go a.run()
-	return a, nil
 }
 
 // forget frees the place of an association that ended.
@@ -331,16 +344,14 @@ func (s *Server) Serve(l net.Listener) error {
 			s.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			continue
 		}
-		if !s.reserve() {
+		src := sourceOf(remote)
+		if err := s.admit(src, func() { s.serveAccepted(c, remote, src) }); err != nil {
 			_ = c.Close()
-			s.accepts.refused(refusedLimit, remote, s.opts.maxConns, errMaxConnections)
+			if errors.Is(err, dnp3.ErrClosed) {
+				return nil // accepted as Close closed the listener
+			}
+			s.refused(remote, err)
 			continue
-		}
-		if !s.spawn(func() { s.serveAccepted(c, remote) }) {
-			// Accepted as Close closed the listener.
-			s.unreserve()
-			_ = c.Close()
-			return nil
 		}
 	}
 }
@@ -350,30 +361,74 @@ var (
 	errNotMasterIP    = fmt.Errorf("%w: address not among WithMasterIPs", dnp3.ErrRefused)
 	errMaxConnections = fmt.Errorf("%w: WithMaxConnections reached", dnp3.ErrRefused)
 	errMasterRefused  = fmt.Errorf("%w: link address not among WithMasters", dnp3.ErrRefused)
+	// errSourceConnections: the source of the connection holds its share
+	// (WithMaxConnectionsPerSource).
+	errSourceConnections = fmt.Errorf("%w: WithMaxConnectionsPerSource reached", dnp3.ErrRefused)
 )
 
 // connIDs numbers the connections the servers of the process serve.
 var connIDs atomic.Uint64
 
-// reserve counts an accepted connection against WithMaxConnections before
-// its TLS handshake, and reports false when the server already holds that
-// many: the connections it serves and those still in their handshake.
-func (s *Server) reserve() bool {
+// reserve counts a connection of source src against WithMaxConnections and
+// the share of src (WithMaxConnectionsPerSource), before its TLS
+// handshake, and returns the reason it is refused: errMaxConnections when
+// the server already holds that many, the connections it serves and those
+// still in their handshake, errSourceConnections when src holds its share.
+// Each refusal is counted (LimitStats).
+func (s *Server) reserve(src source) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.channels)+s.pending >= s.opts.maxConns {
-		return false
-	}
-	s.pending++
-	return true
+	return s.reserveLocked(src)
 }
 
-// unreserve gives back the place of a connection reserve counted that will
-// not be served.
-func (s *Server) unreserve() {
+// admit is reserve for an accepted connection, and starts f, its
+// goroutine, under the same lock as spawn does: it returns dnp3.ErrClosed,
+// with nothing counted or started, once the server is closed.
+func (s *Server) admit(src source, f func()) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return dnp3.ErrClosed
+	}
+	if err := s.reserveLocked(src); err != nil {
+		return err
+	}
+	s.wg.Go(f)
+	return nil
+}
+
+// reserveLocked is reserve for a caller that holds s.mu.
+func (s *Server) reserveLocked(src source) error {
+	if len(s.channels)+s.pending >= s.opts.maxConns {
+		s.limits.connections.Add(1)
+		return errMaxConnections
+	}
+	if !s.connSources.take(src, s.connShare) {
+		s.limits.connectionsPerSource.Add(1)
+		return errSourceConnections
+	}
+	s.pending++
+	return nil
+}
+
+// unreserve gives back the place of a connection of src that reserve
+// counted that will not be served.
+func (s *Server) unreserve(src source) {
 	s.mu.Lock()
 	s.pending--
+	s.connSources.give(src)
 	s.mu.Unlock()
+}
+
+// refused reports a connection from remote that reserve refused with err,
+// which is closed: logged by the accept reports, and an
+// EventConnectionRefused.
+func (s *Server) refused(remote net.Addr, err error) {
+	kind, limit := refusedLimit, s.opts.maxConns
+	if errors.Is(err, errSourceConnections) {
+		kind, limit = refusedSourceLimit, s.connShare
+	}
+	s.accepts.refused(kind, remote, limit, err)
 }
 
 // serveAccepted runs in the goroutine of a connection that reserve
@@ -383,11 +438,11 @@ func (s *Server) unreserve() {
 // A tls.Config callback that ends the goroutine (runtime.Goexit) during
 // the handshake fails it as an error would: the connection is closed and
 // its place given back.
-func (s *Server) serveAccepted(c net.Conn, remote net.Addr) {
+func (s *Server) serveAccepted(c net.Conn, remote net.Addr, src source) {
 	handshaken := false
 	defer func() {
 		if !handshaken {
-			s.unreserve()
+			s.unreserve(src)
 			_ = c.Close()
 			s.log.Error("callback ended its goroutine during the TLS handshake: connection closed", "remote", addrString(remote))
 			s.observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: dnp3.ErrCallbackExited})
@@ -396,12 +451,12 @@ func (s *Server) serveAccepted(c net.Conn, remote net.Addr) {
 	err := handshake(s.closeCtx, s.log, c)
 	handshaken = true
 	if err != nil {
-		s.unreserve()
+		s.unreserve(src)
 		s.log.Warn("TLS handshake failed", "remote", addrString(remote), "error", err)
 		s.observe(SecurityEvent{Kind: EventHandshakeFailed, Remote: remote, Err: err})
 		return
 	}
-	_ = serveConn(c, remote, []*Server{s}, true)
+	_ = serveConn(c, remote, []*Server{s}, &src)
 }
 
 // errNoAccept is an Accept that returned neither a connection nor an error.
@@ -532,8 +587,27 @@ func (s *Server) isClosed() bool {
 // accepted elsewhere, until it ends or the server is closed. remote names
 // the peer in logs and metrics and may be nil. It returns the reason the
 // stream ended: nil after Close.
+//
+// Since v1.25.0 the stream counts against WithMaxConnections and the share
+// of its source (WithMaxConnectionsPerSource), as an accepted connection
+// does; every stream whose remote is nil or not an IP address is of one
+// source. A stream beyond either is closed at once and not served:
+// ServeConn returns an error that matches dnp3.ErrRefused, reported as an
+// EventConnectionRefused and counted (Server.LimitStats).
 func (s *Server) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error {
-	return serveConn(rw, remote, []*Server{s}, false)
+	src := sourceOf(remote)
+	if err := s.reserve(src); err != nil {
+		_ = rw.Close()
+		s.refused(remote, err)
+		return err
+	}
+	return serveConn(rw, remote, []*Server{s}, &src)
+}
+
+// serveStream serves a stream that takes no place of a source: a socket of
+// the UDP functions, a connection of DialAndServe.
+func (s *Server) serveStream(rw io.ReadWriteCloser, remote net.Addr) error {
+	return serveConn(rw, remote, []*Server{s}, nil)
 }
 
 // takes reports whether a frame to local is for the server: its own
@@ -546,9 +620,10 @@ func (s *Server) takes(local link.Address) bool {
 // distinct addresses: each takes the frames to its address, all of them
 // the broadcasts. The channel's metrics and log are the first server's.
 // With reserved, the stream is a connection that the single server's
-// reserve counted: it moves from pending to the channels in one step, so
-// that the server's count never misses it.
-func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserved bool) error {
+// reserve counted for the source *reserved: it moves from pending to the
+// channels in one step, so that the server's count never misses it, and
+// its source's place is given back when it ends.
+func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserved *source) error {
 	lead := servers[0]
 	var ch *channel.Channel
 	ch = channel.New(rw, channel.Config{
@@ -564,7 +639,7 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 				}
 				if !s.masterAllowed(master) {
 					s.log.Debug("frame from unknown master ignored", "master", master)
-					s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: remote, Master: master, Err: errMasterRefused})
+					s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: frameRemote(ch), Master: master, Err: errMasterRefused})
 					continue
 				}
 				sess := ch.Session(s.opts.address, master)
@@ -580,10 +655,13 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 	})
 	for i, s := range servers {
 		s.mu.Lock()
-		if reserved {
+		if reserved != nil {
 			s.pending--
 		}
 		if s.closed {
+			if reserved != nil {
+				s.connSources.give(*reserved)
+			}
 			s.mu.Unlock()
 			for _, o := range servers[:i] {
 				o.mu.Lock()
@@ -625,6 +703,10 @@ func serveConn(rw io.ReadWriteCloser, remote net.Addr, servers []*Server, reserv
 	for _, s := range servers {
 		s.mu.Lock()
 		delete(s.channels, ch)
+		if reserved != nil {
+			s.connSources.give(*reserved)
+		}
+		s.unbindLocked(ch, time.Now())
 		s.mu.Unlock()
 		s.log.Info("connection closed", "remote", addrString(remote), "error", err)
 		s.observe(SecurityEvent{Kind: EventConnectionClosed, Connection: ch.ID(), Remote: remote, Err: err})
@@ -658,17 +740,23 @@ func silentLimit(remote net.Addr, servers []*Server) (time.Duration, bool) {
 }
 
 // bind adds the session of master on ch and attaches it to the master's
-// association.
+// association, which a frame on ch makes when there is none: charged to
+// the source of the frame (frameRemote).
 func (s *Server) bind(ch *channel.Channel, master link.Address) *channel.Session {
-	a, err := s.associate(master)
+	remote := frameRemote(ch)
+	a, err := s.associate(master, ch, sourceOf(remote))
 	if err != nil {
 		if s.log.DebugEnabled() {
-			s.log.Debug("frame of a new master dropped: association limit reached", "master", master, "limit", s.maxAssocs)
+			limit := s.maxAssocs
+			if errors.Is(err, errSourceAssociations) {
+				limit = s.assocShare
+			}
+			s.log.Debug("frame of a new master dropped: association limit reached", "master", master, "limit", limit, "error", err)
 		}
 		if m := s.opts.metrics; m != nil {
 			m.OnDecodeError(ch.Remote(), err)
 		}
-		s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: ch.Remote(), Master: master, Err: err})
+		s.observe(SecurityEvent{Kind: EventMasterRefused, Connection: ch.ID(), Remote: remote, Master: master, Err: err})
 		return nil
 	}
 	if a == nil {
@@ -692,6 +780,7 @@ func (s *Server) bind(ch *channel.Channel, master link.Address) *channel.Session
 			a.receive(sess, frag, dest)
 		},
 	})
+	s.sessionBound(a, sess)
 	a.attach(sess)
 	return sess
 }
@@ -794,6 +883,9 @@ func (s *Server) close(serving, observing bool) error {
 	if s.lane.Close(max(time.Until(deadline), 0), observing) {
 		s.abandoned.Add(1)
 	}
+	if s.sec.Close(max(time.Until(deadline), 0), observing) {
+		s.abandoned.Add(1)
+	}
 	return nil
 }
 
@@ -826,17 +918,23 @@ func (s *Server) AbandonedRunning() int {
 	if s.lane.Left() {
 		n++
 	}
+	if s.sec.Left() {
+		n++
+	}
 	return n
 }
 
 // Observations returns what became of the calls of the logger, metrics
-// and WithSecurityEvents: they are made on a goroutine of their own, never
-// on one of the outstation's.
-func (s *Server) Observations() dnp3.Observations { return observations(s.lane) }
-
-func observations(l *logx.Lane) dnp3.Observations {
-	st := l.Stats()
-	return dnp3.Observations{Delivered: st.Delivered, Dropped: st.Dropped, Discarded: st.Discarded}
+// and WithSecurityEvents: they are made on goroutines of their own, never
+// on one of the outstation's. Since v1.25.0 the calls of
+// WithSecurityEvents have a goroutine, a bound and counts of their own
+// (the Security fields), which the totals include.
+func (s *Server) Observations() dnp3.Observations {
+	st, ss := s.lane.Stats(), s.sec.Stats()
+	return dnp3.Observations{
+		Delivered: st.Delivered + ss.Delivered, Dropped: st.Dropped + ss.Dropped, Discarded: st.Discarded + ss.Discarded,
+		SecurityDelivered: ss.Delivered, SecurityDropped: ss.Dropped, SecurityDiscarded: ss.Discarded,
+	}
 }
 
 // closeListeners closes ls, which may be the application's listeners. A

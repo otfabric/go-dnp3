@@ -27,7 +27,7 @@ func freezeAt(seq uint8, at time.Time, interval time.Duration, hs ...app.Header)
 }
 
 func TestFreezeAtTime(t *testing.T) {
-	m := newMaster(t)
+	m := newMaster(t, WithMaxScheduledFreezesPerAssociation(MaxScheduledFreezes-1))
 	db := m.srv.Database()
 	_ = db.AddCounter(0, PointConfig{}, app.Counter{Value: 1, Flags: app.FlagOnline})
 	_ = db.AddFrozenCounter(0, PointConfig{}, app.Counter{Flags: app.FlagOnline})
@@ -56,10 +56,10 @@ func TestFreezeAtTime(t *testing.T) {
 	_ = db.UpdateCounter(0, app.Counter{Value: 2, Flags: app.FlagOnline})
 	waitFrozen(2)
 
-	// At most MaxScheduledFreezes point sets have a schedule; a new one
-	// for a point set replaces its old one (Table 4-11), and Close stops
-	// them.
-	for i := range MaxScheduledFreezes - 1 {
+	// At most the association's share of MaxScheduledFreezes point sets
+	// have a schedule of its; a new one for a point set replaces its old
+	// one (Table 4-11), and Close stops them.
+	for i := range MaxScheduledFreezes - 2 {
 		m.send(freezeAt(uint8(2+i), time.Now().Add(time.Hour), 0, app.IndexRange(app.G20V0, uint32(i), uint32(i))))
 		if f := m.recvFunc(app.FuncResponse); f.IIN.Has(app.IINParameterError) {
 			t.Fatalf("schedule %d refused", i+2)

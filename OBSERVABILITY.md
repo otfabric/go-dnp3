@@ -62,8 +62,8 @@ runs only while there is something to write; `Close` waits for it, and
 after `Server.Close` or `Group.Close` nothing more is written. When the
 logger ends that goroutine (`runtime.Goexit`), the entries in hand are lost
 and the later ones are written. The security events of the connections the
-outstation refuses are handed by the accept loop to the observation
-goroutine, which waits for nothing ([Security events](#security-events)).
+outstation refuses are handed by the accept loop to the goroutine of the
+security events, which waits for nothing ([Security events](#security-events)).
 
 ### Context
 
@@ -97,7 +97,7 @@ identifiers.
 | warn | `authentication error received` | `user`, `code` |
 | warn | `objects too large for a fragment left out` | `count` |
 | warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
-| warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote` (the latest), `limit`, `count` |
+| warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: limit per source reached` (`WithMaxConnectionsPerSource`, since v1.25.0), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)); also for a stream of `ServeConn` | `remote` (the latest), `limit`, `count` |
 | warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote_addr` (the latest), `limit`, `count` |
 | warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
@@ -108,6 +108,7 @@ identifiers.
 | warn | `frame with invalid FCV bit ignored` | `frame` |
 | warn | `unauthenticated critical broadcast discarded` | `function` |
 | info | `confirmed user data while the link is not reset ignored` | |
+| info | `association ended to give its place to a new master` (`server.WithAssociationIdleAge`, since v1.25.0) | `master`, `events_dropped`, `idle_age` |
 | error | `no random challenge data`, `key status MAC` | `error` |
 | error | `response does not encode` | `fragment`, `error` |
 | error | `panic while serving a request`, `panic while receiving a fragment`, `panic while delivering` (the server's handlers and `FileServer`, or the client's `Handler` or state handler, did not return normally; the request, fragment or notification is lost; the association, client and process go on) | `panic`, `stack` |
@@ -119,7 +120,7 @@ identifiers.
 | debug | `request sent`, `request received`, `response sent`, `fragment received` | `fragment` |
 | debug | `broadcast sent` | `fragment`, `dest` |
 | debug | `response not confirmed (WithSolicitedConfirm)`, `unsolicited response not confirmed (WithUnsolicitedConfirm)` | `seq` |
-| debug | `frame of a new master dropped: association limit reached` (`server.WithMaxAssociations`) | `master`, `limit` |
+| debug | `frame of a new master dropped: association limit reached` (`server.WithMaxAssociations`, or the source's `WithMaxAssociationsPerSource` since v1.25.0) | `master`, `limit`, `error` |
 | debug | framing, transport and decode errors; ignored frames and fragments | `error`, ... |
 
 ## Metrics
@@ -148,7 +149,10 @@ what waits for at most `WithCloseTimeout`; what is left then is discarded
 and counted, and an observation goroutine still in a method is abandoned
 and counted (`Abandoned`). `(*Client).Observations()` and
 `(*Server).Observations()` return the counts (`dnp3.Observations`:
-`Delivered`, `Dropped`, `Discarded`).
+`Delivered`, `Dropped`, `Discarded`; of a server, since v1.25.0, also
+`SecurityDelivered`, `SecurityDropped` and `SecurityDiscarded`: those of
+them of `WithSecurityEvents`, which wait apart, see
+[Security events](#security-events)).
 
 `Abandoned()` of a client, a server and (since v1.24.0) a `Group` never
 decreases; `AbandonedRunning()` counts the abandoned goroutines that have
@@ -249,10 +253,11 @@ that no wrapper can hide. Each event names one stage, no later one:
 
 | Kind | Reported | Keys |
 |------|----------|------|
-| `EventConnectionRefused` | an accepted connection closed by `WithMasterIPs` or `WithMaxConnections` (`Err` says which, wraps `dnp3.ErrRefused`) | `Remote` |
+| `EventConnectionRefused` | an accepted connection, or a stream of `ServeConn` (since v1.25.0), closed by `WithMasterIPs`, `WithMaxConnections` or `WithMaxConnectionsPerSource` (`Err` says which, wraps `dnp3.ErrRefused`); `Count` the refusals it stands for | `Remote` |
 | `EventHandshakeFailed` | the TLS handshake of an accepted connection failed and the connection was closed | `Remote` |
 | `EventConnectionOpened`, `EventConnectionClosed` | the outstation starts serving a connection; the connection ended, after its stream was closed (`Err` why, nil for a close by the server) | `Connection`, `Remote` |
-| `EventMasterRefused` | a frame of a link address not among `WithMasters`, or beyond `WithMaxAssociations`, dropped: once per frame | `Connection`, `Remote`, `Master` |
+| `EventMasterRefused` | a frame of a link address not among `WithMasters`, beyond `WithMaxAssociations` with no association that may give its place, or beyond its source's `WithMaxAssociationsPerSource`, dropped (`Err` says which); `Count` the frames it stands for | `Connection`, `Remote`, `Master` |
+| `EventAssociationReclaimed` | an association a master's frame made ended to give its place to a new master: every place was taken and it had had no live connection for `WithAssociationIdleAge`. `DroppedEvents` its buffered events, dropped; its FREEZE_AT_TIME schedules ended (since v1.25.0) | `Master` |
 | `EventAuthentication` | secure authentication's verdict on a challenge reply or an aggressive mode request (`Aggressive`): `Err` nil verified, else wraps `dnp3.ErrAuthentication`. Not the request carried out | `Connection`, `Master`, `Request`, `Function`, `User` (the user the reply or request names) |
 | `EventKeyChange` | a session key change succeeded (`Err` nil) or was refused (wraps `dnp3.ErrAuthentication`) | as above, `User` the user it names |
 | `EventRoleDecision` | the role of the user secure authentication verified a request for (IEEE 1815-2012 Table 7-12) permitted it (`Err` nil) or not (wraps `server.ErrRoleRefused`): `Role`, `HasRole`, `Permissions` (what the request needs). Before the request is refused, carried out or handed to `WithAuthorizer`; not reported for a user without a role unless `SecureAuth.RequireRole` | as above |
@@ -268,13 +273,21 @@ that no wrapper can hide. Each event names one stage, no later one:
   decision and the close of its connection can be joined. They are keys,
   not metric labels.
 - **Delivery.** Every event, `EventConnectionRefused` of an accept loop
-  included, is delivered on the server's observation goroutine (see
-  [Metrics](#metrics)), in the order they happened, with the log entries: never on a channel's reader, an
-  association or a timer, so a function that blocks delays the events
-  after it, not a master. At most 1024 observations wait; one beyond is
-  dropped and counted (`Server.Observations`). `Close` waits for those that
-  wait for at most `WithCloseTimeout`; after it nothing more is delivered,
-  and what was left is counted as discarded. A panic in the function is
+  included, is delivered on a goroutine of the server's, in the order they
+  happened: never on a channel's reader, an association, an accept loop
+  or a timer, so a function that blocks delays the events after it, not a
+  master. Since v1.25.0 that goroutine is the security events' own, not
+  the one of the log entries and metrics calls ([Metrics](#metrics)), and
+  at most 1024 events wait on it apart from those: a logger or metrics
+  that does not keep up neither delays the events nor has them dropped.
+  One beyond is dropped and counted (`Server.Observations`,
+  `SecurityDropped`). `EventConnectionRefused` and `EventMasterRefused`
+  take one place per reason (`Err`): while one waits, the next refusals
+  of that reason are counted into it (`Count`, with the latest one's
+  `Connection`, `Remote` and `Master`), so refusals, however many, do not
+  take the places of the other events. `Close` waits for those that wait
+  for at most `WithCloseTimeout`; after it nothing more is delivered, and
+  what was left is counted as discarded. A panic in the function is
   logged and changes nothing; the event is a copy.
 - **Cost.** With no observer and no authorizer, a READ allocates what it
   did before (`TestDispatch_AllocationBudgetUnset` pins 9 allocations per

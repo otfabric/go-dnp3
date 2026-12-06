@@ -81,9 +81,20 @@ func (l *Lane) Add(f func()) {
 	l.add(f)
 }
 
+// TryAdd is Add, and reports whether f was queued: false when it was
+// dropped or discarded (and counted). A nil *Lane runs f at once and
+// reports true.
+func (l *Lane) TryAdd(f func()) bool {
+	if l == nil {
+		f()
+		return true
+	}
+	return l.add(f)
+}
+
 // add is Add; a nil f only has the level read (Refresh), and counts
 // nowhere.
-func (l *Lane) add(f func()) {
+func (l *Lane) add(f func()) bool {
 	l.mu.Lock()
 	switch {
 	case l.closed:
@@ -91,13 +102,13 @@ func (l *Lane) add(f func()) {
 		if f != nil {
 			l.discarded.Add(1)
 		}
-		return
+		return false
 	case len(l.queue)-l.head >= LaneDepth:
 		l.mu.Unlock()
 		if f != nil {
 			l.dropped.Add(1)
 		}
-		return
+		return false
 	}
 	l.queue = append(l.queue, f)
 	start := !l.running
@@ -109,6 +120,7 @@ func (l *Lane) add(f func()) {
 	if start {
 		go l.run()
 	}
+	return true
 }
 
 // next hands out the oldest observation, marking the goroutine as inside

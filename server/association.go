@@ -105,6 +105,10 @@ type association struct {
 	files             map[uint32]*openFile
 	pendingFileStatus []app.FileTransportStatus
 
+	// place is what the server knows of the association's places,
+	// guarded by srv.mu.
+	place placeState
+
 	// reqID numbers the requests of the association, from 1: the key of
 	// a request in SecurityEvent and Request.
 	reqID uint64

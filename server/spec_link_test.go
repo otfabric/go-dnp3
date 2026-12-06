@@ -575,7 +575,7 @@ func TestSpec13_2_3_2_3_ServerDatagrams(t *testing.T) {
 	p.linkStatus(10)
 	p.write(rls(10))
 	p.linkStatus(10)
-	s.lane.Settle()
+	s.settle()
 	if met.n.Load() != 1 {
 		t.Fatalf("%d framing errors, want 1", met.n.Load())
 	}
@@ -1099,7 +1099,8 @@ func TestSpec13_2_3_3_HeldRequestsBounded(t *testing.T) {
 // measured against that one: it is probed in turn and, the probe answered,
 // the new connection is rejected.
 func TestSpec13_2_3_3_CurrentConnectionGoneDuringProbe(t *testing.T) {
-	s := newServer(t, WithMasters(1), WithLink(Link{Timeout: 30 * time.Second}))
+	// Three connections of one source.
+	s := newServer(t, WithMasters(1), WithLink(Link{Timeout: 30 * time.Second}), WithMaxConnectionsPerSource(3))
 	addr := serveTCP(t, s)
 	old := dialRaw(t, "tcp", addr)
 	old.request(10, readIIN(1))

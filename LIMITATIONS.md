@@ -248,15 +248,28 @@ defines no coding for it.
   small limit: 2048 octets of packed binary inputs (g1v1) count some
   780 000. An application that reads more in one request raises the limit,
   or `WithMaxResponse(math.MaxInt)` removes it.
-- **Associations end when the server is closed**: the outstation keeps an
+- **Associations and their places**: the outstation keeps an
   association, with its event buffers, for every master link address it
-  has heard, until `Close`; `CloseConnections` and a lost connection keep
-  it. `server.WithMaxAssociations` (since v1.14.0) therefore counts the
-  master addresses heard since `New`: by default the number of
-  `WithMasters`, else 16. A frame of another master address beyond the
-  limit is dropped. An outstation that serves more masters names them with
-  `WithMasters`, or raises the limit; `WithMaxAssociations(65520)` removes
-  it.
+  has heard; `CloseConnections` and a lost connection keep it.
+  `server.WithMaxAssociations` (since v1.14.0) counts them: by default the
+  number of `WithMasters`, else 16. Since v1.25.0 an association that a
+  master's frame made gives its place to a new master once every place is
+  taken and it has had no live connection for `WithAssociationIdleAge`,
+  and its buffered events are dropped (counted, and reported as
+  `EventAssociationReclaimed`); while none may, a frame of another master
+  address is dropped. Each source makes at most its share of them
+  (`WithMaxAssociationsPerSource`). A master whose events must be kept
+  however long it is away is named with `WithMasters`: those associations
+  end only at `Close`. `WithMaxAssociations(65520)` removes the total
+  limit, not the share.
+- **Shares per source**: since v1.25.0 the connections and associations
+  of one IPv4 address, or one IPv6 /64, are limited to a share of the
+  total (an eighth by default), and so are the streams of `ServeConn`
+  without an IP address, which are one source. Masters behind one NAT
+  address share one share; an outstation that serves several masters
+  from one address raises `WithMaxConnectionsPerSource` and
+  `WithMaxAssociationsPerSource`, up to one below the total. No option
+  lifts the share.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

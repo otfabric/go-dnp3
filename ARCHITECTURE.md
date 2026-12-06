@@ -168,8 +168,9 @@ null unsolicited response can be sent before the master speaks.
 
 Scheduled FREEZE_AT_TIME requests are `time.AfterFunc` timers of the
 `Server`, outside the associations' goroutines: they run on the
-outstation's synchronized clock, at most `MaxScheduledFreezes` wait, and
-only `Close` stops them; one that is due when `Close` is called commits
+outstation's synchronized clock, at most `MaxScheduledFreezes` wait (each
+association and source holds a share of them, `WithMaxScheduledFreezesPerAssociation`), and
+only `Close`, or the end of their association, stops them; one that is due when `Close` is called commits
 before `Close` returns (within `WithCloseTimeout`), or not at all.
 
 The state of a master lives in its **association**, keyed by the master's

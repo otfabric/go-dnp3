@@ -262,7 +262,7 @@ func TestBatchGoexitUnlocksDatabase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv.lane.Settle()
+	srv.settle()
 	logs.mu.Lock()
 	_, logged := logs.stack["Database.Batch function"]
 	logs.mu.Unlock()

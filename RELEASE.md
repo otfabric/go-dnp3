@@ -1,5 +1,88 @@
 # go-dnp3 Releases
 
+## v1.25.0
+
+**Date:** 2026-12-06
+**Previous release:** v1.24.1
+
+The outstation gives each source a share of its places. A source is an IPv4 address, an IPv6 /64, or, for every stream without an IP address, one source of its own. Each source holds at most a share of the connections (`WithMaxConnectionsPerSource`) and makes at most a share of the associations (`WithMaxAssociationsPerSource`), an eighth of the total by default, at least 1. A connection beyond its source's share is closed at accept, before its TLS handshake, on every accept path (`Serve`, `Group.Serve`, `ServeByMasterIP`), and `ServeConn` counts its stream against both limits. An association that a master's frame made gives its place to a new master once every place is taken and it has had no live connection for `WithAssociationIdleAge` (a minute, or twice the link keep-alive interval when that is longer): the one live least recently gives it, its buffered events are dropped and counted, and `EventAssociationReclaimed` reports it. One association, and one source, holds at most 2 of the 16 FREEZE_AT_TIME schedules (`WithMaxScheduledFreezesPerAssociation`). The security events wait on a goroutine of their own, with a bound and counts of their own, and refusals of one reason are counted into the event that waits (`SecurityEvent.Count`). `LimitStats` counts what the limits refused and reclaimed.
+
+This is a minor release under engineering ADR-0021: the behaviour of v1 changes, without an option to restore the old behaviour. New exported identifiers only; see Upgrading.
+
+## Upgrading
+
+### Breaking
+
+- Each source holds at most `WithMaxConnectionsPerSource` connections of a server, 2 of the default 16 (an eighth of `WithMaxConnections`, at least 1). A connection beyond it is closed at once, before its TLS handshake, counted (`LimitStats().ConnectionsRefusedPerSource`), logged (`connection refused: limit per source reached`) and reported as `EventConnectionRefused`. This holds for `Server.Serve`, `ListenAndServe`, `Group.Serve` and `ServeByMasterIP`, whatever the connection's master address, TLS session or secure authentication. Before, one source could hold every connection up to `WithMaxConnections`. Who notices: several masters that connect from one address (behind one NAT address or gateway, or on the loopback address in tests), and a master that opens more than 2 connections at once.
+- `Server.ServeConn` and `Group.ServeConn` count their stream against `WithMaxConnections` and the share of its source, as an accepted connection does; every stream whose remote address is nil or not an IP address (a serial line, a pipe) is of one and the same source. A stream beyond either is closed at once and `ServeConn` returns an error that matches `dnp3.ErrRefused`. Before, `ServeConn` streams were not counted. Who notices: an application that serves more than 2 serial lines or pipes on one server (raise `WithMaxConnectionsPerSource`, and `WithMaxConnections` when it is reached), and one whose `ServeConn` streams and accepted connections together exceed `WithMaxConnections`.
+- Each source makes at most `WithMaxAssociationsPerSource` associations, 2 of the default 16: the frame of a new master from a source that holds its share is dropped, counted (`LimitStats().AssociationsRefusedPerSource`) and reported as `EventMasterRefused`. An association is charged to the source of the connection whose frame made it, or to the source of the datagram over `ServeUDP`, `ServeUDPTo` and `ServeUDPFixed`, until it ends. The associations of `WithMasters` are charged to no source. Before, one source could make every association up to `WithMaxAssociations`. Who notices: more than 2 master link addresses that reach the outstation from one address without `WithMasters`.
+- An association that a master's frame made no longer lasts until `Close` whatever happens. When a new master needs a place, every place is taken, and an association has had no live connection for `WithAssociationIdleAge` (over UDP: its master has not been heard for that long), the one live least recently ends and gives its place: its buffered events are dropped and counted (`EventAssociationReclaimed` with `DroppedEvents`, `LimitStats().AssociationsReclaimed` and `EventsDropped`), and its FREEZE_AT_TIME schedules end. An association with a live connection, or one live within the idle age, never gives its place; when none may, the new master's frame is dropped at once, as before. While places are free nothing changes. The idle age is a minute, or twice `Link.KeepAlive` when longer (2 minutes with the default `Link`), at most `MaxAssociationIdleAge`, 24 hours. Before, an association lasted until `Close`, with its events, and once every place was taken every new master was dropped until `Close`. Who notices: an application without `WithMasters` whose masters stay away longer than the idle age while other masters take every place, and that expects their buffered events when they return. The associations of `WithMasters` never give their place: name the masters whose events must be kept across outages with `WithMasters`.
+- One association holds at most `WithMaxScheduledFreezesPerAssociation` FREEZE_AT_TIME schedules, 2 by default, of the 16 of `MaxScheduledFreezes`, and so does one source across the associations its frames made. A request beyond either is refused with IIN2.2 (PARAMETER_ERROR), as one beyond `MaxScheduledFreezes` is. A schedule that a request of another association replaces moves to it. Before, one association could hold all 16. Who notices: a master that keeps more than 2 schedules waiting at once.
+- `WithSecurityEvents` is called on a goroutine of its own, with at most 1024 events waiting apart from the log entries and metrics calls: the order of an event and a log entry or metrics call is no longer kept. `EventConnectionRefused` and `EventMasterRefused` take one place per reason: while one waits, the next refusals of the same kind and reason are counted into it (`SecurityEvent.Count`) and it carries the latest one's `Connection`, `Remote` and `Master`. Before, they were delivered with the log entries and metrics calls, one event per refusal, and dropped with them when 1024 waited. Who notices: an application that counts refusals by counting events (sum `Count`), or that relies on the order of security events and log entries.
+
+No option restores an unshared limit: the shares are below their total whenever the total is above 1, no value of `WithAssociationIdleAge` turns the reclaim off, and none keeps an association that a master's frame made until `Close` once its place is needed. The places of a server are shared by its masters; without shares, one source can hold them all.
+
+### Migration
+
+- Several masters that connect from one address: raise the shares, up to one below the total:
+
+  ```go
+  srv, err := server.New(
+  	server.WithMaxConnections(16), server.WithMaxConnectionsPerSource(8),
+  	server.WithMaxAssociations(16), server.WithMaxAssociationsPerSource(8),
+  )
+  ```
+
+- Masters whose events must be kept however long they are away: name them with `WithMasters`. Their associations exist from `New` until `Close`, are charged to no source and never give their place. For the others, `WithAssociationIdleAge` sets how long an association without a live connection keeps its place once places are needed, up to `server.MaxAssociationIdleAge`.
+- Serial lines or pipes served with `ServeConn`: they are one source; raise `WithMaxConnectionsPerSource` (and `WithMaxConnections`) to the number served at once, and handle the error, which matches `dnp3.ErrRefused`, of a stream beyond them.
+- A master that keeps more than 2 FREEZE_AT_TIME schedules: `WithMaxScheduledFreezesPerAssociation(n)`, n below `MaxScheduledFreezes`.
+- Read what the limits did with `Server.LimitStats` and `Group.LimitStats`, and from the security events: `EventConnectionRefused` and `EventMasterRefused` (sum `Count`), `EventAssociationReclaimed` (`DroppedEvents`). `Observations` counts the security events apart (`SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded`), and among the totals.
+
+### Consumers
+
+The published modules of the otfabric organization whose go.mod requires `github.com/otfabric/go-dnp3`:
+
+- otfabric/dnp3ctl v0.17.2 (go-dnp3 v1.23.0): builds unchanged against this release; its tests pass with `-race`. Its station serves serial ports with `ServeConn` (now counted against `WithMaxConnections` and one shared source) and passes `--max-connections` to `WithMaxConnections`, whose share per source follows from it (an eighth, at least 1). A station that several masters reach from one address at once needs a per-source option of its own; it has none yet.
+- otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.23.0): builds unchanged against this release; its tests pass with `-race`. Its outstation names its master with `WithMasters` (charged to no source, never reclaimed) and reads only `EventAuthentication`, which is not batched. Not affected.
+- In this repository: the interop suite (`-tags=interop`, against the dnp3-interop reference images) passes; the e2e suites whose masters all connect from the loopback address set `WithMaxConnectionsPerSource`.
+
+## Changes
+
+### Changed
+
+- server: each source (an IPv4 address, an IPv6 /64, one for every stream without an IP address) holds a share of the connections, counted at accept before the TLS handshake on every accept path and for `ServeConn`, and of the associations, charged to the source of the connection or datagram whose frame made each.
+- server: an association that a master's frame made gives its place to a new master once every place is taken and it has had no live connection for `WithAssociationIdleAge`, least recently live first; its buffered events are dropped and counted, its source's charge and its FREEZE_AT_TIME schedules are given back. A new master for whom no place may be given is refused at once.
+- server: each association and each source holds a share of the FREEZE_AT_TIME schedules.
+- server: the security events are delivered on a goroutine of their own, bounded and counted apart; refusals are counted into the event of their reason that waits.
+
+### Added
+
+- server: `WithMaxConnectionsPerSource`, `WithMaxAssociationsPerSource`, `WithAssociationIdleAge`, `MaxAssociationIdleAge`, `WithMaxScheduledFreezesPerAssociation`, `LimitStats`, `Server.LimitStats`, `Group.LimitStats`, `EventAssociationReclaimed`, `SecurityEvent.Count`, `SecurityEvent.DroppedEvents`.
+- `dnp3.Observations`: `SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded`.
+- internal/logx: `Lane.TryAdd`.
+
+### Tests
+
+Fail on v1.24.0 (run there with the new identifiers stubbed: the options do nothing, `LimitStats` is zero, one event per refusal):
+
+- server, connections: `TestConnectionPlacesShareOfSource` (connections 3 to 16 of one source served), `TestConnectionPlacesSources` (IPv4 with and without IPv6 mapping, IPv6 /64, no address: the second connection of a source served), `TestConnectionPlacesSmallLimits` (limits 2 and 3), `TestConnectionPlacesShareOnEveryAcceptPath` (`Serve`, `Group.Serve`, `ServeByMasterIP` to a server and to a group, each plain and while a TLS handshake is pending: the connection beyond the share not closed at once), `TestGroupServeConnShare`, `TestSourceSharesAfterSecureAuthentication` (the share holds for masters that secure authentication verified).
+- server, associations: `TestAssociationPlacesShareOfSource` (masters 3 and 4 of one source served), `TestGroupAssociationShareIsPerServer`, `TestDatagramAssociationsShareAndReclaim` (`ServeUDP`), `TestAssociationReclaimNotBeforeIdleAge` (a source that keeps reconnecting does not end an association younger than the idle age; a place is given after it), `TestAssociationReclaimLeastRecentlyLive`, `TestAssociationReclaimDropsEventsAndSchedules` (the new master not served; dropped events counted).
+- server, FREEZE_AT_TIME: `TestFreezeSchedulesShare` (a third schedule of one association accepted), `TestFreezeSchedulesShareWithMasters`.
+- server, security events: `TestSecurityEventsAdmittedPastOrdinaryObservations` (an event not delivered while the metrics are blocked), `TestSecurityLaneBoundedAndCountedApart`, `TestRefusalEventsBatchedByReason` (one event per refusal).
+- server, options: `TestShareOptions`, `TestAssociationIdleAgeOption`, `TestSourceOf`.
+
+Pass on v1.24.0 as well, and keep what it did: `TestAssociationsOfWithMastersNeverReclaimed` (the associations of `WithMasters` keep their place and their events; no association ever gave its place before), `TestAssociationsKeptWhilePlacesFree` (while places are free, an association whose master left long ago keeps its place and its events).
+
+Changed: the tests and e2e suites whose masters share one source (the loopback address, a pipe) set `WithMaxConnectionsPerSource`, `WithMaxAssociationsPerSource` or distinct sources; the FREEZE_AT_TIME tests that hold many schedules set `WithMaxScheduledFreezesPerAssociation(15)`; the accept-loop refusal tests sum `SecurityEvent.Count`.
+
+### Docs
+
+- `WithMaxConnections`, `WithMaxAssociations`, `MaxScheduledFreezes`, `ServeConn`, `Group.ServeConn`, `ServeUDP`, `WithSecurityEvents`, `EventConnectionRefused`, `EventMasterRefused`: the shares and the reclaim.
+- API.md, ARCHITECTURE.md, ERRORS.md, LIMITATIONS.md, OBSERVABILITY.md, SECURITY.md, TESTING.md, docs/api.
+- SECURITY.md: 1.25.x and 1.24.x are the supported versions.
+
+---
+
 ## v1.24.1
 
 **Date:** 2026-12-06

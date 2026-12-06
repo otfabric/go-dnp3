@@ -29,8 +29,8 @@ type Route struct {
 // master, is a listener for each Server or Group.
 //
 // The targets serve the connections as their own Serve does, with their
-// TLS handshake, WithMaxConnections and WithMasterIPs; give l a listener
-// of tls.NewListener for TLS. Closing a target closes its connections;
+// TLS handshake, WithMaxConnections, WithMaxConnectionsPerSource and
+// WithMasterIPs; give l a listener of tls.NewListener for TLS. Closing a target closes its connections;
 // closing l stops the accepting. ServeByMasterIP returns the error that
 // stopped l, wrapping net.ErrClosed after l.Close.
 //
@@ -114,15 +114,14 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 			_ = c.Close()
 			s.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 			return
-		case !s.reserve():
-			_ = c.Close()
-			s.accepts.refused(refusedLimit, remote, s.opts.maxConns, errMaxConnections)
-			return
 		}
 		// The goroutine is one Close waits for, as Serve's are.
-		if !s.spawn(func() { s.serveAccepted(c, remote) }) {
-			s.unreserve()
+		src := sourceOf(remote)
+		if err := s.admit(src, func() { s.serveAccepted(c, remote, src) }); err != nil {
 			_ = c.Close()
+			if !errors.Is(err, dnp3.ErrClosed) {
+				s.refused(remote, err)
+			}
 		}
 		return
 	}
@@ -135,13 +134,12 @@ func (r Route) serve(c net.Conn, remote net.Addr) {
 		_ = c.Close()
 		g.accepts.refused(refusedNotMasterIP, remote, 0, errNotMasterIP)
 		return
-	case !g.acquire():
-		_ = c.Close()
-		g.accepts.refused(refusedLimit, remote, g.limit(), errMaxConnections)
-		return
 	}
-	if !g.spawn(func() { g.serveAccepted(c, remote, g.handshake) }) {
-		g.release()
+	src := sourceOf(remote)
+	if err := g.admit(src, func() { g.serveAccepted(c, remote, src, g.handshake) }); err != nil {
 		_ = c.Close()
+		if !errors.Is(err, dnp3.ErrClosed) {
+			g.refused(remote, err)
+		}
 	}
 }
