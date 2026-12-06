@@ -178,18 +178,13 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 		go func() {
 			defer detached.Done()
 			conn, err := logx.Call(log, "net.Listener.Accept", a.l.Accept)
-			// A client already closed takes nothing, even with an attempt
-			// waiting.
+			// An attempt of a client that is closing may still take the
+			// connection; the client closes it then.
 			select {
+			case p.ch <- accepted{conn, err}:
+				return
 			case <-closed:
 			case <-p.gone:
-			default:
-				select {
-				case p.ch <- accepted{conn, err}:
-					return
-				case <-closed:
-				case <-p.gone:
-				}
 			}
 			a.abandon(p)
 			if conn != nil {
