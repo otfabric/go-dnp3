@@ -127,8 +127,9 @@ func (u *udpConn) Write(b []byte) (int, error) {
 // attempt, which takes the connection it returns. The pending Accept ends
 // when l is closed: Client.Close does not wait for it, and counts its
 // goroutine as abandoned (Client.Abandoned, Client.AbandonedRunning until
-// the application closes l); a connection it returns after Close is
-// closed.
+// the application closes l); a connection it returns after Close, or
+// returned before Close with no attempt to take it, is closed, whatever
+// ended the client's last attempt.
 //
 //	l, _ := net.Listen("tcp", ":20000")
 //	c, err := client.New("outstation", client.WithStream(client.Accept(l)))
@@ -145,12 +146,14 @@ type acceptor struct {
 	pending *pendingAccept
 }
 
-// pendingAccept is one Accept on the listener. Its goroutine sends the
-// outcome on ch, or closes the connection once the client that waits for
-// it is closed (abandoned, under the acceptor's mu).
+// pendingAccept is one Accept on the listener. Its goroutine holds the
+// outcome until an attempt takes it on ch, or closes the connection once
+// no attempt will: the client that counts the goroutine is closed, or an
+// attempt saw the close (gone).
 type pendingAccept struct {
-	ch        chan accepted
-	abandoned bool
+	ch   chan accepted
+	gone chan struct{}
+	once sync.Once
 }
 
 type accepted struct {
@@ -162,27 +165,34 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 	a.mu.Lock()
 	p := a.pending
 	if p == nil {
-		p = &pendingAccept{ch: make(chan accepted, 1)}
+		p = &pendingAccept{ch: make(chan accepted), gone: make(chan struct{})}
 		a.pending = p
 		// An Accept that does not return normally is an Accept error,
 		// logged through the client's logger. Its goroutine counts in the
-		// client's (workers.Detached): Close counts it as abandoned.
+		// client's (workers.Detached): Close counts it as abandoned, and
+		// closes closed.
 		log := logx.FromContext(ctx)
 		detached := workers.FromContext(ctx)
+		closed := detached.Closed()
 		detached.Start()
 		go func() {
 			defer detached.Done()
 			conn, err := logx.Call(log, "net.Listener.Accept", a.l.Accept)
-			// Under mu, so that the outcome is either sent before a Close
-			// abandons p, which takes it, or seen abandoned here (ch has
-			// room for it: the send does not block).
-			a.mu.Lock()
-			drop := p.abandoned
-			if !drop {
-				p.ch <- accepted{conn, err}
+			// A client already closed takes nothing, even with an attempt
+			// waiting.
+			select {
+			case <-closed:
+			case <-p.gone:
+			default:
+				select {
+				case p.ch <- accepted{conn, err}:
+					return
+				case <-closed:
+				case <-p.gone:
+				}
 			}
-			a.mu.Unlock()
-			if drop && conn != nil {
+			a.abandon(p)
+			if conn != nil {
 				_ = conn.Close()
 			}
 		}()
@@ -199,22 +209,17 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 		if errors.Is(context.Cause(ctx), dnp3.ErrClosed) {
 			// The client is closed: no attempt follows, and the connection
 			// the pending Accept takes is closed rather than kept.
-			a.mu.Lock()
-			if a.pending == p {
-				a.pending = nil
-			}
-			p.abandoned = true
-			a.mu.Unlock()
-			select {
-			case r := <-p.ch:
-				if r.conn != nil {
-					_ = r.conn.Close()
-				}
-			default:
-			}
+			a.abandon(p)
 		}
 		return nil, nil, ctx.Err()
 	}
+}
+
+// abandon forgets the Accept p and tells its goroutine that no attempt
+// takes its outcome.
+func (a *acceptor) abandon(p *pendingAccept) {
+	a.done(p)
+	p.once.Do(func() { close(p.gone) })
 }
 
 // done forgets the Accept p, so that the next attempt starts another.
