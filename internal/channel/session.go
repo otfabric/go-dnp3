@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,10 +97,13 @@ type Session struct {
 	lastRx atomic.Int64
 	// heard is when the last frame addressed to this station, not a
 	// broadcast, came from the peer (UnixNano); 0 before the first.
-	heard   atomic.Int64
-	queue   chan delivery
-	removed chan struct{}
-	rmOnce  sync.Once
+	heard atomic.Int64
+	// heardFrom is, on a datagram channel, when (since epoch, monotonic)
+	// and from which sender the last such frame came; nil before the first.
+	heardFrom atomic.Pointer[heardMark]
+	queue     chan delivery
+	removed   chan struct{}
+	rmOnce    sync.Once
 }
 
 type delivery struct {
@@ -145,6 +149,32 @@ func (s *Session) Heard() time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, n)
+}
+
+// epoch is the origin of heardMark's time: a reading of the monotonic
+// clock, so that a step of the wall clock moves no HeardFrom.
+var epoch = time.Now()
+
+// heardMark is when, and from which datagram sender, a frame was heard.
+type heardMark struct {
+	at   time.Duration // since epoch
+	from net.Addr
+}
+
+// HeardFrom returns when the last frame addressed to this station came from
+// the peer (as Heard, but with a reading of the monotonic clock), and the
+// address it came from: on a datagram channel the datagram's sender, else
+// the channel's remote. It is the zero time and a nil address before the
+// first such frame on a datagram channel.
+func (s *Session) HeardFrom() (time.Time, net.Addr) {
+	if !s.ch.datagram {
+		return s.Heard(), s.ch.cfg.Remote
+	}
+	m := s.heardFrom.Load()
+	if m == nil {
+		return time.Time{}, nil
+	}
+	return epoch.Add(m.at), m.from
 }
 
 // Remove stops the session's goroutines; frames for its address pair are
@@ -484,6 +514,9 @@ func (s *Session) handleFrame(f link.Frame) {
 	broadcast := f.Dest.Broadcast()
 	if !broadcast {
 		s.heard.Store(now)
+		if s.ch.datagram {
+			s.heardFrom.Store(&heardMark{at: time.Since(epoch), from: s.ch.Peer()})
+		}
 	}
 	if broadcast && s.cfg.Master {
 		log.Debug("broadcast frame to a master ignored", "frame", logx.Frame(&f))

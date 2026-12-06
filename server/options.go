@@ -345,17 +345,20 @@ const MaxAssociationIdleAge = 24 * time.Hour
 // minAssociationIdleAge is the shortest default of WithAssociationIdleAge.
 const minAssociationIdleAge = time.Minute
 
+// MinAssociationIdleAge is the shortest WithAssociationIdleAge takes.
+const MinAssociationIdleAge = time.Second
+
 // WithAssociationIdleAge sets how long an association that a master's
 // frame made (without WithMasters) must have been without a live
 // connection before its place may be given to a new master (see
-// WithMaxAssociations). d must be positive and at most
-// MaxAssociationIdleAge. The default is a minute or twice the link's
+// WithMaxAssociations). d must be at least MinAssociationIdleAge (a
+// second) and at most MaxAssociationIdleAge. The default is a minute or twice the link's
 // keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled),
 // whichever is longer: two minutes with the default Link. Since v1.25.0.
 func WithAssociationIdleAge(d time.Duration) Option {
 	return func(o *options) error {
-		if d <= 0 || d > MaxAssociationIdleAge {
-			return invalidOption("association idle age %v not positive or above %v", d, MaxAssociationIdleAge)
+		if d < MinAssociationIdleAge || d > MaxAssociationIdleAge {
+			return invalidOption("association idle age %v below %v or above %v", d, MinAssociationIdleAge, MaxAssociationIdleAge)
 		}
 		o.idleAge = d
 		return nil

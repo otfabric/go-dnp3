@@ -269,7 +269,11 @@ defines no coding for it.
   address share one share; an outstation that serves several masters
   from one address raises `WithMaxConnectionsPerSource` and
   `WithMaxAssociationsPerSource`, up to one below the total. No option
-  lifts the share.
+  lifts the share. Over UDP the source of a datagram is its sender
+  address, which UDP does not authenticate: a sender that can forge it
+  is charged to the source it names. Where that matters, serve the
+  masters over TCP or TLS, or limit the senders (`WithMasterIPs`,
+  `ServeUDPFixed`) and filter forged addresses in the network.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

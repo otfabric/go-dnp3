@@ -294,7 +294,7 @@ func TestAssociationIdleAgeOption(t *testing.T) {
 		}
 		_ = srv.Close()
 	}
-	for _, d := range []time.Duration{0, -time.Second, MaxAssociationIdleAge + 1} {
+	for _, d := range []time.Duration{0, -time.Second, MinAssociationIdleAge - 1, MaxAssociationIdleAge + 1} {
 		if _, err := New(WithAssociationIdleAge(d)); !errors.Is(err, dnp3.ErrInvalidOption) {
 			t.Errorf("WithAssociationIdleAge(%v): %v", d, err)
 		}
@@ -416,6 +416,7 @@ func TestConnectionPlacesSmallLimits(t *testing.T) {
 		total, share int
 		opts         []Option
 	}{
+		{1, 1, nil},
 		{2, 1, nil},
 		{3, 1, nil},
 		{3, 2, []Option{WithMaxConnectionsPerSource(2)}},
@@ -449,8 +450,14 @@ func TestConnectionPlacesSmallLimits(t *testing.T) {
 			if err := <-others[len(others)-1].served; !errors.Is(err, errMaxConnections) {
 				t.Errorf("beyond the total: %v", err)
 			}
-			if st := srv.LimitStats(); st.ConnectionsRefused != 1 || st.ConnectionsRefusedPerSource != 1 {
-				t.Errorf("LimitStats %+v", st)
+			// With one place, the total is taken before the share counts:
+			// both refusals are of the total.
+			wantTotal, wantShare := uint64(1), uint64(1)
+			if tc.total == 1 {
+				wantTotal, wantShare = 2, 0
+			}
+			if st := srv.LimitStats(); st.ConnectionsRefused != wantTotal || st.ConnectionsRefusedPerSource != wantShare {
+				t.Errorf("total %d: LimitStats %+v", tc.total, st)
 			}
 		})
 	}
@@ -889,7 +896,7 @@ func TestAssociationsOfWithMastersNeverReclaimed(t *testing.T) {
 		// Frames of other masters are refused before an association place
 		// is sought; were one sought, none of these would give its place.
 		srv.mu.Lock()
-		v := srv.reclaimable(time.Now())
+		v := srv.reclaimable(time.Now(), nil)
 		srv.mu.Unlock()
 		if v != nil {
 			t.Fatalf("the association of master %d of WithMasters may give its place", v.master)
