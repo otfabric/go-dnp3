@@ -32,14 +32,14 @@ const (
 // the Server's or Group's WaitGroup counts; entries of one kind are
 // combined while it is busy: the next carries the latest remote address
 // and count, the number since the last entry of its kind. Security events
-// are handed to the observation goroutine of the server (Server.observe),
-// which calls no application code and never waits: they are delivered as
-// every other observation, in the order of the refusals, and one beyond
-// the bound of the observation goroutine is dropped and counted in
+// are handed to the goroutine of the security events (Server.observe),
+// which calls no application code here and never waits: refusals of one
+// reason are counted into the event that waits (SecurityEvent.Count), and
+// one beyond the bound of that goroutine is dropped and counted in
 // Server.Observations. A nil *acceptReports reports nothing.
 type acceptReports struct {
 	log *logx.Logger
-	// observe hands a security event to the observation goroutine; nil
+	// observe hands a security event to the security events' goroutine; nil
 	// without WithSecurityEvents.
 	observe func(SecurityEvent)
 	q       *logx.Queue

@@ -75,6 +75,10 @@ type Server struct {
 	// may give its place: a scan of every association found none, and
 	// each change that may make one idle sooner lowers it (mayIdleAt).
 	reclaimAfter time.Time
+	// sourceReclaimAfter is reclaimAfter for the associations of one
+	// source: set by a scan of them that found none, lowered by
+	// mayIdleAt for their source, forgotten when the source has none.
+	sourceReclaimAfter map[source]time.Time
 	// placeVisits counts the associations reclaimable visited, which a
 	// test bounds.
 	placeVisits int
@@ -150,26 +154,27 @@ func New(opts ...Option) (*Server, error) {
 	}
 	lane := logx.NewLane()
 	s := &Server{
-		opts:         o,
-		clock:        newClock(),
-		lane:         lane,
-		sec:          logx.NewLane(),
-		batched:      make(map[batchKey]*batchedEvent),
-		log:          logx.New(o.logger, "server", "outstation", o.address).On(lane),
-		freezes:      make(map[string]*scheduledFreeze),
-		assocs:       make(map[link.Address]*association),
-		channels:     make(map[*channel.Channel]struct{}),
-		listeners:    make(map[net.Listener]struct{}),
-		closeCh:      make(chan struct{}),
-		maxAssocs:    maxAssocs,
-		connShare:    connShare,
-		assocShare:   assocShare,
-		freezeShare:  freezeShare,
-		idleAge:      o.associationIdleAge(),
-		connSources:  sourceCounts{},
-		assocSources: sourceCounts{},
-		chargedBy:    map[source]map[*association]struct{}{},
-		bound:        make(map[*channel.Channel][]*association),
+		opts:               o,
+		clock:              newClock(),
+		lane:               lane,
+		sec:                logx.NewLane(),
+		batched:            make(map[batchKey]*batchedEvent),
+		log:                logx.New(o.logger, "server", "outstation", o.address).On(lane),
+		freezes:            make(map[string]*scheduledFreeze),
+		assocs:             make(map[link.Address]*association),
+		channels:           make(map[*channel.Channel]struct{}),
+		listeners:          make(map[net.Listener]struct{}),
+		closeCh:            make(chan struct{}),
+		maxAssocs:          maxAssocs,
+		connShare:          connShare,
+		assocShare:         assocShare,
+		freezeShare:        freezeShare,
+		idleAge:            o.associationIdleAge(),
+		connSources:        sourceCounts{},
+		assocSources:       sourceCounts{},
+		chargedBy:          map[source]map[*association]struct{}{},
+		sourceReclaimAfter: map[source]time.Time{},
+		bound:              make(map[*channel.Channel][]*association),
 	}
 	s.authHook = decision.New("Authorizer", o.decisionTimeout)
 	s.classifyHook = decision.New("SecureAuth.Classify", o.decisionTimeout)
@@ -831,8 +836,10 @@ func (s *Server) CloseConnections() {
 // the server is left, and counts that one as abandoned (it is its
 // caller's, or one it left because the caller is a Handler of another
 // server). Called from the logger, metrics or WithSecurityEvents, it does
-// not wait for the goroutine that calls them while one is in progress, and
-// counts it as abandoned likewise.
+// not wait for the goroutine that calls them while one is in progress, nor
+// (since v1.25.0, when WithSecurityEvents has a goroutine of its own) for a
+// call in progress on the other of the two, and counts each as abandoned
+// likewise.
 func (s *Server) Close() error {
 	return s.close(appframe.InServe(), appframe.InObserve())
 }

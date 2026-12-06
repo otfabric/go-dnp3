@@ -332,9 +332,10 @@ func TestSourceGivenRoomByFollowKeepsItsOther(t *testing.T) {
 
 // TestRefusedMasterCostBounded: the frame of a new master from a source
 // at its share whose associations are all live visits only that source's
-// associations, a bounded number of times; one refused because every place
-// is taken and none may be given visits every association once, and the
-// next such frame none, until a change may make one idle.
+// associations, a bounded number of times, and the next such frame none;
+// one refused because every place is taken and none may be given visits
+// every association once, and the next such frame none, until a change may
+// make one idle.
 func TestRefusedMasterCostBounded(t *testing.T) {
 	srv, err := New(WithMaxAssociations(4096))
 	if err != nil {
@@ -370,6 +371,13 @@ func TestRefusedMasterCostBounded(t *testing.T) {
 		}
 	}); n > maxPlacePasses*srv.assocShare {
 		t.Fatalf("a master refused per source visited %d associations, want at most %d", n, maxPlacePasses*srv.assocShare)
+	}
+	if n := visits(func() {
+		if _, err := srv.associate(m+4, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
+			t.Fatalf("associate: %v, want refused per source", err)
+		}
+	}); n != 0 {
+		t.Fatalf("the next master refused per source visited %d associations, want none", n)
 	}
 	other := from(last + 1)
 	if n := visits(func() {
@@ -463,6 +471,57 @@ func TestDatagramFollowsAnyRecentSourceWithRoom(t *testing.T) {
 			if m == 1 {
 				t.Fatal("master 1 gave its place 10 s after it polled from a source with room")
 			}
+		}
+	})
+}
+
+// TestReclaimCacheClearedWhenConnectionEnds: once a new master was refused
+// because every place was taken by a live connection, the end of one of
+// them lets the next new master have its place after the idle age.
+func TestReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(3))
+		var peers []*placePeer
+		for i := range 3 {
+			peers = append(peers, connect(t, srv, tcpFrom(fmt.Sprintf("192.0.2.%d", 1+i), 1), link.Address(1+i)))
+		}
+		if p := connect(t, srv, tcpFrom("198.51.100.1", 1), 9); p.answered(9) != 0 {
+			t.Fatal("a master served beyond every place while all are live")
+		}
+		peers[1].hangUp()
+		time.Sleep(srv.idleAge + time.Second)
+		if p := connect(t, srv, tcpFrom("198.51.100.2", 1), 10); p.answered(10) == 0 {
+			t.Fatalf("no place given after a connection ended and the idle age passed; reclaimed %v", reclaimedMasters(srv, r))
+		}
+		if got := reclaimedMasters(srv, r); len(got) != 1 || got[0] != 2 {
+			t.Fatalf("reclaimed %v, want master 2", got)
+		}
+	})
+}
+
+// TestSourceReclaimCacheClearedWhenConnectionEnds: the same for a source
+// at its share: once one of its new masters was refused, the end of one of
+// its connections lets its next new master have that place after the idle
+// age.
+func TestSourceReclaimCacheClearedWhenConnectionEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r) // 16 places, a share of 2
+		a := connect(t, srv, tcpFrom("192.0.2.1", 1), 1)
+		b := connect(t, srv, tcpFrom("192.0.2.1", 2), 2)
+		b.request(3, 1) // on a live connection: the source's connection share is taken
+		synctest.Wait()
+		if b.answered(3) != 0 || r.count(errSourceAssociations) != 1 {
+			t.Fatal("a master served beyond the source's share while its associations are live")
+		}
+		a.hangUp()
+		time.Sleep(srv.idleAge + time.Second)
+		if p := connect(t, srv, tcpFrom("192.0.2.1", 4), 4); p.answered(4) == 0 {
+			t.Fatalf("the source's new master refused after its connection ended and the idle age passed; reclaimed %v", reclaimedMasters(srv, r))
+		}
+		if got := reclaimedMasters(srv, r); len(got) != 1 || got[0] != 1 {
+			t.Fatalf("reclaimed %v, want master 1", got)
 		}
 	})
 }

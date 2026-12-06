@@ -491,6 +491,12 @@ type batchedEvent struct {
 // however many, take one place of the lane per reason. A refusal the lane
 // drops is counted as dropped there (Observations.SecurityDropped).
 func (s *Server) observeBatched(f func(SecurityEvent), e SecurityEvent) {
+	if s.sec == nil {
+		// No lane to batch on: TryAdd would call f here, under batchMu.
+		e.Count = 1
+		_ = logx.Run(s.log, "WithSecurityEvents", func() { f(e) })
+		return
+	}
 	k := batchKey{kind: e.Kind}
 	if e.Err != nil {
 		k.reason = e.Err.Error()

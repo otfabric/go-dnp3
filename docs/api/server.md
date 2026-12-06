@@ -1699,6 +1699,10 @@ type Server struct {
 	// may give its place: a scan of every association found none, and
 	// each change that may make one idle sooner lowers it (mayIdleAt).
 
+	// sourceReclaimAfter is reclaimAfter for the associations of one
+	// source: set by a scan of them that found none, lowered by
+	// mayIdleAt for their source, forgotten when the source has none.
+
 	// placeVisits counts the associations reclaimable visited, which a
 	// test bounds.
 
@@ -1782,7 +1786,7 @@ func (s *Server) Close() error
 
 Close stops the listeners, closes every connection, ends the TLS handshakes in progress and stops the associations. It waits for their goroutines to end, and for the calls of the logger, metrics and WithSecurityEvents that wait to be made, for at most the time of WithCloseTimeout. The application's code that Close calls, the Close of the listeners and of the streams given to ServeConn, runs on goroutines of their own, which Close waits for within the same bound. A goroutine still in the application's code then, a [Handler](#type-handler) method, a decision hook, a listener's or stream's Close, a tls.Config callback or one of those calls, is abandoned: Close returns without it, it ends when that code returns, and it serves nothing more. Abandoned counts them, and AbandonedRunning those that have not ended yet; the calls not made are counted as discarded (Observations).
 
-Called from a Handler method or a decision hook, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the server is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another server). Called from the logger, metrics or WithSecurityEvents, it does not wait for the goroutine that calls them while one is in progress, and counts it as abandoned likewise.
+Called from a Handler method or a decision hook, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the server is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another server). Called from the logger, metrics or WithSecurityEvents, it does not wait for the goroutine that calls them while one is in progress, nor (since v1.25.0, when WithSecurityEvents has a goroutine of its own) for a call in progress on the other of the two, and counts each as abandoned likewise.
 
 #### func (Server) CloseConnections
 

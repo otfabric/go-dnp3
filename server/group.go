@@ -303,7 +303,7 @@ func (g *Group) acquireLocked(src source) error {
 			}
 			g.sources.give(src)
 			g.limits.connectionsPerSource.Add(1)
-			return errSourceConnections
+			return &limitError{err: errSourceConnections, limit: s.connShare}
 		}
 	}
 	g.conns++
@@ -323,12 +323,26 @@ func (g *Group) release(src source) {
 	g.mu.Unlock()
 }
 
+// limitError is a refusal by a limit other than the group's own: limit
+// is the one reached.
+type limitError struct {
+	err   error
+	limit int
+}
+
+func (e *limitError) Error() string { return e.err.Error() }
+func (e *limitError) Unwrap() error { return e.err }
+
 // refused reports a connection from remote that acquire refused with err,
 // which is closed.
 func (g *Group) refused(remote net.Addr, err error) {
 	kind, limit := refusedLimit, g.limit()
 	if errors.Is(err, errSourceConnections) {
 		kind, limit = refusedSourceLimit, g.share()
+	}
+	var le *limitError
+	if errors.As(err, &le) {
+		limit = le.limit // a member server's own share
 	}
 	g.accepts.refused(kind, remote, limit, err)
 }
