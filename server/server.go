@@ -69,6 +69,8 @@ type Server struct {
 	// a frame made, by the source they are charged to
 	// (WithMaxAssociationsPerSource).
 	connSources, assocSources sourceCounts
+	// placeScans counts the scans of reclaimable, which a test bounds.
+	placeScans int
 	// bound are the associations bound to each channel that has not
 	// ended (bindLocked): whether an association has a live connection.
 	bound map[*channel.Channel][]*association

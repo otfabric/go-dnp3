@@ -283,7 +283,11 @@ defines no coding for it.
   master's own source has room for it and for its FREEZE_AT_TIME
   schedules (`WithMaxScheduledFreezesPerAssociation`): schedules added
   meanwhile can keep it where it is, and it then gives its place once that
-  source is idle, also while its master polls.
+  source is idle, also while its master polls. Over UDP an association
+  remembers the 16 other sources its master was heard from most recently:
+  with `WithMaxAssociationsPerSource` below a sixteenth of the total, a
+  party that fills the shares of 16 sources and names the master from each
+  after its polls can keep the charge from following it.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

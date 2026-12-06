@@ -11,6 +11,7 @@ import (
 
 	dnp3 "github.com/otfabric/go-dnp3"
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/channel"
 	"github.com/otfabric/go-dnp3/link"
 )
 
@@ -325,6 +326,80 @@ func TestSourceGivenRoomByFollowKeepsItsOther(t *testing.T) {
 		}
 		if got := reclaimedMasters(srv, r); len(got) != 0 {
 			t.Fatalf("reclaimed %v; the follow gave the source room", got)
+		}
+	})
+}
+
+// TestRefusedMasterScansBounded: the frame of a new master from a source
+// at its share whose associations are all live is refused after at most
+// maxPlacePasses scans of the associations, whatever their number.
+func TestRefusedMasterScansBounded(t *testing.T) {
+	srv, err := New(WithMaxAssociations(4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	from := func(i int) source {
+		return sourceOf(tcpFrom(fmt.Sprintf("10.0.%d.%d", i>>8, i&0xff), 1))
+	}
+	m := link.Address(0)
+	for src := 0; len(srv.assocs) < 4096; src++ {
+		for k := 0; k < srv.assocShare && len(srv.assocs) < 4096; k++ {
+			if _, err := srv.associate(m, channel.New(nopStream{}, channel.Config{}), from(src)); err != nil {
+				t.Fatal(err)
+			}
+			m++
+		}
+	}
+	srv.mu.Lock()
+	srv.placeScans = 0
+	srv.mu.Unlock()
+	if _, err := srv.associate(m+1, channel.New(nopStream{}, channel.Config{}), from(0)); !errors.Is(err, errSourceAssociations) {
+		t.Fatalf("associate: %v, want refused per source", err)
+	}
+	srv.mu.Lock()
+	n := srv.placeScans
+	srv.mu.Unlock()
+	if n > maxPlacePasses {
+		t.Fatalf("%d scans of the associations for one refused master, want at most %d", n, maxPlacePasses)
+	}
+}
+
+// TestDatagramFollowsAnyRecentSourceWithRoom: over UDP, a sender that names
+// a master after each of its polls does not keep its charge from following
+// the master to the source it polls from: every recent source with room is
+// tried, not only the last one heard.
+func TestDatagramFollowsAnyRecentSourceWithRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(4), WithMaxAssociationsPerSource(2))
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		c, y := udpAt("192.0.2.1", 40000), udpAt("198.51.100.1", 40000)
+		z, w := udpAt("203.0.113.1", 40000), udpAt("203.0.113.200", 40000)
+		if !datagramPoll(t, pc, c, 1, 1) {
+			t.Fatal("master 1 not served")
+		}
+		start := time.Now()
+		seq := uint8(2)
+		for time.Since(start) < srv.idleAge-10*time.Second {
+			time.Sleep(10 * time.Second)
+			if !datagramPoll(t, pc, y, 1, seq) {
+				t.Fatal("master 1 not served from its new address")
+			}
+			datagramPoll(t, pc, z, 1, seq) // z names master 1 after each poll
+			seq++
+		}
+		time.Sleep(5 * time.Second)
+		datagramPoll(t, pc, z, 50, 1) // z fills its share
+		datagramPoll(t, pc, z, 51, 1)
+		time.Sleep(5 * time.Second) // idle by c for the idle age; polled from y 10 s ago
+		datagramPoll(t, pc, w, 52, 1)
+		datagramPoll(t, pc, w, 53, 1)
+		for _, m := range reclaimedMasters(srv, r) {
+			if m == 1 {
+				t.Fatal("master 1 gave its place 10 s after it polled from a source with room")
+			}
 		}
 	})
 }
