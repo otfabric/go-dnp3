@@ -36,8 +36,8 @@ func TestAssociationsNotKeptLiveByAnotherSource(t *testing.T) {
 			pin.request(1+m, 1)
 			synctest.Wait()
 		}
-		if n := srv.chargedTo("203.0.113.66"); n != 1 {
-			t.Fatalf("the naming connection's source is charged %d associations, want its share 1", n)
+		if n := srv.chargedTo("203.0.113.66"); n != 0 {
+			t.Fatalf("binding moved %d charges to the naming connection's source, want 0", n)
 		}
 		time.Sleep(srv.idleAge)
 		for i := range 3 {
@@ -49,6 +49,11 @@ func TestAssociationsNotKeptLiveByAnotherSource(t *testing.T) {
 		if st := srv.LimitStats(); st.AssociationsReclaimed != 3 || st.AssociationsRefused != 0 {
 			t.Fatalf("LimitStats %+v, want 3 reclaimed", st)
 		}
+		// Once idle by their own sources, one of them followed the naming
+		// connection, which has room for one: its share.
+		if n := srv.chargedTo("203.0.113.66"); n != 1 {
+			t.Fatalf("the naming connection's source is charged %d associations, want its share 1", n)
+		}
 		// The association the naming connection is charged with stays: it
 		// has a live connection of its source.
 		if p := connect(t, srv, tcpFrom("198.51.100.9", 1), 20); p.answered(20) != 0 {
@@ -58,9 +63,11 @@ func TestAssociationsNotKeptLiveByAnotherSource(t *testing.T) {
 }
 
 // TestAssociationChargeFollowsMasterToNewSource: a master that comes back
-// from another address keeps its association, which is charged to the new
-// source from then on, when that source has room; a source at its share
-// is bound but charged nothing, and keeps no place live.
+// from another address keeps its association. The charge stays with the
+// old source while the association may not give its place; once it is
+// idle by that source for the idle age, it is charged to the new source,
+// which has room, instead of giving its place. A source at its share is
+// bound but charged nothing, and keeps no place live.
 func TestAssociationChargeFollowsMasterToNewSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRefusals()
@@ -74,8 +81,8 @@ func TestAssociationChargeFollowsMasterToNewSource(t *testing.T) {
 		if srv.association(1) != first {
 			t.Fatal("the master's association was replaced")
 		}
-		if a, b := srv.chargedTo("192.0.2.1"), srv.chargedTo("192.0.2.200"); a != 0 || b != 1 {
-			t.Fatalf("charged to the old source %d and the new %d, want 0 and 1", a, b)
+		if a, b := srv.chargedTo("192.0.2.1"), srv.chargedTo("192.0.2.200"); a != 1 || b != 0 {
+			t.Fatalf("on binding: charged to the old source %d and the new %d, want 1 and 0", a, b)
 		}
 		// While the new connection lasts, the association never gives its
 		// place.
@@ -90,6 +97,9 @@ func TestAssociationChargeFollowsMasterToNewSource(t *testing.T) {
 			if m == 1 {
 				t.Fatal("the association of the master with a live connection gave its place")
 			}
+		}
+		if a, b := srv.chargedTo("192.0.2.1"), srv.chargedTo("192.0.2.200"); a != 0 || b != 1 {
+			t.Fatalf("after the idle age: charged to the old source %d and the new %d, want 0 and 1", a, b)
 		}
 		// A connection of a source at its share is bound to master 10's
 		// association but charged nothing.

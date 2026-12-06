@@ -461,7 +461,8 @@ func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 	// two associations cannot both pass the limit check and then both add.
 	var immediate [][]app.Header
 	s.mu.Lock()
-	if !s.freezesFit(a, touched, added) {
+	if (a != nil && s.assocs[a.master] != a) || !s.freezesFit(a, touched, added) {
+		// An association that ended (reclaim) owns no schedule.
 		s.mu.Unlock()
 		return app.IINParameterError
 	}

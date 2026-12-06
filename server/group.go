@@ -192,7 +192,8 @@ func (g *Group) spawn(f func()) bool {
 // ServeConn serves one stream, for example a serial port, for every
 // outstation of the group until it ends or the group is closed. Since
 // v1.25.0 the stream counts against the group's connections and the share
-// of its source, as an accepted connection does (see Server.ServeConn): a
+// of its source, in the group and in each of its servers, as an accepted
+// connection does (see Server.ServeConn): a
 // stream beyond either is closed at once, and ServeConn returns an error
 // that matches dnp3.ErrRefused.
 func (g *Group) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error {
@@ -287,6 +288,24 @@ func (g *Group) acquireLocked(src source) error {
 		g.limits.connectionsPerSource.Add(1)
 		return errSourceConnections
 	}
+	// The connection is one of each server's too: its source's share of a
+	// server counts the connections of the server's own accept paths and
+	// of every group it is in.
+	for i, s := range g.servers {
+		s.mu.Lock()
+		ok := s.connSources.take(src, s.connShare)
+		s.mu.Unlock()
+		if !ok {
+			for _, o := range g.servers[:i] {
+				o.mu.Lock()
+				o.connSources.give(src)
+				o.mu.Unlock()
+			}
+			g.sources.give(src)
+			g.limits.connectionsPerSource.Add(1)
+			return errSourceConnections
+		}
+	}
 	g.conns++
 	return nil
 }
@@ -296,6 +315,11 @@ func (g *Group) release(src source) {
 	g.mu.Lock()
 	g.conns--
 	g.sources.give(src)
+	for _, s := range g.servers {
+		s.mu.Lock()
+		s.connSources.give(src)
+		s.mu.Unlock()
+	}
 	g.mu.Unlock()
 }
 

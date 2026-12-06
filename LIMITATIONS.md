@@ -265,9 +265,13 @@ defines no coding for it.
 - **Shares per source**: since v1.25.0 the connections and associations
   of one IPv4 address, or one IPv6 /64, are limited to a share of the
   total (an eighth by default), and so are the streams of `ServeConn`
-  without an IP address, which are one source. Masters behind one NAT
-  address share one share; an outstation that serves several masters
-  from one address raises `WithMaxConnectionsPerSource` and
+  without an IP address, which are one source. A share bounds a source,
+  not a host: a host with several IPv4 addresses, or IPv6 addresses in
+  several /64 prefixes (a delegated /56 holds 256), holds a share in
+  each, and by default 8 sources can hold every place. Masters behind
+  one NAT address, or one NAT64 /64, share one share; an outstation that
+  serves several masters from one address raises
+  `WithMaxConnectionsPerSource` and
   `WithMaxAssociationsPerSource`, up to one below the total. No option
   lifts the share. Over UDP the source of a datagram is its sender
   address, which UDP does not authenticate: a sender that can forge it

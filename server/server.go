@@ -780,7 +780,9 @@ func (s *Server) bind(ch *channel.Channel, master link.Address) *channel.Session
 			a.receive(sess, frag, dest)
 		},
 	})
-	s.sessionBound(a, sess)
+	if !s.sessionBound(a, sess) {
+		return nil
+	}
 	a.attach(sess)
 	return sess
 }

@@ -735,7 +735,7 @@ Serve accepts connections on l and serves each until Close. A connection is refu
 func (g *Group) ServeConn(rw io.ReadWriteCloser, remote net.Addr) error
 ```
 
-ServeConn serves one stream, for example a serial port, for every outstation of the group until it ends or the group is closed. Since v1.25.0 the stream counts against the group's connections and the share of its source, as an accepted connection does (see Server.ServeConn): a stream beyond either is closed at once, and ServeConn returns an error that matches dnp3.ErrRefused.
+ServeConn serves one stream, for example a serial port, for every outstation of the group until it ends or the group is closed. Since v1.25.0 the stream counts against the group's connections and the share of its source, in the group and in each of its servers, as an accepted connection does (see Server.ServeConn): a stream beyond either is closed at once, and ServeConn returns an error that matches dnp3.ErrRefused.
 
 #### func (Group) ServeUDP
 
@@ -920,7 +920,7 @@ WithAddress sets the link address of the outstation. The default is 10.
 func WithAssociationIdleAge(d time.Duration) Option
 ```
 
-WithAssociationIdleAge sets how long an association that a master's frame made (without WithMasters) must have been without a live connection before its place may be given to a new master (see WithMaxAssociations). d must be at least MinAssociationIdleAge (a second) and at most MaxAssociationIdleAge. The default is a minute or twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled), whichever is longer: two minutes with the default Link. Since v1.25.0.
+WithAssociationIdleAge sets how long an association that a master's frame made (without WithMasters) must have been without a live connection before its place may be given to a new master (see WithMaxAssociations). d must be at least MinAssociationIdleAge (a second) and at most MaxAssociationIdleAge. The default is a minute or twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when zero or disabled), whichever is longer, and at most MaxAssociationIdleAge: two minutes with the default Link. Since v1.25.0.
 
 #### func WithAttributeSet
 
@@ -1105,7 +1105,7 @@ Each source holds at most a share of them (WithMaxConnectionsPerSource): the con
 func WithMaxConnectionsPerSource(n int) Option
 ```
 
-WithMaxConnectionsPerSource limits the connections one source may hold at once to n, a share of WithMaxConnections: a connection of a source that holds n is closed at once, as one beyond WithMaxConnections is, before its TLS handshake, and counted (Server.LimitStats). A source is an IPv4 address, or an IPv6 address by its /64 prefix; every stream whose remote address is nil or not an IP address (a serial line, a pipe) is of one and the same source. The share applies whatever the connection's master, TLS session or secure authentication.
+WithMaxConnectionsPerSource limits the connections one source may hold at once to n, a share of WithMaxConnections: a connection of a source that holds n is closed at once, as one beyond WithMaxConnections is, before its TLS handshake, and counted (Server.LimitStats). A source is an IPv4 address, or an IPv6 address by its /64 prefix; every stream whose remote address is nil or not an IP address (a serial line, a pipe) is of one and the same source. The share applies whatever the connection's master, TLS session or secure authentication, and counts the server's connections of its own accept paths and of every Group it is in together.
 
 The default is an eighth of WithMaxConnections, at least 1: 2 of the default 16. n must be positive and below WithMaxConnections, or 1 when that is 1; New refuses another value. Since v1.25.0.
 

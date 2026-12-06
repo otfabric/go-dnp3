@@ -301,7 +301,9 @@ func WithMaxConnections(n int) Option {
 // an IPv4 address, or an IPv6 address by its /64 prefix; every stream
 // whose remote address is nil or not an IP address (a serial line, a
 // pipe) is of one and the same source. The share applies whatever the
-// connection's master, TLS session or secure authentication.
+// connection's master, TLS session or secure authentication, and counts
+// the server's connections of its own accept paths and of every Group it
+// is in together.
 //
 // The default is an eighth of WithMaxConnections, at least 1: 2 of the
 // default 16. n must be positive and below WithMaxConnections, or 1 when
@@ -355,8 +357,8 @@ const MinAssociationIdleAge = time.Second
 // WithMaxAssociations). d must be at least MinAssociationIdleAge (a
 // second) and at most MaxAssociationIdleAge. The default is a minute or
 // twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when
-// zero or disabled), whichever is longer: two minutes with the default
-// Link. Since v1.25.0.
+// zero or disabled), whichever is longer, and at most
+// MaxAssociationIdleAge: two minutes with the default Link. Since v1.25.0.
 func WithAssociationIdleAge(d time.Duration) Option {
 	return func(o *options) error {
 		if d < MinAssociationIdleAge || d > MaxAssociationIdleAge {
@@ -367,7 +369,9 @@ func WithAssociationIdleAge(d time.Duration) Option {
 	}
 }
 
-// associationIdleAge returns the idle age of WithAssociationIdleAge.
+// associationIdleAge returns the idle age of WithAssociationIdleAge: by
+// default a minute or twice the keep-alive interval, at most
+// MaxAssociationIdleAge, whatever the interval.
 func (o *options) associationIdleAge() time.Duration {
 	if o.idleAge > 0 {
 		return o.idleAge
@@ -376,7 +380,8 @@ func (o *options) associationIdleAge() time.Duration {
 	if ka <= 0 {
 		ka = 60 * time.Second
 	}
-	return max(minAssociationIdleAge, 2*ka)
+	ka = min(ka, MaxAssociationIdleAge)
+	return min(MaxAssociationIdleAge, max(minAssociationIdleAge, 2*ka))
 }
 
 // WithMaxScheduledFreezesPerAssociation limits the FREEZE_AT_TIME schedules
