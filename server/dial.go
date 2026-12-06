@@ -95,7 +95,7 @@ func (s *Server) DialAndServe(ctx context.Context, addr string, r Redial) error 
 			var remote net.Addr
 			remote, err = logx.Call(s.log, "net.Conn.RemoteAddr", func() (net.Addr, error) { return conn.RemoteAddr(), nil })
 			if err == nil {
-				err = s.ServeConn(conn, remote)
+				err = s.serveStream(conn, remote)
 			} else {
 				_ = logx.Do(s.log, "net.Conn.Close", conn.Close)
 			}

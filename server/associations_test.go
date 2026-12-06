@@ -55,9 +55,15 @@ type pipeMasters struct {
 
 func newPipeMasters(t *testing.T, srv *Server) *pipeMasters {
 	t.Helper()
+	return newPipeMastersFrom(t, srv, nil)
+}
+
+// newPipeMastersFrom is newPipeMasters with the pipe served from remote.
+func newPipeMastersFrom(t *testing.T, srv *Server, remote net.Addr) *pipeMasters {
+	t.Helper()
 	near, far := net.Pipe()
 	served := make(chan error, 1)
-	go func() { served <- srv.ServeConn(near, nil) }()
+	go func() { served <- srv.ServeConn(near, remote) }()
 	m := &pipeMasters{t: t, ch: channel.New(far, channel.Config{}), in: map[link.Address]chan *app.Fragment{}}
 	m.ch.Start()
 	t.Cleanup(func() {
@@ -200,12 +206,14 @@ func TestMaxAssociationsLimit(t *testing.T) {
 			var logs bytes.Buffer
 			var logMu sync.Mutex
 			metrics := newDecodeErrors()
-			srv, err := New(append(tc.opts, WithMetrics(metrics),
+			srv, err := New(append(tc.opts, WithMetrics(metrics), WithMaxConnections(32),
 				WithLogger(dnp3.NewSlogLogger(slog.NewTextHandler(lockedWriter{&logMu, &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))))...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := newPipeMasters(t, srv)
+			// Each master on a pipe from a source of its own: the limit, not
+			// a source's share, refuses the master beyond it.
+			m := newSourcedMasters(t, srv)
 			for a := 1; a <= n; a++ {
 				if a <= tc.limit {
 					if f := m.read(link.Address(a), 0); f.IIN&dnp3.IINErrorBits != 0 {
@@ -304,20 +312,18 @@ func TestMaxAssociationsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	near, far := net.Pipe()
-	ch := channel.New(near, channel.Config{})
-	ch.Start()
-	t.Cleanup(func() {
-		ch.Close(nil)
-		<-ch.Done()
-		_ = far.Close()
-		_ = srv.Close()
-	})
+	t.Cleanup(func() { _ = srv.Close() })
+	// Each master on a channel from a source of its own.
+	var chans []*channel.Channel
 	for a := range link.Address(16) {
+		ch := channel.New(nopStream{}, channel.Config{Remote: masterSource(a + 1)})
+		chans = append(chans, ch)
 		if srv.bind(ch, a+1) == nil {
 			t.Fatalf("master %d within the limit not taken", a+1)
 		}
 	}
+	ch := channel.New(nopStream{}, channel.Config{Remote: masterSource(99)})
+	chans = append(chans, ch)
 	next := link.Address(100)
 	allocs := testing.AllocsPerRun(1000, func() {
 		if srv.bind(ch, next) != nil {
@@ -328,7 +334,11 @@ func TestMaxAssociationsBudget(t *testing.T) {
 	if allocs > 0 {
 		t.Errorf("%.1f allocations per frame of a new master beyond the limit, want 0", allocs)
 	}
-	if n, s := len(srv.associations()), len(ch.Sessions()); n != 16 || s != 16 {
+	s := 0
+	for _, ch := range chans {
+		s += len(ch.Sessions())
+	}
+	if n := len(srv.associations()); n != 16 || s != 16 {
 		t.Errorf("after %d new masters: %d associations and %d sessions, want 16 each", next-100, n, s)
 	}
 }

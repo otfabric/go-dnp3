@@ -317,7 +317,7 @@ func TestAuthorizer_FailuresRefuse(t *testing.T) {
 			if h.calls.Load() != 1 {
 				t.Fatalf("%d handler calls, want 1", h.calls.Load())
 			}
-			m.srv.lane.Settle()
+			m.srv.settle()
 			mu.Lock()
 			defer mu.Unlock()
 			want := EventDecision
@@ -519,7 +519,7 @@ func TestAuthorizer_SecureAuthentication(t *testing.T) {
 	if h.calls.Load() != 0 {
 		t.Fatal("refused request carried out")
 	}
-	m.srv.lane.Settle()
+	m.srv.settle()
 	mu.Lock()
 	defer mu.Unlock()
 	if len(seen) != 1 || !seen[0].Authenticated || seen[0].User != 1 {
@@ -711,7 +711,7 @@ func TestTLSCallbackGoexit(t *testing.T) {
 	}
 	// The place is given back before the event is reported: wait for it.
 	waitUntil(t, "the event of the failed handshake", func() bool {
-		srv.lane.Settle()
+		srv.settle()
 		mu.Lock()
 		defer mu.Unlock()
 		return len(events) > 0
@@ -728,15 +728,15 @@ func TestTLSCallbackGoexit(t *testing.T) {
 // place.
 func TestGroupHandshakeGoexit(t *testing.T) {
 	g, _ := groupOf(t, 10, 11)
-	if !g.acquire() {
-		t.Fatal("no place")
+	if err := g.acquire(noSource); err != nil {
+		t.Fatal(err)
 	}
 	a, b := net.Pipe()
 	defer func() { _ = b.Close() }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		g.serveAccepted(a, nil, func(net.Conn) error { runtime.Goexit(); return nil })
+		g.serveAccepted(a, nil, noSource, func(net.Conn) error { runtime.Goexit(); return nil })
 	}()
 	<-done
 	if _, err := b.Read(make([]byte, 1)); err == nil {
@@ -798,7 +798,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.badReply(chf)
 		m.recvFunc(app.FuncAuthResponse)
 		m.changeKeysWith(4, []byte("fedcba9876543210"), 0x20)
-		m.srv.lane.Settle()
+		m.srv.settle()
 		if e := log.find(EventKeyChange, true); len(e) != 1 || e[0].Master != 1 || e[0].Connection == 0 || e[0].Request == 0 {
 			t.Fatalf("key change: %+v", e)
 		}
@@ -821,7 +821,7 @@ func TestSecurityEvents_Authentication(t *testing.T) {
 		m.recvFunc(app.FuncResponse)
 		m.send(aggressiveReq(3, csq+2, last, []byte("another session key, 32 octets."), crob))
 		m.recvFunc(app.FuncAuthResponse)
-		m.srv.lane.Settle()
+		m.srv.settle()
 		if e := log.find(EventAuthentication, true); len(e) != 2 || e[0].Aggressive || !e[1].Aggressive || e[1].Request <= e[0].Request {
 			t.Fatalf("verified: %+v", e)
 		}
@@ -839,7 +839,7 @@ func TestSecurityEventKind_String(t *testing.T) {
 		EventMasterRefused: "master-refused", EventAuthentication: "authentication",
 		EventDecision: "decision", EventCallbackExited: "callback-exited", EventKeyChange: "key-change",
 		EventRoleDecision: "role-decision", EventUserSet: "user-set", EventUserRemoved: "user-removed",
-		EventUserRemoved + 1: "SecurityEventKind(13)",
+		EventAssociationReclaimed: "association-reclaimed", EventAssociationReclaimed + 1: "SecurityEventKind(14)",
 	}
 	for k, s := range want {
 		if k.String() != s {

@@ -79,7 +79,7 @@ func TestAuthorizerBoundedByDecisionTimeout(t *testing.T) {
 	if n := h.calls.Load(); n != 1 {
 		t.Fatalf("%d controls carried out, want 1 (request 3)", n)
 	}
-	m.srv.lane.Settle()
+	m.srv.settle()
 	mu.Lock()
 	defer mu.Unlock()
 	var timedOut, notCalled bool

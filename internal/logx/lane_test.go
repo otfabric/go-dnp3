@@ -141,9 +141,10 @@ func TestLaneGoexit(t *testing.T) {
 // TestLaneNil: a nil Lane delivers at once, on the caller's goroutine.
 func TestLaneNil(t *testing.T) {
 	var l *Lane
-	ran := false
+	ran, tried := false, false
 	l.Add(func() { ran = true })
-	if !ran || l.Close(0, false) || l.Stats() != (LaneStats{}) || l.Left() {
+	queued := l.TryAdd(func() { tried = true })
+	if !ran || !tried || !queued || l.Close(0, false) || l.Stats() != (LaneStats{}) || l.Left() {
 		t.Fatal("nil Lane")
 	}
 	l.Settle()

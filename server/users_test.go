@@ -117,7 +117,7 @@ func TestRoles_Controls(t *testing.T) {
 	if v := m.stat(12, secauth.StatAuthorizationFailures).Value; v != 2 {
 		t.Fatalf("authorization failures %d, want 2", v)
 	}
-	m.srv.lane.Settle()
+	m.srv.settle()
 	refused := log.find(EventRoleDecision, false)
 	if len(refused) != 2 || refused[0].User != viewerUser || refused[0].Role != secauth.RoleViewer || !refused[0].HasRole ||
 		refused[0].Permissions != secauth.PermOperateControls || !errors.Is(refused[0].Err, ErrRoleRefused) ||
@@ -269,7 +269,7 @@ func TestRoles_UserWithoutRole(t *testing.T) {
 			f := m.as(operateReq(2), 1, k.control)
 			if require {
 				authorizationFailed(t, f, 1)
-				m.srv.lane.Settle()
+				m.srv.settle()
 				if e := log.find(EventRoleDecision, false); len(e) != 1 || e[0].HasRole || !errors.Is(e[0].Err, ErrRoleRefused) {
 					t.Fatalf("role decisions %+v", e)
 				}
@@ -278,7 +278,7 @@ func TestRoles_UserWithoutRole(t *testing.T) {
 			if f.Function != app.FuncResponse || h.count() != 1 {
 				t.Fatalf("user without a role: %s", f)
 			}
-			m.srv.lane.Settle()
+			m.srv.settle()
 			if len(log.find(EventRoleDecision, true))+len(log.find(EventRoleDecision, false)) != 0 {
 				t.Fatal("role decision reported for a user without a role")
 			}

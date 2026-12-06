@@ -192,7 +192,9 @@ through:
 | Situation | Where it shows |
 |-----------|----------------|
 | A request it could not decode | IIN2 bits in the response; `Metrics.OnDecodeError` |
-| A frame of a new master address beyond `WithMaxAssociations` | dropped; `Metrics.OnDecodeError`; a debug entry |
+| A frame of a new master address beyond `WithMaxAssociations` (no association may give its place) or beyond its source's `WithMaxAssociationsPerSource` | dropped; `Metrics.OnDecodeError`; a debug entry; `EventMasterRefused`; `LimitStats` |
+| A connection or `ServeConn` stream beyond `WithMaxConnections` or its source's `WithMaxConnectionsPerSource` | closed at once; `ServeConn` returns an error matching `dnp3.ErrRefused`; a warn entry; `EventConnectionRefused`; `LimitStats` |
+| An association that gave its place to a new master (`WithAssociationIdleAge`) | its buffered events dropped and counted; an info entry; `EventAssociationReclaimed` (`DroppedEvents`); `LimitStats` |
 | A `Database.Batch` function that returns an error or does not return normally | nothing it staged is applied and no events are reported; `Batch` returns the error, or an error whose message names the function for a panic, which is logged with its stack; `BatchStats().Failed` |
 | A `Database.Batch` beyond `MaxConcurrentBatches` running functions | `server.ErrBatchBusy`; the function is not called; `BatchStats().Refused` |
 | A `Database.Batch` function that stages more than `MaxBatchUpdates` updates | the update beyond returns `server.ErrBatchFull`; the Batch applies nothing and returns `server.ErrBatchFull`; `BatchStats().Overflowed` |
