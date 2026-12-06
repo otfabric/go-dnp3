@@ -1075,7 +1075,7 @@ func WithMaxAssociations(n int) Option
 
 WithMaxAssociations limits the associations the outstation keeps to n: one per master link address that has spoken to it, each with its event buffer. A frame from a master address beyond the limit is dropped, logged at debug level and reported to the OnDecodeError of WithMetrics; the associations that exist go on as before. The default is the number of WithMasters addresses when they are given, whose associations exist from the start (n may not be smaller), else 16.
 
-An association outlives the connections of its master: CloseConnections keeps it, and its events. One of WithMasters ends when the server is closed. Since v1.25.0, one that a master's frame made also ends when a new master needs its place, every place is taken, and it has had no live connection for WithAssociationIdleAge (a master over UDP: has not been heard for that long): of those, the one whose master was live least recently gives its place. Its buffered events are dropped and counted (EventAssociationReclaimed, Server.LimitStats), and its FREEZE\_AT\_TIME schedules end. While no place may be given, the new master's frame is dropped; nothing waits. While places are free, no association ends. Use WithMasters for masters whose events must be kept however long they are away. WithMaxAssociations(65520), one place for every master address (0 to 0xFFEF), puts no limit on them in all.
+An association outlives the connections of its master: CloseConnections keeps it, and its events. One of WithMasters ends when the server is closed. Since v1.25.0, one that a master's frame made also ends when a new master needs its place, every place is taken, and it has had no live connection for WithAssociationIdleAge (a master over UDP: has not been heard for that long): of those, the one whose master was live least recently gives its place. Its buffered events are dropped and counted (EventAssociationReclaimed, Server.LimitStats), and its FREEZE\_AT\_TIME schedules end. While no place may be given, the new master's frame is dropped; nothing waits. While places are free, no association ends, except that a source that holds its share (WithMaxAssociationsPerSource) and makes a new master gives its own association that has been idle longest, if one has been idle for the idle age. Use WithMasters for masters whose events must be kept however long they are away. WithMaxAssociations(65520), one place for every master address (0 to 0xFFEF), puts no limit on them in all.
 
 Each source makes at most a share of them (WithMaxAssociationsPerSource), whatever the total.
 
@@ -1085,7 +1085,7 @@ Each source makes at most a share of them (WithMaxAssociationsPerSource), whatev
 func WithMaxAssociationsPerSource(n int) Option
 ```
 
-WithMaxAssociationsPerSource limits the associations a source may make to n, a share of WithMaxAssociations. An association that a master's frame makes (without WithMasters) is counted against the source of the connection the frame came on, or the source of the datagram over UDP, until it ends; the frame of a new master from a source that holds n is dropped as one beyond WithMaxAssociations is, and counted (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource. The associations of WithMasters are counted against no source.
+WithMaxAssociationsPerSource limits the associations a source may make to n, a share of WithMaxAssociations. An association that a master's frame makes (without WithMasters) is counted against the source of the connection the frame came on, or the source of the datagram over UDP, until it ends or, once it has been idle for its source for WithAssociationIdleAge, its charge follows its master to another source with room that the master is live from; the frame of a new master from a source that holds n is dropped as one beyond WithMaxAssociations is, and counted (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource. The associations of WithMasters are counted against no source.
 
 The default is an eighth of WithMaxAssociations, at least 1: 2 of the default 16. n must be positive and below WithMaxAssociations, or 1 when that is 1; New refuses another value. Since v1.25.0.
 
@@ -1648,8 +1648,9 @@ const (
 	EventUserRemoved
 	// EventAssociationReclaimed: the association of Master, which a
 	// master's frame made, ended to give its place to a new master: every
-	// place was taken and it had had no live connection for
-	// WithAssociationIdleAge. Its buffered events were dropped
+	// place was taken, or the new master's source held its share and this
+	// association was its own, and it had had no live connection of its
+	// source for WithAssociationIdleAge. Its buffered events were dropped
 	// (DroppedEvents) and its FREEZE_AT_TIME schedules ended. Connection
 	// is 0. Since v1.25.0.
 	EventAssociationReclaimed

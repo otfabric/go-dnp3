@@ -322,7 +322,9 @@ func WithMaxConnectionsPerSource(n int) Option {
 // to n, a share of WithMaxAssociations. An association that a master's
 // frame makes (without WithMasters) is counted against the source of the
 // connection the frame came on, or the source of the datagram over UDP,
-// until it ends; the frame of a new master from a source that holds n is
+// until it ends or, once it has been idle for its source for
+// WithAssociationIdleAge, its charge follows its master to another source
+// with room that the master is live from; the frame of a new master from a source that holds n is
 // dropped as one beyond WithMaxAssociations is, and counted
 // (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource.
 // The associations of WithMasters are counted against no source.
@@ -423,7 +425,10 @@ const defaultMaxAssociations = 16
 // recently gives its place. Its buffered events are dropped and counted
 // (EventAssociationReclaimed, Server.LimitStats), and its FREEZE_AT_TIME
 // schedules end. While no place may be given, the new master's frame is
-// dropped; nothing waits. While places are free, no association ends. Use
+// dropped; nothing waits. While places are free, no association ends,
+// except that a source that holds its share (WithMaxAssociationsPerSource)
+// and makes a new master gives its own association that has been idle
+// longest, if one has been idle for the idle age. Use
 // WithMasters for masters whose events must be kept however long they are
 // away. WithMaxAssociations(65520), one place for every master address (0
 // to 0xFFEF), puts no limit on them in all.

@@ -271,3 +271,60 @@ func TestDatagramChargeFollowsMasterBackDespiteSourceAtShare(t *testing.T) {
 		}
 	})
 }
+
+// TestDatagramHistoryKeptWhenChannelEnds: when the UDP channel of an
+// association ends (CloseConnections), the time its master was last heard
+// on it is kept: a new master does not take its place within the idle age.
+func TestDatagramHistoryKeptWhenChannelEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r, WithMaxAssociations(3))
+		pc := newPacketConn()
+		go func() { _ = srv.ServeUDP(pc) }()
+		m1 := udpAt("192.0.2.1", 40000)
+		connect(t, srv, tcpFrom("192.0.2.2", 1), 2)
+		connect(t, srv, tcpFrom("192.0.2.3", 1), 3)
+		start := time.Now()
+		for time.Since(start) < 10*time.Minute {
+			if !datagramPoll(t, pc, m1, 1, 1) {
+				t.Fatal("master 1 not served over UDP")
+			}
+			time.Sleep(5 * time.Second)
+		}
+		srv.mu.Lock()
+		udp := false
+		for ch := range srv.bound {
+			udp = udp || ch.Datagram()
+		}
+		srv.mu.Unlock()
+		if !udp {
+			t.Fatal("no UDP channel bound")
+		}
+		srv.CloseConnections()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		if p := connect(t, srv, tcpFrom("198.51.100.9", 1), 9); p.answered(9) != 0 {
+			t.Fatalf("a new master took a place within the idle age of master 1's last poll; reclaimed %v", reclaimedMasters(srv, r))
+		}
+	})
+}
+
+// TestSourceGivenRoomByFollowKeepsItsOther: when one idle association of
+// a source at its share follows its master to another source, the source
+// has room: its other idle association does not give its place too.
+func TestSourceGivenRoomByFollowKeepsItsOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRefusals()
+		srv := assocServer(t, r) // 16 places, a share of 2
+		connect(t, srv, tcpFrom("192.0.2.1", 1), 1).hangUp()
+		connect(t, srv, tcpFrom("192.0.2.1", 2), 2).hangUp()
+		connect(t, srv, tcpFrom("198.51.100.1", 1), 1) // master 1 back from another source
+		time.Sleep(srv.idleAge + time.Second)
+		if p := connect(t, srv, tcpFrom("192.0.2.1", 3), 3); p.answered(3) == 0 {
+			t.Fatal("the source's new master not served")
+		}
+		if got := reclaimedMasters(srv, r); len(got) != 0 {
+			t.Fatalf("reclaimed %v; the follow gave the source room", got)
+		}
+	})
+}

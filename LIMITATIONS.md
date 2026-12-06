@@ -254,7 +254,8 @@ defines no coding for it.
   `server.WithMaxAssociations` (since v1.14.0) counts them: by default the
   number of `WithMasters`, else 16. Since v1.25.0 an association that a
   master's frame made gives its place to a new master once every place is
-  taken and it has had no live connection for `WithAssociationIdleAge`,
+  taken (or, to a new master of its own source, once that source holds its
+  share) and it has had no live connection for `WithAssociationIdleAge`,
   and its buffered events are dropped (counted, and reported as
   `EventAssociationReclaimed`); while none may, a frame of another master
   address is dropped. Each source makes at most its share of them
@@ -277,7 +278,12 @@ defines no coding for it.
   address, which UDP does not authenticate: a sender that can forge it
   is charged to the source it names. Where that matters, serve the
   masters over TCP or TLS, or limit the senders (`WithMasterIPs`,
-  `ServeUDPFixed`) and filter forged addresses in the network.
+  `ServeUDPFixed`) and filter forged addresses in the network. A charge
+  that followed a master to another source moves back only when the
+  master's own source has room for it and for its FREEZE_AT_TIME
+  schedules (`WithMaxScheduledFreezesPerAssociation`): schedules added
+  meanwhile can keep it where it is, and it then gives its place once that
+  source is idle, also while its master polls.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

@@ -168,11 +168,16 @@ func (s *Server) associate(m link.Address, ch *channel.Channel, src source) (*as
 				// whose master is live from another source with room is
 				// charged to that source instead, which gives src room.
 				v := s.reclaimable(now, func(a *association) bool { return a.place.src == src })
+				if s.assocSources[src] < s.assocShare {
+					// A charge of src followed its master to another
+					// source: src has room, and none of its own ends.
+					continue
+				}
 				if v != nil {
 					gone = s.reclaim(v)
 					break
 				}
-				if s.assocSources[src] >= s.assocShare || pass > len(s.assocs) {
+				if pass > len(s.assocs) {
 					s.mu.Unlock()
 					s.limits.associationsPerSource.Add(1)
 					return nil, errSourceAssociations
@@ -366,7 +371,8 @@ func (s *Server) sessionBound(a *association, sess *channel.Session) bool {
 
 // unbindLocked forgets ch, which ended, in the associations bound to it:
 // an association whose last stream connection of its source it was is
-// live until now. The caller holds s.mu.
+// live until now, and one on a datagram channel keeps when its master was
+// last heard on it from its source. The caller holds s.mu.
 func (s *Server) unbindLocked(ch *channel.Channel, now time.Time) {
 	for _, a := range s.bound[ch] {
 		p := &a.place
@@ -374,6 +380,17 @@ func (s *Server) unbindLocked(ch *channel.Channel, now time.Time) {
 			delete(p.streams, ch)
 			if (!p.charged || src == p.src) && !p.liveStream() {
 				p.live = now
+			}
+		}
+		if sess, ok := p.sessions[ch]; ok && ch.Datagram() {
+			var h time.Time
+			if p.charged {
+				h = sess.OwnerHeard()
+			} else {
+				h, _ = sess.HeardFrom()
+			}
+			if h.After(p.live) {
+				p.live = h
 			}
 		}
 		delete(p.sessions, ch)

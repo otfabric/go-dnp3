@@ -347,8 +347,9 @@ const (
 	EventUserRemoved
 	// EventAssociationReclaimed: the association of Master, which a
 	// master's frame made, ended to give its place to a new master: every
-	// place was taken and it had had no live connection for
-	// WithAssociationIdleAge. Its buffered events were dropped
+	// place was taken, or the new master's source held its share and this
+	// association was its own, and it had had no live connection of its
+	// source for WithAssociationIdleAge. Its buffered events were dropped
 	// (DroppedEvents) and its FREEZE_AT_TIME schedules ended. Connection
 	// is 0. Since v1.25.0.
 	EventAssociationReclaimed
