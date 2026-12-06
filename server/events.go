@@ -43,6 +43,13 @@ type eventBuffer struct {
 	overflow [numPointTypes]bool
 }
 
+// len returns the number of events buffered.
+func (b *eventBuffer) len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.events)
+}
+
 // DefaultEventLimit is the number of events of each point type an
 // association buffers when no limit is configured.
 const DefaultEventLimit = 100

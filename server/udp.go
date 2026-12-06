@@ -19,15 +19,21 @@ import (
 // outstation sends before (the null unsolicited response, for one) is
 // dropped, as an unreachable datagram would be, and repeated by the
 // unsolicited retries. Use ServeUDPTo to name the master's address up front.
+//
+// The socket counts against WithMaxConnections, not against a source's
+// share. An association that a datagram makes is counted against the
+// datagram's source (WithMaxAssociationsPerSource), and gives its place to
+// a new master as WithMaxAssociations says once its master has not been
+// heard for WithAssociationIdleAge.
 func (s *Server) ServeUDP(pc net.PacketConn) error {
-	return s.ServeConn(&udpStream{pc: pc, allow: s.opts.masterIPAllowed}, pc.LocalAddr())
+	return s.serveStream(&udpStream{pc: pc, allow: s.opts.masterIPAllowed}, pc.LocalAddr())
 }
 
 // ServeUDPTo is ServeUDP with the master's address known from the start:
 // unsolicited responses reach it before it sent anything. A datagram from
 // another address takes over the socket, as with ServeUDP.
 func (s *Server) ServeUDPTo(pc net.PacketConn, peer net.Addr) error {
-	return s.ServeConn(&udpStream{pc: pc, peer: peer, allow: s.opts.masterIPAllowed}, pc.LocalAddr())
+	return s.serveStream(&udpStream{pc: pc, peer: peer, allow: s.opts.masterIPAllowed}, pc.LocalAddr())
 }
 
 // ServeUDPFixed serves DNP3 over UDP on pc with responses always sent to
@@ -47,7 +53,7 @@ func (s *Server) ServeUDPFixed(pc net.PacketConn, peer net.Addr) error {
 		got, ok := ipOf(a)
 		return ok && got == ip && s.opts.masterIPAllowed(a)
 	}
-	return s.ServeConn(&udpStream{pc: pc, peer: peer, fixed: true, allow: allow}, pc.LocalAddr())
+	return s.serveStream(&udpStream{pc: pc, peer: peer, fixed: true, allow: allow}, pc.LocalAddr())
 }
 
 // udpStream adapts a packet socket to the stream a channel runs over.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,10 +97,15 @@ type Session struct {
 	lastRx atomic.Int64
 	// heard is when the last frame addressed to this station, not a
 	// broadcast, came from the peer (UnixNano); 0 before the first.
-	heard   atomic.Int64
-	queue   chan delivery
-	removed chan struct{}
-	rmOnce  sync.Once
+	heard atomic.Int64
+	// owner, when set (SetOwner), says which datagram senders' frames
+	// count for OwnerHeard; ownerHeard is when the last of them came, with
+	// the owner it was matched by.
+	owner      atomic.Pointer[Owner]
+	ownerHeard atomic.Pointer[heardMark]
+	queue      chan delivery
+	removed    chan struct{}
+	rmOnce     sync.Once
 }
 
 type delivery struct {
@@ -145,6 +151,46 @@ func (s *Session) Heard() time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, n)
+}
+
+// epoch is the origin of heardMark's time: a reading of the monotonic
+// clock, so that a step of the wall clock moves no OwnerHeard.
+var epoch = time.Now()
+
+// heardMark is when a frame of a sender of a session's owner was heard.
+type heardMark struct {
+	at    time.Duration // since epoch
+	owner *Owner        // the owner that matched the sender
+}
+
+// Owner says which datagram senders a session belongs to (SetOwner).
+type Owner struct {
+	// Match reports whether a frame from the sender counts for OwnerHeard.
+	Match func(net.Addr) bool
+	// Other, when not nil, is called on the reader goroutine with the
+	// sender of each frame addressed to this station alone that Match does
+	// not accept.
+	Other func(net.Addr)
+}
+
+// SetOwner sets which senders' frames count for OwnerHeard from now on: on
+// a datagram channel the frames of other senders, which any host can send,
+// do not. Frames heard before are forgotten. A nil o counts no sender.
+func (s *Session) SetOwner(o *Owner) {
+	s.owner.Store(o)
+}
+
+// OwnerHeard returns when the last frame addressed to this station, not a
+// broadcast, came on a datagram channel from a sender of the session's
+// current owner (SetOwner), on the monotonic clock: the zero time before
+// the first, when no owner is set, and on a stream channel.
+func (s *Session) OwnerHeard() time.Time {
+	o := s.owner.Load()
+	m := s.ownerHeard.Load()
+	if o == nil || m == nil || m.owner != o {
+		return time.Time{}
+	}
+	return epoch.Add(m.at)
 }
 
 // Remove stops the session's goroutines; frames for its address pair are
@@ -484,6 +530,13 @@ func (s *Session) handleFrame(f link.Frame) {
 	broadcast := f.Dest.Broadcast()
 	if !broadcast {
 		s.heard.Store(now)
+		if o := s.owner.Load(); o != nil && o.Match != nil && s.ch.datagram {
+			if from := s.ch.Peer(); o.Match(from) {
+				s.ownerHeard.Store(&heardMark{at: time.Since(epoch), owner: o})
+			} else if o.Other != nil {
+				o.Other(from)
+			}
+		}
 	}
 	if broadcast && s.cfg.Master {
 		log.Debug("broadcast frame to a master ignored", "frame", logx.Frame(&f))

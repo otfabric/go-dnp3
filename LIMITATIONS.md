@@ -248,15 +248,56 @@ defines no coding for it.
   small limit: 2048 octets of packed binary inputs (g1v1) count some
   780 000. An application that reads more in one request raises the limit,
   or `WithMaxResponse(math.MaxInt)` removes it.
-- **Associations end when the server is closed**: the outstation keeps an
+- **Associations and their places**: the outstation keeps an
   association, with its event buffers, for every master link address it
-  has heard, until `Close`; `CloseConnections` and a lost connection keep
-  it. `server.WithMaxAssociations` (since v1.14.0) therefore counts the
-  master addresses heard since `New`: by default the number of
-  `WithMasters`, else 16. A frame of another master address beyond the
-  limit is dropped. An outstation that serves more masters names them with
-  `WithMasters`, or raises the limit; `WithMaxAssociations(65520)` removes
-  it.
+  has heard; `CloseConnections` and a lost connection keep it.
+  `server.WithMaxAssociations` (since v1.14.0) counts them: by default the
+  number of `WithMasters`, else 16. Since v1.25.0 an association that a
+  master's frame made gives its place to a new master once every place is
+  taken (or, to a new master of its own source, once that source holds its
+  share) and it has had no live connection for `WithAssociationIdleAge`,
+  and its buffered events are dropped (counted, and reported as
+  `EventAssociationReclaimed`); while none may, a frame of another master
+  address is dropped. Each source makes at most its share of them
+  (`WithMaxAssociationsPerSource`). A master whose events must be kept
+  however long it is away is named with `WithMasters`: those associations
+  end only at `Close`. `WithMaxAssociations(65520)` removes the total
+  limit, not the share.
+- **Shares per source**: since v1.25.0 the connections and associations
+  of one IPv4 address, or one IPv6 /64, are limited to a share of the
+  total (an eighth by default), and so are the streams of `ServeConn`
+  without an IP address, which are one source. A share bounds a source,
+  not a host: a host with several IPv4 addresses, or IPv6 addresses in
+  several /64 prefixes (a delegated /56 holds 256), holds a share in
+  each, and by default 8 sources can hold every place. Masters behind
+  one NAT address, or one NAT64 /64, share one share; an outstation that
+  serves several masters from one address raises
+  `WithMaxConnectionsPerSource` and
+  `WithMaxAssociationsPerSource`, up to one below the total. No option
+  lifts the share. Over UDP the source of a datagram is its sender
+  address, which UDP does not authenticate: a sender that can forge it
+  is charged to the source it names. Where that matters, serve the
+  masters over TCP or TLS, or limit the senders (`WithMasterIPs`,
+  `ServeUDPFixed`) and filter forged addresses in the network. A charge
+  that followed a master to another source moves back only when the
+  master's own source has room for it and for its FREEZE_AT_TIME
+  schedules (`WithMaxScheduledFreezesPerAssociation`): schedules added
+  meanwhile can keep it where it is, and it then gives its place once that
+  source is idle, also while its master polls. Over UDP an association
+  remembers the 16 other sources its master was heard from most recently,
+  and its charge follows the most recent of them that has room in its
+  share of the associations and of the FREEZE_AT_TIME schedules, or that
+  is given room when its own association that may be idle first follows
+  its master elsewhere; one such association per source is tried. A party
+  with 16 sources that names the master from each after its polls, and
+  leaves each of them without room in one of those shares when a place is
+  needed, can keep the charge from following: the master's association
+  then gives its place once its own source has been idle for the idle
+  age, also while the master polls from another source. Name such masters
+  with `WithMasters`, or serve them over TCP or TLS.
+- **IPv6 link-local sources**: an IPv6 address is taken without its zone,
+  so the link-local addresses (fe80::/64) of every interface are one
+  source.
 - **Close and application code that does not return**: `Close` of a
   client, server or `Group` waits for the goroutines that run application
   code (`Handler`, state handler, decision hooks, `Dialer`,

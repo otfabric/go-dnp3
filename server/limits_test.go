@@ -80,6 +80,8 @@ type peerConn struct {
 	net.Conn
 	closed *atomic.Int64
 	once   sync.Once
+	// remote is the TCP address; nil: 127.0.0.1:40000.
+	remote net.Addr
 }
 
 func (c *peerConn) Close() error {
@@ -88,6 +90,9 @@ func (c *peerConn) Close() error {
 }
 
 func (c *peerConn) RemoteAddr() net.Addr {
+	if c.remote != nil {
+		return c.remote
+	}
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
 }
 
@@ -98,10 +103,13 @@ func silentPeers(t *testing.T, n int, wrap func(net.Conn) net.Conn) ([]net.Conn,
 	t.Helper()
 	closed := &atomic.Int64{}
 	var conns []net.Conn
-	for range n {
+	for i := range n {
 		a, b := net.Pipe()
 		t.Cleanup(func() { _ = b.Close() })
-		conns = append(conns, wrap(&peerConn{Conn: a, closed: closed}))
+		// Each from a source of its own: only WithMaxConnections limits
+		// them.
+		remote := &net.TCPAddr{IP: net.IPv4(192, 0, 2, byte(i+1)), Port: 40000}
+		conns = append(conns, wrap(&peerConn{Conn: a, closed: closed, remote: remote}))
 	}
 	return conns, closed
 }
@@ -173,10 +181,10 @@ func TestMaxConnectionsFreedAfterHandshake(t *testing.T) {
 	go func() { _ = srv.Serve(l) }()
 	l.waitAccepts(t, 2)
 	waitUntil(t, "the failed handshake to give its place back", func() bool { return srv.connections() == 0 })
-	if !srv.reserve() {
-		t.Fatal("no place after the failed handshake")
+	if err := srv.reserve(noSource); err != nil {
+		t.Fatalf("no place after the failed handshake: %v", err)
 	}
-	srv.unreserve()
+	srv.unreserve(noSource)
 }
 
 // TestCloseEndsTLSHandshakes (L5): Close ends the TLS handshake of an

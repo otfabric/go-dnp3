@@ -199,7 +199,7 @@ func TestObservationsBoundedAndCounted(t *testing.T) {
 	}
 	defer g.open()
 	for range 3000 {
-		srv.observe(SecurityEvent{Kind: EventMasterRefused})
+		srv.observe(SecurityEvent{Kind: EventConnectionOpened})
 	}
 	g.wait(t)
 	_ = srv.Close()
@@ -211,7 +211,7 @@ func TestObservationsBoundedAndCounted(t *testing.T) {
 		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", srv.Abandoned(), srv.AbandonedRunning())
 	}
 	g.open()
-	srv.lane.Settle()
+	srv.settle()
 	if srv.AbandonedRunning() != 0 {
 		t.Fatalf("AbandonedRunning %d after the call returned", srv.AbandonedRunning())
 	}

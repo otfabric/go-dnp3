@@ -74,16 +74,24 @@ type Link struct {
 }
 
 type options struct {
-	address         link.Address
-	masters         []link.Address
-	selfAddress     bool
-	handler         Handler
-	logger          dnp3.Logger
-	metrics         dnp3.Metrics
-	tls             *tls.Config
-	dialer          Dialer
-	maxConns        int
-	maxAssocs       int // 0: the default of WithMaxAssociations
+	address     link.Address
+	masters     []link.Address
+	selfAddress bool
+	handler     Handler
+	logger      dnp3.Logger
+	metrics     dnp3.Metrics
+	tls         *tls.Config
+	dialer      Dialer
+	maxConns    int
+	maxAssocs   int // 0: the default of WithMaxAssociations
+	// The shares of WithMaxConnectionsPerSource,
+	// WithMaxAssociationsPerSource and
+	// WithMaxScheduledFreezesPerAssociation; 0: the default.
+	connShare   int
+	assocShare  int
+	freezeShare int
+	// idleAge is WithAssociationIdleAge; 0: the default.
+	idleAge         time.Duration
 	maxTxFragment   int
 	maxRxFragment   int
 	confirmTimeout  time.Duration
@@ -270,12 +278,130 @@ func WithDialer(d Dialer) Option {
 // WithMaxConnections limits concurrent connections; further ones are
 // closed at once. An accepted connection counts from the moment it is
 // accepted, also during its TLS handshake. The default is 16.
+//
+// Each source holds at most a share of them (WithMaxConnectionsPerSource):
+// the connections of Serve, ListenAndServe, ServeByMasterIP and, since
+// v1.25.0, of ServeConn count against both. The sockets of ServeUDP,
+// ServeUDPTo and ServeUDPFixed and the connections of DialAndServe count
+// against the total only.
 func WithMaxConnections(n int) Option {
 	return func(o *options) error {
 		if n < 1 {
 			return invalidOption("max connections %d", n)
 		}
 		o.maxConns = n
+		return nil
+	}
+}
+
+// WithMaxConnectionsPerSource limits the connections one source may hold
+// at once to n, a share of WithMaxConnections: a connection of a source
+// that holds n is closed at once, as one beyond WithMaxConnections is,
+// before its TLS handshake, and counted (Server.LimitStats). A source is
+// an IPv4 address, or an IPv6 address by its /64 prefix; every stream
+// whose remote address is nil or not an IP address (a serial line, a
+// pipe) is of one and the same source. The share applies whatever the
+// connection's master, TLS session or secure authentication, and counts
+// the server's connections of its own accept paths and of every Group it
+// is in together.
+//
+// The default is an eighth of WithMaxConnections, at least 1: 2 of the
+// default 16. n must be positive and below WithMaxConnections, or 1 when
+// that is 1; New refuses another value. Since v1.25.0.
+func WithMaxConnectionsPerSource(n int) Option {
+	return func(o *options) error {
+		if n < 1 {
+			return invalidOption("max connections per source %d", n)
+		}
+		o.connShare = n
+		return nil
+	}
+}
+
+// WithMaxAssociationsPerSource limits the associations a source may make
+// to n, a share of WithMaxAssociations. An association that a master's
+// frame makes (without WithMasters) is counted against the source of the
+// connection the frame came on, or the source of the datagram over UDP,
+// until it ends or, once it has been idle for its source for
+// WithAssociationIdleAge, its charge follows its master to another source
+// with room that the master is live from; the frame of a new master from a source that holds n is
+// dropped as one beyond WithMaxAssociations is, and counted
+// (Server.LimitStats). Sources are those of WithMaxConnectionsPerSource.
+// The associations of WithMasters are counted against no source.
+//
+// The default is an eighth of WithMaxAssociations, at least 1: 2 of the
+// default 16. n must be positive and below WithMaxAssociations, or 1 when
+// that is 1; New refuses another value. With WithMasters, where no frame
+// makes an association, n has no effect and need only be positive. Since
+// v1.25.0.
+func WithMaxAssociationsPerSource(n int) Option {
+	return func(o *options) error {
+		if n < 1 {
+			return invalidOption("max associations per source %d", n)
+		}
+		o.assocShare = n
+		return nil
+	}
+}
+
+// MaxAssociationIdleAge is the longest WithAssociationIdleAge takes.
+// Since v1.25.0.
+const MaxAssociationIdleAge = 24 * time.Hour
+
+// minAssociationIdleAge is the shortest default of WithAssociationIdleAge.
+const minAssociationIdleAge = time.Minute
+
+// MinAssociationIdleAge is the shortest WithAssociationIdleAge takes.
+// Since v1.25.0.
+const MinAssociationIdleAge = time.Second
+
+// WithAssociationIdleAge sets how long an association that a master's
+// frame made (without WithMasters) must have been without a live
+// connection before its place may be given to a new master (see
+// WithMaxAssociations). d must be at least MinAssociationIdleAge (a
+// second) and at most MaxAssociationIdleAge. The default is a minute or
+// twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when
+// zero or disabled), whichever is longer, and at most
+// MaxAssociationIdleAge: two minutes with the default Link. Since v1.25.0.
+func WithAssociationIdleAge(d time.Duration) Option {
+	return func(o *options) error {
+		if d < MinAssociationIdleAge || d > MaxAssociationIdleAge {
+			return invalidOption("association idle age %v below %v or above %v", d, MinAssociationIdleAge, MaxAssociationIdleAge)
+		}
+		o.idleAge = d
+		return nil
+	}
+}
+
+// associationIdleAge returns the idle age of WithAssociationIdleAge: by
+// default a minute or twice the keep-alive interval, at most
+// MaxAssociationIdleAge, whatever the interval.
+func (o *options) associationIdleAge() time.Duration {
+	if o.idleAge > 0 {
+		return o.idleAge
+	}
+	ka := o.link.KeepAlive
+	if ka <= 0 {
+		ka = 60 * time.Second
+	}
+	ka = min(ka, MaxAssociationIdleAge)
+	return min(MaxAssociationIdleAge, max(minAssociationIdleAge, 2*ka))
+}
+
+// WithMaxScheduledFreezesPerAssociation limits the FREEZE_AT_TIME schedules
+// one association may hold at once to n, a share of MaxScheduledFreezes;
+// the schedules of an association that a master's frame made are counted
+// against its source as well (WithMaxAssociationsPerSource), which holds
+// at most n too. A request beyond either is refused as one beyond
+// MaxScheduledFreezes is (IIN2.2 PARAMETER_ERROR). A schedule that a request of another
+// association replaces moves to that association. n must be positive and
+// below MaxScheduledFreezes; the default is 2. Since v1.25.0.
+func WithMaxScheduledFreezesPerAssociation(n int) Option {
+	return func(o *options) error {
+		if n < 1 || n >= MaxScheduledFreezes {
+			return invalidOption("scheduled freezes per association %d not positive or not below %d", n, MaxScheduledFreezes)
+		}
+		o.freezeShare = n
 		return nil
 	}
 }
@@ -292,11 +418,25 @@ const defaultMaxAssociations = 16
 // of WithMasters addresses when they are given, whose associations exist
 // from the start (n may not be smaller), else 16.
 //
-// An association frees its place when it ends, and it ends when the server
-// is closed: it outlives the connections of its master (CloseConnections
-// keeps it, and its events), so the limit counts the master addresses
-// heard since New. WithMaxAssociations(65520), one place for every master
-// address (0 to 0xFFEF), puts no limit on them.
+// An association outlives the connections of its master: CloseConnections
+// keeps it, and its events. One of WithMasters ends when the server is
+// closed. Since v1.25.0, one that a master's frame made also ends when a
+// new master needs its place, every place is taken, and it has had no live
+// connection for WithAssociationIdleAge (a master over UDP: has not been
+// heard for that long): of those, the one whose master was live least
+// recently gives its place. Its buffered events are dropped and counted
+// (EventAssociationReclaimed, Server.LimitStats), and its FREEZE_AT_TIME
+// schedules end. While no place may be given, the new master's frame is
+// dropped; nothing waits. While places are free, no association ends,
+// except that a source that holds its share (WithMaxAssociationsPerSource)
+// and makes a new master gives its own association that has been idle
+// longest, if one has been idle for the idle age. Use
+// WithMasters for masters whose events must be kept however long they are
+// away. WithMaxAssociations(65520), one place for every master address (0
+// to 0xFFEF), puts no limit on them in all.
+//
+// Each source makes at most a share of them (WithMaxAssociationsPerSource),
+// whatever the total.
 func WithMaxAssociations(n int) Option {
 	return func(o *options) error {
 		if n < 1 {

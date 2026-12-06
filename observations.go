@@ -16,4 +16,10 @@ type Observations struct {
 	// Discarded counts the calls not made because they came after Close,
 	// or still waited when Close returned.
 	Discarded uint64
+	// SecurityDelivered, SecurityDropped and SecurityDiscarded count the
+	// calls of a server's WithSecurityEvents among Delivered, Dropped and
+	// Discarded: they wait on a goroutine of their own, with a bound of
+	// their own, so that calls of the logger and metrics that do not keep
+	// up neither delay nor drop them. Zero for a client. Since v1.25.0.
+	SecurityDelivered, SecurityDropped, SecurityDiscarded uint64
 }

@@ -283,9 +283,12 @@ type SecurityEventKind uint8
 
 // The kinds of security events.
 const (
-	// EventConnectionRefused: an accepted connection was closed before
-	// it was served: its address is not among WithMasterIPs, or the
-	// server holds WithMaxConnections connections (Err says which).
+	// EventConnectionRefused: an accepted connection, or a stream of
+	// ServeConn, was closed before it was served: its address is not among
+	// WithMasterIPs, the server holds WithMaxConnections connections, or
+	// its source holds its share of them (WithMaxConnectionsPerSource,
+	// since v1.25.0). Err says which; Count says how many refusals of
+	// that reason the event stands for.
 	EventConnectionRefused SecurityEventKind = iota + 1
 	// EventHandshakeFailed: the TLS handshake of an accepted connection
 	// failed, and the connection was closed.
@@ -297,7 +300,10 @@ const (
 	EventConnectionClosed
 	// EventMasterRefused: a frame of a master link address was dropped
 	// before an association was made for it: the address is not among
-	// WithMasters, or the server holds WithMaxAssociations associations.
+	// WithMasters, the server holds WithMaxAssociations associations and
+	// none may give its place, or the frame's source holds its share of
+	// them (WithMaxAssociationsPerSource, since v1.25.0). Err says which;
+	// Count says how many refusals of that reason the event stands for.
 	EventMasterRefused
 	// EventAuthentication: secure authentication verified a critical
 	// request (Err nil) or refused it (Err wraps dnp3.ErrAuthentication):
@@ -339,6 +345,14 @@ const (
 	// Role when it had one); its keys are invalid from then on.
 	// Connection and Master are 0.
 	EventUserRemoved
+	// EventAssociationReclaimed: the association of Master, which a
+	// master's frame made, ended to give its place to a new master: every
+	// place was taken, or the new master's source held its share and this
+	// association was its own, and it had had no live connection of its
+	// source for WithAssociationIdleAge. Its buffered events were dropped
+	// (DroppedEvents) and its FREEZE_AT_TIME schedules ended. Connection
+	// is 0. Since v1.25.0.
+	EventAssociationReclaimed
 )
 
 // String returns the kind's name, for example "decision".
@@ -368,6 +382,8 @@ func (k SecurityEventKind) String() string {
 		return "user-set"
 	case EventUserRemoved:
 		return "user-removed"
+	case EventAssociationReclaimed:
+		return "association-reclaimed"
 	default:
 		return fmt.Sprintf("SecurityEventKind(%d)", uint8(k))
 	}
@@ -411,18 +427,33 @@ type SecurityEvent struct {
 	Permissions secauth.Permissions
 	// Err is the reason of a refusal or failure, nil otherwise.
 	Err error
+	// Count is the number of refusals an EventConnectionRefused or
+	// EventMasterRefused stands for, at least 1: while one waits to be
+	// delivered, the next refusals of the same kind and reason are counted
+	// into it, and it carries the latest one's Connection, Remote and
+	// Master. 0 for the other kinds. Since v1.25.0.
+	Count uint64
+	// DroppedEvents is the number of buffered events an
+	// EventAssociationReclaimed dropped; 0 for the other kinds. Since
+	// v1.25.0.
+	DroppedEvents uint64
 }
 
 // WithSecurityEvents makes the outstation report the security events of
 // [SecurityEventKind] to f. They are delivered on a goroutine of the
-// Server, with its log entries and metrics calls, one at a time and in
-// the order they happened: never on a goroutine of the protocol (a
-// channel's reader, an association, an accept loop, a timer), so f
-// delays the events after it, not a master. At most a fixed number of
-// events, entries and calls wait; one beyond is dropped and counted
-// (Server.Observations). Close waits for those that wait for at most
-// WithCloseTimeout; those left are discarded and counted. A panic in f is
-// logged and changes nothing the outstation does; the event is a copy.
+// Server, one at a time and in the order they happened, save that a
+// refusal counted into one that waits takes its place: never on a
+// goroutine of the protocol (a channel's reader, an association, an accept
+// loop, a timer), so f delays the events after it, not a master. Since
+// v1.25.0 that goroutine is their own, not the one of the log entries and
+// metrics calls, with a bound of its own: a logger or metrics that does
+// not keep up neither delays the events nor has them dropped. At most a
+// fixed number of events wait; one beyond is dropped and counted
+// (Server.Observations, SecurityDropped). Refusals of the same kind and
+// reason are counted into the one that waits (SecurityEvent.Count). Close
+// waits for those that wait for at most WithCloseTimeout; those left are
+// discarded and counted. A panic in f is logged and changes nothing the
+// outstation does; the event is a copy.
 func WithSecurityEvents(f func(SecurityEvent)) Option {
 	return func(o *options) error {
 		o.securityEvents = f
@@ -430,10 +461,58 @@ func WithSecurityEvents(f func(SecurityEvent)) Option {
 	}
 }
 
-// observe reports e to WithSecurityEvents.
+// observe reports e to WithSecurityEvents, on the lane of its own (sec).
 func (s *Server) observe(e SecurityEvent) {
-	if f := s.opts.securityEvents; f != nil {
-		s.lane.Add(func() { _ = logx.Run(s.log, "WithSecurityEvents", func() { f(e) }) })
+	f := s.opts.securityEvents
+	if f == nil {
+		return
+	}
+	if e.Kind == EventConnectionRefused || e.Kind == EventMasterRefused {
+		s.observeBatched(f, e)
+		return
+	}
+	s.sec.Add(func() { _ = logx.Run(s.log, "WithSecurityEvents", func() { f(e) }) })
+}
+
+// batchKey is the kind and reason of a refusal event.
+type batchKey struct {
+	kind   SecurityEventKind
+	reason string
+}
+
+// batchedEvent is a refusal event that waits in the lane, with the number
+// of refusals counted into it.
+type batchedEvent struct {
+	e     SecurityEvent
+	count uint64
+}
+
+// observeBatched reports the refusal e: while an event of the same kind
+// and reason waits in the lane, e is counted into it, so that refusals,
+// however many, take one place of the lane per reason. A refusal the lane
+// drops is counted as dropped there (Observations.SecurityDropped).
+func (s *Server) observeBatched(f func(SecurityEvent), e SecurityEvent) {
+	k := batchKey{kind: e.Kind}
+	if e.Err != nil {
+		k.reason = e.Err.Error()
+	}
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
+	if b := s.batched[k]; b != nil {
+		b.e = e
+		b.count++
+		return
+	}
+	b := &batchedEvent{e: e, count: 1}
+	if s.sec.TryAdd(func() {
+		s.batchMu.Lock()
+		ev := b.e
+		ev.Count = b.count
+		delete(s.batched, k)
+		s.batchMu.Unlock()
+		_ = logx.Run(s.log, "WithSecurityEvents", func() { f(ev) })
+	}) {
+		s.batched[k] = b
 	}
 }
 

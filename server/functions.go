@@ -299,7 +299,7 @@ func (a *association) synchronized(ctx context.Context, t time.Time) {
 // the schedules of FREEZE_AT_TIME (freezeAtTime).
 func (a *association) freeze(req *app.Fragment) *response {
 	if req.Function == app.FuncFreezeAtTime || req.Function == app.FuncFreezeAtTimeNoAck {
-		return &response{iin: a.srv.freezeAtTime(req.Headers)}
+		return &response{iin: a.srv.freezeAtTime(a, req.Headers)}
 	}
 	clearAfter := req.Function == app.FuncFreezeClear || req.Function == app.FuncFreezeClearNoAck
 	if iin := freezeHeadersValid(req.Headers, clearAfter); iin != 0 {
@@ -369,7 +369,10 @@ func (s *Server) freezeNow(hs []app.Header, clear bool) {
 // MaxScheduledFreezes is how many FREEZE_AT_TIME schedules the outstation
 // keeps at once; a request for more is refused. A schedule belongs to the
 // Server: a periodic one keeps its place until a new FREEZE_AT_TIME for
-// its points or Close, whatever happens to the master's connection.
+// its points or Close, whatever happens to the master's connection, or,
+// since v1.25.0, until its association gives its place to a new master
+// (WithMaxAssociations). Since v1.25.0 one association, and one source,
+// holds at most a share of them (WithMaxScheduledFreezesPerAssociation).
 const MaxScheduledFreezes = 16
 
 // minFreezeInterval is the shortest interval of a periodic FREEZE_AT_TIME
@@ -382,6 +385,10 @@ const minFreezeInterval = 100 * time.Millisecond
 // scheduledFreeze is a FREEZE_AT_TIME schedule waiting for its time.
 type scheduledFreeze struct {
 	timer *time.Timer
+	// owner is the association whose request made it; it is charged to
+	// owner and, when a frame made owner, to its source
+	// (WithMaxScheduledFreezesPerAssociation).
+	owner *association
 	// first is when it freezes first, by the outstation's clock.
 	first time.Time
 	// interval is the period of a periodic schedule, 0 for a single one.
@@ -407,10 +414,13 @@ type freezeSchedule struct {
 //
 // A periodic schedule continues until a new FREEZE_AT_TIME is received;
 // go-dnp3 reads that per point set: a new schedule for the same point
-// headers replaces the old one. Every schedule is checked before any is
-// applied. A periodic interval shorter than minFreezeInterval is served
-// as minFreezeInterval.
-func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
+// headers replaces the old one, whichever association made it: the new
+// schedule is a's. Every schedule is checked before any is applied, against
+// MaxScheduledFreezes and the share of a and of its source
+// (WithMaxScheduledFreezesPerAssociation) as they are once the request is
+// applied. A periodic interval shorter than minFreezeInterval is served as
+// minFreezeInterval.
+func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 	var scheds []freezeSchedule
 	for _, h := range hs {
 		if h.GV == app.G50V2 {
@@ -430,7 +440,7 @@ func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
 		return app.IINParameterError
 	}
 	now := s.clock.time()
-	added := map[string]bool{}
+	added, touched := map[string]bool{}, map[string]bool{}
 	for _, sc := range scheds {
 		if len(sc.points) == 0 {
 			return app.IINParameterError
@@ -438,6 +448,7 @@ func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
 		if iin := freezeHeadersValid(sc.points, false); iin != 0 {
 			return iin
 		}
+		touched[freezeKey(sc.points)] = true
 		switch {
 		case sc.at.Time == app.MaxTimestamp, sc.at.Time == 0 && sc.at.Interval == 0:
 		case sc.at.Interval == 0 && !sc.at.Time.Time().After(now):
@@ -450,13 +461,8 @@ func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
 	// two associations cannot both pass the limit check and then both add.
 	var immediate [][]app.Header
 	s.mu.Lock()
-	n := len(s.freezes)
-	for key := range added {
-		if s.freezes[key] == nil {
-			n++
-		}
-	}
-	if n > MaxScheduledFreezes {
+	if (a != nil && s.assocs[a.master] != a) || !s.freezesFit(a, touched, added) {
+		// An association that ended (reclaim) owns no schedule.
 		s.mu.Unlock()
 		return app.IINParameterError
 	}
@@ -473,9 +479,9 @@ func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
 		case sc.at.Time == 0 && interval == 0:
 			immediate = append(immediate, sc.points)
 		case sc.at.Time == 0:
-			s.scheduleFreeze(key, now.Truncate(time.Hour), interval, sc.points)
+			s.scheduleFreeze(key, now.Truncate(time.Hour), interval, sc.points).own(a)
 		default:
-			s.scheduleFreeze(key, sc.at.Time.Time(), interval, sc.points)
+			s.scheduleFreeze(key, sc.at.Time.Time(), interval, sc.points).own(a)
 		}
 	}
 	s.mu.Unlock()
@@ -483,6 +489,45 @@ func (s *Server) freezeAtTime(hs []app.Header) app.IIN {
 		s.freezeNow(hs, false)
 	}
 	return 0
+}
+
+// freezesFit reports whether the schedules, once those of touched have
+// ended and those of added have been made for a, fit MaxScheduledFreezes,
+// and the share of a and of its source. A nil a has no share. The caller
+// holds s.mu.
+func (s *Server) freezesFit(a *association, touched, added map[string]bool) bool {
+	ofSource := func(f *scheduledFreeze) bool {
+		return a != nil && a.place.charged && f.owner != nil && f.owner.place.charged && f.owner.place.src == a.place.src
+	}
+	total, mine, source := 0, 0, 0
+	for key, f := range s.freezes {
+		if touched[key] {
+			continue
+		}
+		total++
+		if a != nil && f.owner == a {
+			mine++
+		}
+		if ofSource(f) {
+			source++
+		}
+	}
+	total, mine, source = total+len(added), mine+len(added), source+len(added)
+	if total > MaxScheduledFreezes {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	return mine <= s.freezeShare && (!a.place.charged || source <= s.freezeShare)
+}
+
+// own charges f, a schedule just made (nil when the server is closed), to
+// a.
+func (f *scheduledFreeze) own(a *association) {
+	if f != nil {
+		f.owner = a
+	}
 }
 
 // freezeKey identifies the points of a schedule by their headers.
@@ -508,12 +553,13 @@ func (s *Server) cancelFreeze(key string) {
 }
 
 // scheduleFreeze freezes the points of hs at when and, with an interval,
-// every interval after it, until a new schedule for key or Close. The
-// caller holds s.mu.
-func (s *Server) scheduleFreeze(key string, when time.Time, interval time.Duration, hs []app.Header) {
+// every interval after it, until a new schedule for key or Close, and
+// returns the schedule, nil once the server is closed. The caller holds
+// s.mu.
+func (s *Server) scheduleFreeze(key string, when time.Time, interval time.Duration, hs []app.Header) *scheduledFreeze {
 	hs = append([]app.Header(nil), hs...)
 	if s.closed {
-		return
+		return nil
 	}
 	now := s.clock.time()
 	if interval > 0 && !when.After(now) {
@@ -546,6 +592,7 @@ func (s *Server) scheduleFreeze(key string, when time.Time, interval time.Durati
 		delete(s.freezes, key)
 	})
 	s.freezes[key] = f
+	return f
 }
 
 func (a *association) restartRequest(req *app.Fragment) *response {

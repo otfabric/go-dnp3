@@ -68,7 +68,7 @@ See [ERRORS.md](ERRORS.md).
 | `RequestMetrics` | Client: `OnRequest`, `OnRequestDone`, `OnRetry` |
 | `ClientMetrics` | Client: `OnTaskDropped`, `OnLateResponse` |
 | `ServerMetrics` | Server: `OnHandled`, `OnEventsDiscarded`, `OnUnsolicited` |
-| `Observations` | `Delivered`, `Dropped`, `Discarded`: the calls of the logger, metrics and security events made on a client's or server's observation goroutine, or not made |
+| `Observations` | `Delivered`, `Dropped`, `Discarded`: the calls of the logger, metrics and security events made on a client's or server's observation goroutines, or not made; `SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded` (since v1.25.0): those of them of `WithSecurityEvents`, which wait apart |
 
 See [OBSERVABILITY.md](OBSERVABILITY.md).
 
@@ -214,7 +214,7 @@ The outstation.
 | `New(opts...)` | An outstation |
 | `(*Server).ListenAndServe(addr)` | TCP (with `WithTLS`, TLS) on addr; when empty `:20000`, or `:19999` with TLS |
 | `(*Server).Serve(net.Listener)` | Accept on any listener; an Accept that returns neither a connection nor an error, or a connection whose `RemoteAddr` does not return normally, is an Accept error (the same for `Group.Serve` and `ServeByMasterIP`) |
-| `(*Server).ServeConn(io.ReadWriteCloser, net.Addr)` | Serve one stream: serial, a pipe |
+| `(*Server).ServeConn(io.ReadWriteCloser, net.Addr)` | Serve one stream: serial, a pipe. Since v1.25.0 it counts against `WithMaxConnections` and the share of its source; beyond either the stream is closed and the error matches `dnp3.ErrRefused` |
 | `(*Server).ServeUDP(net.PacketConn)` | DNP3 over UDP; answers the address that sent last |
 | `(*Server).ServeUDPTo(net.PacketConn, net.Addr)` | The same, with the master's address known from the start |
 | `(*Server).ServeUDPFixed(net.PacketConn, net.Addr)` | DNP3 over UDP answering one fixed master port (Table 13-1 case 1); datagrams from other IP addresses are ignored |
@@ -235,6 +235,7 @@ The outstation.
 | `(*Server).DecisionStats()` | The calls of `WithAuthorizer` and `SecureAuth.Classify` (`ServerDecisionStats`: `Authorizer`, `Classify`) |
 | `(*Group).Abandoned()`, `(*Group).AbandonedRunning()` | The same for the group's accepted connections (TLS handshakes, serving); its servers count their own |
 | `(*Server).Observations()` | What became of the calls of the logger, metrics and `WithSecurityEvents` (`dnp3.Observations`) |
+| `(*Server).LimitStats()`, `(*Group).LimitStats()` | What the limits refused and the associations that gave their place, since `New` (`LimitStats`: `ConnectionsRefused`, `ConnectionsRefusedPerSource`, `AssociationsRefused`, `AssociationsRefusedPerSource`, `AssociationsReclaimed`, `EventsDropped`); a group counts its connections, its servers their associations. Since v1.25.0 |
 
 ### Options
 
@@ -250,8 +251,12 @@ The outstation.
 | `WithDialer(Dialer)` | `net.Dialer` with a 10 s timeout | TCP dialer of `DialAndServe` (`DialContext(ctx, "tcp", addr)`; ctx carries the 10 s dial timeout and the cancel of `DialAndServe`'s context and `Close`, and a custom dialer must honour it); with `WithTLS` the handshake runs over its connection. A connection exactly when the error is nil: neither fails the attempt, a connection with an error is closed; failed attempts are logged wrapping `dnp3.ErrConnectFailed`. nil keeps the default. `server.Dialer` has the shape of `client.Dialer` |
 | `WithCloseTimeout(d)` | `DefaultCloseTimeout`, 5 s | How long `Close` waits for goroutines in application code (associations, the observation goroutine); one still there is abandoned and counted. At most `MaxCloseTimeout`, 1 min |
 | `WithDecisionTimeout(d)` | `dnp3.DefaultDecisionTimeout`, 5 s | The bound of each call of `WithAuthorizer` and `SecureAuth.Classify`; a call that has not returned by then refuses the request (`dnp3.ErrDecisionTimedOut`), and the master's next requests until it returns. At most `dnp3.MaxDecisionTimeout`, 1 min |
-| `WithMaxConnections(n)` | 16 | Concurrent connections, counted from accept (during a TLS handshake too); a connection beyond the limit is closed |
-| `WithMaxAssociations(n)` | the number of `WithMasters`, else 16 | Associations, one per master link address, each with its event buffers; a frame of another master address beyond them is dropped, logged at debug level and reported to `OnDecodeError`. An association ends when the server is closed, so the limit counts the master addresses heard since `New`; `New` refuses n below the number of `WithMasters`; `WithMaxAssociations(65520)` puts no limit |
+| `WithMaxConnections(n)` | 16 | Concurrent connections, counted from accept (during a TLS handshake too), and since v1.25.0 the streams of `ServeConn`; a connection beyond the limit is closed |
+| `WithMaxConnectionsPerSource(n)` | an eighth of `WithMaxConnections`, at least 1 (2) | The connections one source holds at once: an IPv4 address, an IPv6 /64, or one source for every stream without an IP address. Beyond it a connection is closed at accept, before its TLS handshake, whatever its master, TLS session or secure authentication. n below `WithMaxConnections` (1 when that is 1). Since v1.25.0 |
+| `WithMaxAssociations(n)` | the number of `WithMasters`, else 16 | Associations, one per master link address, each with its event buffers; a frame of another master address beyond them is dropped, logged at debug level and reported to `OnDecodeError`. Since v1.25.0 an association a master's frame made gives its place to a new master once every place is taken (or, to a new master of its own source, once that source holds its share) and it has had no live connection of its source for `WithAssociationIdleAge`, least recently live first; its buffered events are dropped and counted. The associations of `WithMasters` end only at `Close`. `New` refuses n below the number of `WithMasters`; `WithMaxAssociations(65520)` puts no limit on them in all, not on the share of a source |
+| `WithMaxAssociationsPerSource(n)` | an eighth of `WithMaxAssociations`, at least 1 (2) | The associations a source's frames make (the connection's source, or the datagram's over UDP); beyond it a new master's frame is dropped. Not the associations of `WithMasters`. n below `WithMaxAssociations` (1 when that is 1); with `WithMasters`, where no frame makes an association, any positive n. Since v1.25.0 |
+| `WithAssociationIdleAge(d)` | 1 min, or twice `Link.KeepAlive` when longer (2 min) | How long an association a master's frame made has had no live connection before it may give its place. At least `MinAssociationIdleAge` (1 s), at most `MaxAssociationIdleAge` (24 h); no value turns the reclaim off. Since v1.25.0 |
+| `WithMaxScheduledFreezesPerAssociation(n)` | 2 | The FREEZE_AT_TIME schedules one association, and one source, holds of `MaxScheduledFreezes`; beyond it a request is refused (IIN2.2). 1..15. Since v1.25.0 |
 | `WithMaxFragment(tx, rx)` | 2048, 2048 | Largest response sent, request reassembled |
 | `WithConfirmTimeout(d)` | 5 s | Wait for an application confirmation |
 | `WithSelectTimeout(d)` | 10 s | A SELECT's validity |
@@ -266,15 +271,16 @@ The outstation.
 | `WithFileServer(FileServer)` | none | File transfer |
 | `WithFileTimeout(d, class)` | 5 min, class 1 | An open file no request names for `d` is closed and reported with a g70v6 HANDLE_EXPIRED event in `class` |
 | `WithAuthorizer(Authorizer)` | none | A supplemental decision point asked before every request of a served function code is carried out, by the handlers or by the outstation itself (READ, WRITE, freezes, class assignment, unsolicited control, delay measurement, files): `func(ctx, Request) error`, nil allows. `Request` describes it: `Function`, `Headers` (a copy), `Seq`, `Broadcast`, `Master` (claimed), `Remote` (an address), `TLS` (verified when `VerifiedChains` is set), `Authenticated` and `User` (verified by secure authentication), `HasRole` and `Role` (the user's role, already checked), `Outstation` (the outstation's address), `Connection`, `Number`. Refusals, exemptions, the events that end a pending decision (`Close`, the end of the request's connection: `ErrDecisionEnded`) and what a decision grants are in its doc comment and [SECURITY.md](SECURITY.md#decision-points) |
-| `WithSecurityEvents(func(SecurityEvent))` | none | Typed security facts (`SecurityEventKind`): connections refused, opened and closed, failed TLS handshakes, refused master addresses, secure authentication results, key changes, role decisions, users set and removed, decisions, callbacks that ended their goroutine; keyed by `Connection`, `Master`, `Request`, `User`. See [OBSERVABILITY.md](OBSERVABILITY.md#security-events) |
+| `WithSecurityEvents(func(SecurityEvent))` | none | Typed security facts (`SecurityEventKind`): connections refused, opened and closed, failed TLS handshakes, refused master addresses, secure authentication results, key changes, role decisions, users set and removed, decisions, callbacks that ended their goroutine, associations that gave their place (since v1.25.0); keyed by `Connection`, `Master`, `Request`, `User`. Delivered on a goroutine of their own (since v1.25.0); refusals of one reason are counted into the one that waits (`Count`). See [OBSERVABILITY.md](OBSERVABILITY.md#security-events) |
 | `WithSecureAuthentication(SecureAuth)` | off | Challenge critical requests, accept aggressive mode, keep the security statistics: `User` (a user without a role; its `MAC` is the algorithm of every challenge; may be left without keys when `Users` is set), `Users` (users with a role, `[]User`), `RequireRole` (refuse the users without a role), `Classify` (`PermissionClassifier`: the permissions of Table 7-12 a request needs beyond what the outstation requires; unclassified requests are refused for every role but SINGLEUSER), `Critical` (default `DefaultCritical`, the same as `secauth.DefaultCritical`; always completed with `secauth.MandatoryCritical`), `ReplyTimeout` (default `DefaultReplyTimeout`, 2 s), `StatisticsClass` (default 1), `StatisticsThreshold` (all statistics; unset: the defaults of Table 7-6), `Thresholds` (per statistic, 1..65 535), `NoAggressiveMode`, `ExpectedKeyChangeInterval` (default 30 min, negative: off), `ExpectedKeyChangeCount` (default 2000), `MaxKeyStatusRequests` (default 5, 2..255) |
 
 Constants: `DefaultPort` (20000), `DefaultTLSPort` (19999), `DefaultEventLimit` (100),
 `DefaultFileTimeout` (5 min), `DefaultReplyTimeout` (2 s), `DefaultExpectedKeyChangeInterval` (30 min),
 `DefaultExpectedKeyChangeCount` (2000), `DefaultMaxKeyStatusRequests` (5), `MaxScheduledFreezes` (16: the FREEZE_AT_TIME
-requests the server keeps waiting at once, counted across all associations;
-a periodic one keeps its place until `Close`, and an interval below 100 ms
-is served as 100 ms); `MaxConcurrentBatches` (32: the `Database.Batch` functions that run at once on one database), `MaxBatchUpdates` (16384: the updates one `Batch` stages); the variable `DefaultCritical`. Errors of `Database.Batch`: `ErrBatchBusy`, `ErrBatchFull`, `ErrBatchConflict`, `ErrBatchInvalidated`. `Class` is an event class
+requests the server keeps waiting at once, counted across all associations,
+each association and source holding a share, `WithMaxScheduledFreezesPerAssociation`;
+a periodic one keeps its place until `Close` or until its association gives its place, and an interval below 100 ms
+is served as 100 ms); `MinAssociationIdleAge` (1 s) and `MaxAssociationIdleAge` (24 h), the shortest and longest `WithAssociationIdleAge`; `MaxConcurrentBatches` (32: the `Database.Batch` functions that run at once on one database), `MaxBatchUpdates` (16384: the updates one `Batch` stages); the variable `DefaultCritical`. Errors of `Database.Batch`: `ErrBatchBusy`, `ErrBatchFull`, `ErrBatchConflict`, `ErrBatchInvalidated`. `Class` is an event class
 (1..3) as `PointConfig`, `Unsolicited` and `SecureAuth` take it.
 
 ### Database

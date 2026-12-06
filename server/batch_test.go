@@ -274,7 +274,7 @@ func TestBatchFailureAppliesNothing(t *testing.T) {
 			t.Errorf("%s: Failed %d, want %d", c.name, got, i+1)
 		}
 	}
-	srv.lane.Settle()
+	srv.settle()
 	logs.mu.Lock()
 	_, logged := logs.stack["Database.Batch function"]
 	logs.mu.Unlock()

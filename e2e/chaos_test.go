@@ -487,8 +487,9 @@ func TestParallelMastersSecureAuthAndFiles(t *testing.T) {
 	user := secauth.User{Number: 1, UpdateKey: []byte("0123456789abcdef")}
 	files := newMemFS()
 	handler := &relay{status: app.StatusSuccess}
+	// Every master connects from the loopback address: one source.
 	srv, err := server.New(server.WithMasters(addrs...), server.WithHandler(handler), server.WithFileServer(files),
-		server.WithSecureAuthentication(server.SecureAuth{User: user}))
+		server.WithSecureAuthentication(server.SecureAuth{User: user}), server.WithMaxConnectionsPerSource(15))
 	if err != nil {
 		t.Fatal(err)
 	}

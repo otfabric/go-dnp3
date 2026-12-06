@@ -88,7 +88,7 @@ func TestFreezeReplacedWhileFreezing(t *testing.T) {
 	var once sync.Once
 	rec.setOnDiscard(func(int, int) {
 		once.Do(func() {
-			replaced <- s.freezeAtTime([]app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later}), points})
+			replaced <- s.freezeAtTime(nil, []app.Header{app.Counted(app.G50V2, app.AbsoluteTime{Time: later}), points})
 		})
 	})
 	m.send(freezeReq(1, app.AbsoluteTime{Time: app.TimestampOf(s.Now().Add(200 * time.Millisecond))}, points))

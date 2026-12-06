@@ -65,7 +65,8 @@ func TestManyMasters(t *testing.T) {
 	for i := range addrs {
 		addrs[i] = link.Address(1 + i)
 	}
-	srv, err := server.New(server.WithMasters(addrs...))
+	// Every master connects from the loopback address: one source.
+	srv, err := server.New(server.WithMasters(addrs...), server.WithMaxConnectionsPerSource(15))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,8 @@ func TestRapidOpenClose(t *testing.T) {
 	for i := range masters {
 		masters[i] = link.Address(1 + i)
 	}
-	srv, err := server.New(server.WithMasters(masters...), server.WithMaxConnections(64))
+	// Every master connects from the loopback address: one source.
+	srv, err := server.New(server.WithMasters(masters...), server.WithMaxConnections(64), server.WithMaxConnectionsPerSource(63))
 	if err != nil {
 		t.Fatal(err)
 	}
