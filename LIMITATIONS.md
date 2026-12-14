@@ -157,7 +157,13 @@ do not cover:
   handed to the transport, `ServerMetrics.OnHandled` a request handled, and
   neither is an acknowledgement by the master or an effect on a device.
 - **The master** has no `SecurityEvent`: its facts are its errors, the
-  `Metrics` callbacks and the log. Refused connections of a `Group` are
+  `Metrics` callbacks and the log. Its framing errors, decode errors and
+  late responses wait on a lane of their own, counted in the `Security`
+  fields of `Observations` (since v1.26.0); its other security facts
+  (secure-authentication warnings, refusals in `OnRequestDone`, the dual
+  end point's log entries) are ordinary observations, and
+  `SecurityStatistics` counts the secure-authentication ones without a
+  consumer. Refused connections of a `Group` are
   reported to its first server's `WithSecurityEvents`.
 - **`runtime.Goexit`** on a goroutine of the application (the caller of
   `Serve`, `DialAndServe` or a request method) ends that goroutine: the
@@ -258,7 +264,13 @@ defines no coding for it.
   share) and it has had no live connection for `WithAssociationIdleAge`,
   and its buffered events are dropped (counted, and reported as
   `EventAssociationReclaimed`); while none may, a frame of another master
-  address is dropped. Each source makes at most its share of them
+  address is dropped. Since v1.26.0 an association in the application's
+  code (a `Handler` or `FileServer` method, a `File`'s `Read`, `Write` or
+  `Close`, a decision hook), abandoned or not, or with an open file (until
+  the master closes it or `WithFileTimeout`, 5 min by default), counts as
+  live and keeps its place: code that hangs keeps its master's association, and can keep
+  out new masters. A handler call that starts in the few microseconds
+  between the reclaim's check and the association's end is not counted. Each source makes at most its share of them
   (`WithMaxAssociationsPerSource`). A master whose events must be kept
   however long it is away is named with `WithMasters`: those associations
   end only at `Close`. `WithMaxAssociations(65520)` removes the total
@@ -315,13 +327,22 @@ defines no coding for it.
   it returns, it keeps its place (a master's next requests are refused
   without calling the hook, the dual end point's decision place stays
   taken). The library cannot end the call.
-- **Observation goroutine**: the logger, metrics and `WithSecurityEvents`
-  of a client or server share one goroutine; at most 1024 calls wait, one
-  beyond is dropped and counted (`Observations`).
+- **Observation goroutines**: the logger and metrics of a client or
+  server share one goroutine; `WithSecurityEvents` and the
+  security-relevant metrics (`OnFramingError`, `OnDecodeError`,
+  `OnLateResponse`) another. On each at most 1024 calls wait, one beyond
+  is dropped and counted (`Observations`, the `Security` fields apart).
+  Their relative order is not kept.
+- **State changes wait for the `Handler`**: a client's `WithStateHandler`
+  runs on the dispatcher with the measurements; a `Handler` that blocks
+  holds them, and changes that follow each other while it does are
+  delivered as one, the errors of the others not reported.
 - **Writes without deadlines**: a stream that has no `SetWriteDeadline`
   (a serial port, an `io.ReadWriteCloser` of the application) whose
   `Write` has not returned within the channel's write timeout (10 s) is
   closed, ending the channel; the other writers on it do not wait longer.
+  Since v1.26.0 a stream that has `SetWriteDeadline` and ignores it is
+  closed the same way after twice the write timeout.
 - **Frames for another address are dropped**: a master hears only frames
   sent to its own address (`client.WithAddresses`). An outstation whose
   unsolicited responses go to a configured destination address (some

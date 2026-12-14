@@ -68,7 +68,7 @@ See [ERRORS.md](ERRORS.md).
 | `RequestMetrics` | Client: `OnRequest`, `OnRequestDone`, `OnRetry` |
 | `ClientMetrics` | Client: `OnTaskDropped`, `OnLateResponse` |
 | `ServerMetrics` | Server: `OnHandled`, `OnEventsDiscarded`, `OnUnsolicited` |
-| `Observations` | `Delivered`, `Dropped`, `Discarded`: the calls of the logger, metrics and security events made on a client's or server's observation goroutines, or not made; `SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded` (since v1.25.0): those of them of `WithSecurityEvents`, which wait apart |
+| `Observations` | `Delivered`, `Dropped`, `Discarded`: the calls of the logger, metrics and security events made on a client's or server's observation goroutines, or not made; `SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded`: those of them that report security-relevant facts, which wait apart: `WithSecurityEvents` (since v1.25.0), `Metrics.OnFramingError`, `Metrics.OnDecodeError` and `ClientMetrics.OnLateResponse` (since v1.26.0) |
 
 See [OBSERVABILITY.md](OBSERVABILITY.md).
 
@@ -87,7 +87,7 @@ The master for one outstation.
 | `(*Client).Abandoned()` | Goroutines `Close` returned without (still in application code at its deadline, its caller, a pending `Accept`); never decreases |
 | `(*Client).AbandonedRunning()` | Those of them that have not ended yet |
 | `(*Client).DecisionStats()` | The calls of the dual end point's `allow` (`dnp3.DecisionStats`) |
-| `(*Client).Observations()` | What became of the calls of the logger and metrics (`dnp3.Observations`) |
+| `(*Client).Observations()` | What became of the calls of the logger and metrics (`dnp3.Observations`); since v1.26.0 the `Security` fields count the framing errors, decode errors and late responses |
 | `(*Client).State()`, `Addr()`, `Outstation()` | Accessors |
 | `(*Client).SecurityStatistics()` | The master's security statistics, indexed by `secauth.Statistic` (session key changes, challenges answered, errors received, ...); all zero without secure authentication |
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -385,3 +386,124 @@ func TestFreezeSchedulesShareWithMasters(t *testing.T) {
 }
 
 var _ = errors.New
+
+// gatedFramingMetrics blocks in OnFrameReceived (blockedMetrics) and counts the
+// framing and decode errors made.
+type gatedFramingMetrics struct {
+	blockedMetrics
+	framing, decode *atomic.Int64
+}
+
+func (m gatedFramingMetrics) OnFramingError(net.Addr, error) { m.framing.Add(1) }
+func (m gatedFramingMetrics) OnDecodeError(net.Addr, error)  { m.decode.Add(1) }
+
+// TestFramingErrorsAdmittedPastOrdinaryObservations (OBS-R03): with the
+// metrics blocked in OnFrameReceived and a master's traffic filling the
+// ordinary lane until it drops, the framing and decode errors that follow,
+// input that breaks framing or structure (OBS-R02), are delivered through
+// the security lane, and the drops are ordinary ones only.
+func TestFramingErrorsAdmittedPastOrdinaryObservations(t *testing.T) {
+	g := newGate()
+	g.armed.Store(true)
+	defer g.open()
+	var framing, decode atomic.Int64
+	srv, err := New(WithMasters(1), WithMetrics(gatedFramingMetrics{blockedMetrics{g: g}, &framing, &decode}),
+		WithCloseTimeout(100*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newPipeMasters(t, srv)
+	m.read(1, 0)
+	g.wait(t)
+	for i := 1; srv.Observations().Dropped == 0; i++ {
+		if i > 2*logx.LaneDepth {
+			t.Fatal("the lane did not fill")
+		}
+		m.read(1, uint8(i&0x0F))
+	}
+	srv.opts.metrics.OnFramingError(nil, errors.New("bad CRC"))
+	srv.opts.metrics.OnDecodeError(nil, errors.New("bad header"))
+	eventually(t, "the framing and decode errors", func() bool { return framing.Load() == 1 && decode.Load() == 1 })
+	o := srv.Observations()
+	if o.Dropped == 0 || o.SecurityDropped != 0 || o.SecurityDelivered < 2 {
+		t.Fatalf("Observations %+v: want the two errors delivered, ordinary drops only", o)
+	}
+}
+
+// TestRefusalBatchesDiscardedAtClose (OBS-R03, shutdown): refusals counted
+// into a batched event that Close discards are counted as security
+// discards, each of them, and a refusal after Close is discarded and
+// counted, not counted into a batch no one delivers.
+func TestRefusalBatchesDiscardedAtClose(t *testing.T) {
+	g := newGate()
+	g.armed.Store(true)
+	defer g.open()
+	srv, err := New(WithCloseTimeout(50*time.Millisecond), WithSecurityEvents(func(SecurityEvent) { g.hit() }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.observe(SecurityEvent{Kind: EventConnectionOpened})
+	g.wait(t)
+	for i := range 10 {
+		srv.observe(SecurityEvent{Kind: EventMasterRefused, Master: link.Address(i), Err: errSourceAssociations})
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if o := srv.Observations(); o.SecurityDiscarded != 10 {
+		t.Fatalf("Observations %+v: want the 10 refusals discarded", o)
+	}
+	for i := range 3 {
+		srv.observe(SecurityEvent{Kind: EventMasterRefused, Master: link.Address(i), Err: errSourceAssociations})
+	}
+	if o := srv.Observations(); o.SecurityDiscarded != 13 {
+		t.Fatalf("Observations %+v: want 13 refusals discarded", o)
+	}
+}
+
+// TestFramingFloodLeavesSecurityEventsRoom (OBS-R03): framing errors, one
+// per frame a peer sends at will, take at most SharedDepth places of the
+// security lane: with its consumer blocked and a flood of them dropped
+// beyond that share, a security event that follows is still admitted.
+func TestFramingFloodLeavesSecurityEventsRoom(t *testing.T) {
+	g := newGate()
+	g.armed.Store(true)
+	defer g.open()
+	var framing, decode atomic.Int64
+	events := make(chan SecurityEvent, 4)
+	srv, err := New(WithCloseTimeout(100*time.Millisecond),
+		WithMetrics(gatedFramingMetrics{blockedMetrics{g: newGate()}, &framing, &decode}),
+		WithSecurityEvents(func(e SecurityEvent) {
+			g.hit()
+			events <- e
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	srv.observe(SecurityEvent{Kind: EventConnectionOpened})
+	g.wait(t)
+	const extra = 100
+	for range logx.SharedDepth + extra {
+		srv.opts.metrics.OnFramingError(nil, errors.New("bad CRC"))
+	}
+	if o := srv.Observations(); o.SecurityDropped != extra {
+		t.Fatalf("Observations %+v: want %d framing errors dropped beyond the share", o, extra)
+	}
+	srv.observe(SecurityEvent{Kind: EventKeyChange})
+	if o := srv.Observations(); o.SecurityDropped != extra {
+		t.Fatalf("Observations %+v: the security event was dropped", o)
+	}
+	g.open()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-events:
+			if e.Kind == EventKeyChange {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the security event was not delivered")
+		}
+	}
+}

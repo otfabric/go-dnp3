@@ -212,14 +212,14 @@ func (m *allMetrics) OnUnsolicited(net.Addr, int, error) { m.did("ServerMetrics.
 // application's; one that does not return normally is logged, naming it,
 // and the caller goes on. Nil metrics stay nil.
 func TestGuardedMetrics(t *testing.T) {
-	if Metrics(nil, nil, nil) != nil || RequestMetrics(nil, nil, nil) != nil || ClientMetrics(nil, nil, nil) != nil || ServerMetrics(nil, nil, nil) != nil {
+	if Metrics(nil, nil, nil, nil) != nil || RequestMetrics(nil, nil, nil) != nil || ClientMetrics(nil, nil, nil, nil) != nil || ServerMetrics(nil, nil, nil) != nil {
 		t.Fatal("nil metrics are not nil once guarded")
 	}
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			l, buf := recorded()
 			m := &allMetrics{fail: fail}
-			mm, rm, cm, sm := Metrics(m, l, nil), RequestMetrics(m, l, nil), ClientMetrics(m, l, nil), ServerMetrics(m, l, nil)
+			mm, rm, cm, sm := Metrics(m, l, nil, nil), RequestMetrics(m, l, nil), ClientMetrics(m, l, nil, nil), ServerMetrics(m, l, nil)
 			for _, c := range metricsCalls {
 				buf.Reset()
 				c.call(mm, rm, cm, sm)
@@ -338,7 +338,7 @@ func (m *fragmentMetrics) OnFragmentSent(_ net.Addr, f *app.Fragment, _ int) {
 func TestMetricsGetACopy(t *testing.T) {
 	q := NewLane()
 	m := &fragmentMetrics{}
-	mm := Metrics(m, nil, q)
+	mm := Metrics(m, nil, q, q)
 	good := &app.Fragment{Control: app.Control{FIR: true, FIN: true}, Function: app.FuncRead,
 		Headers: []app.Header{app.AllObjects(app.G60V1)}}
 	bad := &app.Fragment{Control: app.Control{FIR: true, FIN: true}, Function: app.FuncRead,

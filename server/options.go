@@ -363,6 +363,14 @@ const MinAssociationIdleAge = time.Second
 // twice the link's keep-alive interval (Link.KeepAlive, 60 seconds when
 // zero or disabled), whichever is longer, and at most
 // MaxAssociationIdleAge: two minutes with the default Link. Since v1.25.0.
+//
+// An association in the application's code, a Handler or FileServer
+// method, a File's Read, Write or Close, or a decision hook
+// (WithAuthorizer, SecureAuth.Classify) that has not returned, abandoned
+// at its bound or not, counts as live: its place is not given while that
+// code runs, nor while the association has an open file, which
+// WithFileTimeout closes at the latest (since v1.26.0). Once the code returns, the association may
+// give its place as soon as its connection has been gone for d.
 func WithAssociationIdleAge(d time.Duration) Option {
 	return func(o *options) error {
 		if d < MinAssociationIdleAge || d > MaxAssociationIdleAge {

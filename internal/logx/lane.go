@@ -36,7 +36,9 @@ type Lane struct {
 	idle    chan struct{} // closed when no goroutine runs
 
 	delivered, dropped, discarded atomic.Uint64
-	abandoned                     atomic.Bool
+	// shared counts the observations of AddShared that wait or run.
+	shared    atomic.Int32
+	abandoned atomic.Bool
 	// read is when refresh was last asked for (UnixNano): Refresh.
 	read atomic.Int64
 
@@ -79,6 +81,47 @@ func (l *Lane) Add(f func()) {
 		return
 	}
 	l.add(f)
+}
+
+// SharedDepth is how many observations of AddShared wait in a Lane at
+// most: the other LaneDepth-SharedDepth places stay for those of Add.
+const SharedDepth = LaneDepth / 4
+
+// AddShared is Add for an observation of a class that one peer can make
+// at will, one per frame (framing and decode errors, late responses): at
+// most SharedDepth of them wait at once, one beyond is dropped and
+// counted, so that they cannot take the places of the others.
+func (l *Lane) AddShared(f func()) {
+	if l == nil {
+		f()
+		return
+	}
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	if closed {
+		l.discarded.Add(1)
+		return
+	}
+	if l.shared.Add(1) > SharedDepth {
+		l.shared.Add(-1)
+		l.dropped.Add(1)
+		return
+	}
+	if !l.add(func() {
+		defer l.shared.Add(-1)
+		f()
+	}) {
+		l.shared.Add(-1)
+	}
+}
+
+// Discard counts n observations that were not made because Close
+// discarded what they had been counted into (a batch of them).
+func (l *Lane) Discard(n uint64) {
+	if l != nil {
+		l.discarded.Add(n)
+	}
 }
 
 // TryAdd is Add, and reports whether f was queued: false when it was

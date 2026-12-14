@@ -158,7 +158,7 @@ func TestLoggerReadsStateOnAuthenticationPaths(t *testing.T) {
 		t.Helper()
 		before := h.entries.Load()
 		f()
-		c.lane.Settle()
+		c.settle()
 		if h.entries.Load() == before {
 			t.Errorf("%s: nothing logged", what)
 		}

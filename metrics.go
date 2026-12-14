@@ -15,7 +15,12 @@ import (
 //
 // The client or the server calls the methods on a goroutine of its own,
 // with its log entries, one call at a time and in the order the protocol
-// made them: never on a goroutine of the protocol (a channel's reader, a
+// made them, except OnFramingError, OnDecodeError and
+// ClientMetrics.OnLateResponse: since v1.26.0 these security-relevant
+// calls are made on a second goroutine, one at a time and in order among
+// themselves but at the same time as the others, so an implementation
+// that keeps state across them and the other methods synchronizes it.
+// Neither goroutine is one of the protocol (a channel's reader, a
 // session, an association, an accept or reconnect loop, a timer), and
 // holding none of its locks, so they may call into the client or the
 // server, and a request they make is answered. A method that blocks

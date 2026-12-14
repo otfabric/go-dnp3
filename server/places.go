@@ -545,7 +545,12 @@ func (a *association) lastLive() (time.Time, bool) {
 // idle queue (all associations, or of's): one whose key was early is put
 // back for when it may be idle, one a stream connection of its source
 // keeps live (its charge followed its master to that stream's source) is
-// taken out until that connection ends. The caller holds s.mu.
+// taken out until that connection ends. One that is in the application's
+// code (a handler or a decision hook that has not returned, abandoned or
+// not), or that has an open file, counts as live now: it is put back for
+// WithAssociationIdleAge from now, so that its goroutines stay charged to
+// its place and its master keeps its account of abandoned decisions
+// (CONC-R02 requirements 3 and 4). The caller holds s.mu.
 func (s *Server) reclaimable(now time.Time, of *source) *association {
 	q := &s.idleQ
 	if of != nil {
@@ -561,6 +566,8 @@ func (s *Server) reclaimable(now time.Time, of *source) *association {
 		switch {
 		case isLive:
 			s.untrack(a)
+		case a.inApp.Load() > 0 || a.openFiles.Load() > 0:
+			s.track(a, now)
 		case !live.Add(s.idleAge).Equal(a.place.idleAt):
 			s.track(a, live)
 		case !s.follow(a, now, true):

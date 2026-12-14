@@ -196,7 +196,7 @@ func New(opts ...Option) (*Server, error) {
 		// dnp3.ServerMetrics hides it: say which was found.
 		s.log.Debug("metrics configured", "server_metrics", sm != nil)
 	}
-	s.opts.metrics = logx.Metrics(o.metrics, s.log, lane)
+	s.opts.metrics = logx.Metrics(o.metrics, s.log, lane, s.sec)
 	s.db = newDatabase(s)
 	for _, m := range o.masters {
 		s.configure(m)
@@ -903,6 +903,7 @@ func (s *Server) close(serving, observing bool) error {
 	if s.sec.Close(max(time.Until(deadline), 0), observing) {
 		s.abandoned.Add(1)
 	}
+	s.discardBatched()
 	return nil
 }
 

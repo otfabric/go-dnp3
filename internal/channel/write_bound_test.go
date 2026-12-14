@@ -71,6 +71,40 @@ func TestWriteWithoutDeadlineBounded(t *testing.T) {
 	}
 }
 
+// deafStream is a stuckStream that takes write deadlines and ignores them.
+type deafStream struct{ *stuckStream }
+
+func (deafStream) SetWriteDeadline(time.Time) error { return nil }
+
+// TestWriteIgnoringDeadlineBounded (C1): a stream that takes write
+// deadlines but ignores them, and whose Write does not return, holds the
+// channel's other writers for twice WriteTimeout at most: the channel is
+// then closed with ErrTimeout. Before v1.26.0 only a stream without write
+// deadlines had this bound.
+func TestWriteIgnoringDeadlineBounded(t *testing.T) {
+	s := deafStream{newStuckStream()}
+	ch := New(s, Config{WriteTimeout: 50 * time.Millisecond})
+	a := ch.AddSession(SessionConfig{Local: masterAddr, Remote: outstationAddr, Master: true})
+	b := ch.AddSession(SessionConfig{Local: masterAddr + 1, Remote: outstationAddr, Master: true})
+	ch.Start()
+	defer ch.Close(nil)
+	go func() { _ = a.SendUnconfirmed(context.Background(), payload(5)) }()
+	<-s.entered
+	done := make(chan error, 1)
+	go func() { done <- b.SendUnconfirmed(context.Background(), payload(5)) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, dnp3.ErrConnectionLost) && !errors.Is(err, dnp3.ErrClosed) {
+			t.Fatalf("the other writer: %v, want the channel's failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the other writer waits for a Write that ignores its deadline")
+	}
+	if err := ch.Err(); !errors.Is(err, dnp3.ErrTimeout) {
+		t.Fatalf("channel error %v, want dnp3.ErrTimeout", err)
+	}
+}
+
 // TestCloseWaitsForNoWrite (C11): Close of a channel whose write blocks
 // returns at once, and the writers waiting for that write fail.
 func TestCloseWaitsForNoWrite(t *testing.T) {

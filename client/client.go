@@ -88,8 +88,10 @@ type Client struct {
 	closeCh chan struct{}
 	wg      workers.Group
 	// lane delivers the calls of the application's logger and metrics,
-	// off the client's goroutines.
-	lane *logx.Lane
+	// off the client's goroutines; sec those of the metrics that report
+	// security-relevant facts (framing and decode errors, late responses),
+	// with a bound of their own (OBS-R03).
+	lane, sec *logx.Lane
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
 	abandoned atomic.Int64
@@ -145,6 +147,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 		addr:    addr,
 		opts:    o,
 		lane:    lane,
+		sec:     logx.NewLane(),
 		log:     logx.New(o.logger, "client", "remote", addr, "outstation", o.remote).On(lane),
 		turn:    make(chan struct{}, 1),
 		tasks:   make(chan task, 8),
@@ -159,13 +162,13 @@ func New(addr string, opts ...Option) (*Client, error) {
 	rm, _ := o.metrics.(dnp3.RequestMetrics)
 	c.rm = logx.RequestMetrics(rm, c.log, lane)
 	cm, _ := o.metrics.(dnp3.ClientMetrics)
-	c.cm = logx.ClientMetrics(cm, c.log, lane)
+	c.cm = logx.ClientMetrics(cm, c.log, lane, c.sec)
 	if o.metrics != nil {
 		// A wrapper around the application's Metrics that does not forward
 		// the optional interfaces hides them: say which were found.
 		c.log.Debug("metrics configured", "request_metrics", rm != nil, "client_metrics", cm != nil)
 	}
-	c.opts.metrics = logx.Metrics(o.metrics, c.log, lane)
+	c.opts.metrics = logx.Metrics(o.metrics, c.log, lane, c.sec)
 	if o.dualListener != nil {
 		c.dual = &dualEndpoint{c: c, l: o.dualListener, allow: o.dualAllow, wake: make(chan struct{}, 1),
 			hook:       decision.New("WithDualEndpoint allow", o.decisionTimeout),
@@ -623,6 +626,9 @@ func (c *Client) Close() error {
 	if c.lane.Close(max(time.Until(deadline), 0), observing) {
 		c.abandoned.Add(1)
 	}
+	if c.sec.Close(max(time.Until(deadline), 0), observing) {
+		c.abandoned.Add(1)
+	}
 	return nil
 }
 
@@ -652,15 +658,24 @@ func (c *Client) AbandonedRunning() int {
 	if c.lane.Left() {
 		n++
 	}
+	if c.sec.Left() {
+		n++
+	}
 	return n
 }
 
 // Observations returns what became of the calls of the logger and
-// metrics: they are made on a goroutine of their own, never on one of the
-// client's.
+// metrics: they are made on goroutines of their own, never on one of the
+// client's. Since v1.26.0 the security-relevant calls (Metrics'
+// OnFramingError and OnDecodeError, ClientMetrics' OnLateResponse) have a
+// goroutine, a bound and counts of their own (the Security fields), which
+// the totals include.
 func (c *Client) Observations() dnp3.Observations {
-	st := c.lane.Stats()
-	return dnp3.Observations{Delivered: st.Delivered, Dropped: st.Dropped, Discarded: st.Discarded}
+	st, ss := c.lane.Stats(), c.sec.Stats()
+	return dnp3.Observations{
+		Delivered: st.Delivered + ss.Delivered, Dropped: st.Dropped + ss.Dropped, Discarded: st.Discarded + ss.Discarded,
+		SecurityDelivered: ss.Delivered, SecurityDropped: ss.Dropped, SecurityDiscarded: ss.Discarded,
+	}
 }
 
 // lateResponse reports a response fragment no request takes

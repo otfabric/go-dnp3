@@ -88,7 +88,9 @@ type Client struct {
 	// queued for it.
 
 	// lane delivers the calls of the application's logger and metrics,
-	// off the client's goroutines.
+	// off the client's goroutines; sec those of the metrics that report
+	// security-relevant facts (framing and decode errors, late responses),
+	// with a bound of their own (OBS-R03).
 
 	// abandoned counts the goroutines Close returned without: still in
 	// the application's code at its deadline.
@@ -328,7 +330,7 @@ ListDirectory reads the directory name and returns its entries. A listing longer
 func (c *Client) Observations() dnp3.Observations
 ```
 
-Observations returns what became of the calls of the logger and metrics: they are made on a goroutine of their own, never on one of the client's.
+Observations returns what became of the calls of the logger and metrics: they are made on goroutines of their own, never on one of the client's. Since v1.26.0 the security-relevant calls (Metrics' OnFramingError and OnDecodeError, ClientMetrics' OnLateResponse) have a goroutine, a bound and counts of their own (the Security fields), which the totals include.
 
 #### func (Client) Operate
 

@@ -416,19 +416,20 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 	// exitedWrite: wmu is unlocked and the channel closed.
 	//
 	// The stream may be the application's. One with write deadlines gets
-	// WriteTimeout as its deadline; for one without, a write that has not
-	// returned within WriteTimeout closes the channel, which closes the
+	// WriteTimeout as its deadline. For every stream, a write that has not
+	// returned within its bound closes the channel, which closes the
 	// stream: the other writers do not wait for it, and Close never does.
-	var watchdog *time.Timer
-	if _, ok := c.stream.(writeDeadliner); !ok {
-		// One timer for the channel's writes, which wmu serializes.
-		if c.watchdog == nil {
-			c.watchdog = time.AfterFunc(c.cfg.WriteTimeout, c.writeTimedOut)
-		} else {
-			c.watchdog.Reset(c.cfg.WriteTimeout)
-		}
-		watchdog = c.watchdog
+	// The bound is WriteTimeout, or twice it for a stream with write
+	// deadlines, whose own deadline ends the write first unless the stream
+	// ignores it.
+	bound := c.writeBound()
+	// One timer for the channel's writes, which wmu serializes.
+	if c.watchdog == nil {
+		c.watchdog = time.AfterFunc(bound, c.writeTimedOut)
+	} else {
+		c.watchdog.Reset(bound)
 	}
+	watchdog := c.watchdog
 	fail, err := logx.Try("Stream.Write", func() error {
 		if d, ok := c.stream.(writeDeadliner); ok {
 			_ = d.SetWriteDeadline(time.Now().Add(c.cfg.WriteTimeout))
@@ -436,9 +437,7 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 		_, err := c.stream.Write(b)
 		return err
 	})
-	if watchdog != nil {
-		watchdog.Stop()
-	}
+	watchdog.Stop()
 	returned = true
 	<-c.wmu
 	c.cfg.Log.Report(fail)
@@ -456,7 +455,17 @@ func (c *Channel) write(f *link.Frame) (int, error) {
 // writeTimedOut closes the channel for a write of a stream without write
 // deadlines that has not returned within WriteTimeout.
 func (c *Channel) writeTimedOut() {
-	c.Close(fmt.Errorf("%w: write: %w: not done within %v", dnp3.ErrConnectionLost, dnp3.ErrTimeout, c.cfg.WriteTimeout))
+	c.Close(fmt.Errorf("%w: write: %w: not done within %v", dnp3.ErrConnectionLost, dnp3.ErrTimeout, c.writeBound()))
+}
+
+// writeBound is how long a write may take before the watchdog closes the
+// channel: WriteTimeout, or twice it for a stream with write deadlines,
+// whose own deadline ends the write first unless the stream ignores it.
+func (c *Channel) writeBound() time.Duration {
+	if _, ok := c.stream.(writeDeadliner); ok {
+		return 2 * c.cfg.WriteTimeout
+	}
+	return c.cfg.WriteTimeout
 }
 
 // acquireWrite takes wmu, and reports false without it once the channel

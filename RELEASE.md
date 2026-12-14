@@ -1,5 +1,48 @@
 # go-dnp3 Releases
 
+## v1.26.0
+
+**Date:** 2026-12-14
+**Previous release:** v1.25.0
+
+The repository moves to otfabric/engineering policy 1.11 (enforced), after two independent reviews: one of v1.25.0 against policies 1.8 to 1.11, and one of these fixes. This release fixes what they found. An association in the application's code is no longer reclaimed: before, each reclaim left one more goroutine in a `Handler`, a `File` or a decision hook and gave the next association a fresh budget of abandoned decisions, so `WithMaxAssociations` no longer bounded them. The framing errors, decode errors and late responses of a client and a server wait on the security lane, apart from the other metrics and the log, within a share that leaves the other security events their places (OBS-R03). A refusal counted into a batched event that `Close` discarded is counted as discarded. A stream that takes write deadlines and ignores them is closed after twice the write timeout.
+
+This is a minor release under engineering ADR-0021 (a defect remedied: CONC-R02 requirements 3 and 4, the reclaim; requirement 3, the write bound) and ADR-0022 (OBS-R03, the lanes): the behaviour of v1 changes, without an option to restore it. No exported identifier is added or removed; see Upgrading.
+
+## Upgrading
+
+### Breaking
+
+- An association whose goroutine is in the application's code, a `Handler` or `FileServer` method or a `File`'s `Read`, `Write` or `Close`, or with a decision hook call (`WithAuthorizer`, `SecureAuth.Classify`) that has not returned, abandoned at its bound or not, counts as live: it does not give its place to a new master while that code runs, nor while it has an open file, which `WithFileTimeout` (5 minutes by default) closes at the latest, so that `File.Close` runs for an association that still holds its place. Once the code returns, it may give its place as soon as its connection has been gone for `WithAssociationIdleAge`. When no other association may give its place, the new master's frame is dropped, counted and reported as `EventMasterRefused`, as when every place is live. Before (v1.25.0), such an association was reclaimed: its goroutine stayed in the application's code while a new association took its place, so `WithMaxAssociations` did not bound the goroutines in a hung handler, and the new association of the same master started with no abandoned decisions. Who notices: an application whose handler or hook hangs while new masters arrive; they are refused until it returns.
+- `Metrics.OnFramingError` and `Metrics.OnDecodeError`, on a client and a server, and `ClientMetrics.OnLateResponse` are called on the security lane: a goroutine of their own, with at most 256 of these calls waiting (of the lane's 1024, the rest kept for a server's `WithSecurityEvents`), counted in the `Security` fields of `Observations` and in its totals. A consumer of the other metrics or of the log that blocks or falls behind no longer delays or drops them. **They run at the same time as the other `Metrics` methods**: a `Metrics` implementation that keeps state across these three and its other methods must synchronize it, or it has a data race. The order of these calls and the other metrics calls and log entries is no longer kept: the debug entry of a frame refused at the association limit and its `OnDecodeError` may arrive either way round. A `WithSecurityEvents` function that blocks now also delays them. Before, they were delivered with the other metrics and the log, one call at a time, and a client's `Security` fields were always zero. Who notices: a `Metrics` implementation with unsynchronized state in these methods, and an application that relies on their order with the other observations.
+- A stream that has `SetWriteDeadline` and whose `Write` has not returned within twice the channel's write timeout (10 s, so 20 s) is closed, ending the channel, as a stream without write deadlines is after the write timeout. A stream that honours its deadline fails its write at the write timeout first, as before. Before, a stream that took deadlines and ignored them held the channel's writers until something else closed it. Who notices: an application stream whose `Write` may block longer than that.
+
+### Changed
+
+- `Close` of a server counts every refusal counted into a batched security event it discards (`Observations.SecurityDiscarded`), and a refusal after `Close` is discarded and counted; before, those counted into a discarded batch counted once, and later ones not at all.
+- The watchdog's error names the bound it applied (`not done within`).
+
+### Notes
+
+- v1.25.0's per-source shares, association reclaim and FREEZE_AT_TIME shares were made for SEC-R01 ("Network servers bound connections, sessions, …"): without shares, one source holds every place. Its security lane was made under ADR-0022's Consequences, and its correction of `EventMasterRefused.Remote` over UDP, which reported the local address instead of the sender, under ADR-0021 as a fact that reported what did not happen (OBS-R02). Its notes put them together under ADR-0021.
+- OBSERVABILITY.md has a [Security-event capacity](OBSERVABILITY.md#security-event-capacity) section (OBS-R03): which lane carries what, admission, saturation, delivery and shutdown. It also corrects two statements. `Close` no longer calls the last state change itself: since v1.24.0 it runs on the dispatcher. Since v1.25.0 the observations no longer share one goroutine. LIMITATIONS.md adds that a client's state changes wait for a blocked `Handler`, and TESTING.md row L7 that late responses are counted.
+
+### Migration
+
+- A `Metrics` that writes shared state in `OnFramingError`, `OnDecodeError` or `OnLateResponse`: guard it with a mutex or atomics, as for any state two goroutines touch.
+- A handler or hook that may hang: bound it with the context it is given. An association in it keeps its place until it returns.
+- Order between a framing, decode or late-response metric and other observations: correlate by remote address and time, not by order.
+
+### Consumers
+
+The published modules of the otfabric organization whose go.mod requires `github.com/otfabric/go-dnp3`:
+
+- otfabric/dnp3ctl (go-dnp3 v1.25.0): its `Tracer` writes every line under its mutex, and its station's events under the station's, so the framing and decode error lines may now interleave with the others in another order but race with nothing. Its station serves the masters it is given; a station whose handler hangs keeps that master's association, as above.
+- otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.25.0): its metrics implement none of the three methods moved to the security lane, and its outstation names its master with `WithMasters`, whose associations are never reclaimed. Not affected.
+- Remotely initiated activity: a peer can send malformed frames at will, one framing or decode error each; they take at most 256 places of the security lane and are dropped and counted beyond, so they neither block the protocol nor push out the other security events. A peer cannot make a `Handler`, `File` or decision hook block: whether one blocks is the application's code; while one does, its association keeps its place and new masters are refused and counted, the bound `WithMaxAssociations` sets.
+
+---
+
 ## v1.25.0
 
 **Date:** 2026-12-06

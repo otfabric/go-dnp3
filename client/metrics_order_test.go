@@ -72,7 +72,7 @@ func TestMetricsInProtocolOrder(t *testing.T) {
 	if _, err := c.IntegrityPoll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	c.lane.Settle()
+	c.settle()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	want := []string{"sent " + app.FuncRead.String(), "received " + app.FuncResponse.String(), "done " + app.FuncRead.String()}

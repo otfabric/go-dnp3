@@ -367,7 +367,7 @@ func TestDualEndpointClosesConnectionInHandOnGoexit(t *testing.T) {
 		if !closedNow(peer) {
 			t.Fatal("connection in hand not closed when its RemoteAddr ended the goroutine")
 		}
-		c.lane.Settle()
+		c.settle()
 		if n := log.count("callback ended its goroutine: the dual end point goes on accepting"); n != 1 {
 			t.Fatalf("goroutine ended: %d entries, want 1\n%s", n, log.dump())
 		}

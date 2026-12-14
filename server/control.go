@@ -60,7 +60,7 @@ func (a *association) control(req *app.Fragment, broadcast bool) *response {
 		return r
 	}
 
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.handlerContext()
 	defer cancel()
 	h := a.srv.opts.handler
 	echo := make([]app.Header, len(req.Headers))

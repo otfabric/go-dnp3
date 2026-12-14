@@ -45,6 +45,18 @@ type association struct {
 	// restartPending is Server.Restart for the association: done by run
 	// before it handles anything else (wake).
 	restartPending atomic.Bool
+	// inApp counts the association's calls of the application's code that
+	// have not returned: handler calls (handlerContext) and decision hook
+	// calls (decide), abandoned ones included. An association with one is
+	// not reclaimed (Server.reclaimable): its goroutines stay charged to
+	// its place, and a new association of its master cannot start with a
+	// fresh budget of abandoned decisions (CONC-R02).
+	inApp atomic.Int32
+	// openFiles counts the association's open files (files): one keeps the
+	// association live, as inApp does, until it is closed, by the master
+	// or by WithFileTimeout at the latest, so that its File.Close runs for
+	// an association that still holds its place.
+	openFiles atomic.Int32
 	// attachMu guards attaching, the sessions of attach that run has not
 	// taken yet, in order. attach does not wait for run: it is called on
 	// a channel's reader, which may serve other masters.
@@ -242,6 +254,25 @@ func (a *association) wake() {
 
 func (a *association) close() {
 	a.once.Do(func() { close(a.done) })
+}
+
+// enterApp counts a call of the application's code that runs on the
+// association's goroutine without a handler context (a File's Read, Write
+// or Close) in inApp, until the function it returns is called.
+func (a *association) enterApp() func() {
+	a.inApp.Add(1)
+	return func() { a.inApp.Add(-1) }
+}
+
+// handlerContext is Server.handlerContext for a handler call of the
+// association: until cancel, the call counts in inApp.
+func (a *association) handlerContext() (context.Context, context.CancelFunc) {
+	a.inApp.Add(1)
+	ctx, cancel := a.srv.handlerContext()
+	return ctx, func() {
+		cancel()
+		a.inApp.Add(-1)
+	}
 }
 
 // attach makes sess the session the association answers on. It does not
@@ -1222,7 +1253,17 @@ func (a *association) decide(h *decision.Hook, fn func()) error {
 	// The call counts as inside the application's code among the
 	// server's goroutines: Close called from the hook does not wait for
 	// it.
-	start := func(f func()) bool { return a.srv.spawn(func() { a.srv.wg.App(f) }) }
+	start := func(f func()) bool {
+		a.inApp.Add(1)
+		ok := a.srv.spawn(func() {
+			defer a.inApp.Add(-1)
+			a.srv.wg.App(f)
+		})
+		if !ok {
+			a.inApp.Add(-1)
+		}
+		return ok
+	}
 	call, err := h.Decide(start, a.srv.closeCh, fn)
 	switch {
 	case errors.Is(err, decision.ErrStopped):

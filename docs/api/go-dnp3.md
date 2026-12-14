@@ -426,7 +426,7 @@ type Metrics interface {
 
 Metrics is an optional callback interface for observing the channels and the traffic of a client or a server. A nil Metrics disables collection.
 
-The client or the server calls the methods on a goroutine of its own, with its log entries, one call at a time and in the order the protocol made them: never on a goroutine of the protocol (a channel's reader, a session, an association, an accept or reconnect loop, a timer), and holding none of its locks, so they may call into the client or the server, and a request they make is answered. A method that blocks delays the calls after it, not the protocol; at most a fixed number of calls wait, one beyond is dropped and counted (Observations of the client or server). The frames and fragments they get are copies, theirs to keep. A method that does not return normally is logged with its stack, at error level, and the calls after it are made.
+The client or the server calls the methods on a goroutine of its own, with its log entries, one call at a time and in the order the protocol made them, except OnFramingError, OnDecodeError and ClientMetrics.OnLateResponse: since v1.26.0 these security-relevant calls are made on a second goroutine, one at a time and in order among themselves but at the same time as the others, so an implementation that keeps state across them and the other methods synchronizes it. Neither goroutine is one of the protocol (a channel's reader, a session, an association, an accept or reconnect loop, a timer), and holding none of its locks, so they may call into the client or the server, and a request they make is answered. A method that blocks delays the calls after it, not the protocol; at most a fixed number of calls wait, one beyond is dropped and counted (Observations of the client or server). The frames and fragments they get are copies, theirs to keep. A method that does not return normally is logged with its stack, at error level, and the calls after it are made.
 
 Of a client's request (since v1.24.0): RequestMetrics.OnRequest, the OnFragmentSent of the request, the OnFragmentReceived of each fragment of its response, and RequestMetrics.OnRequestDone come in that order. Before, a response's OnFragmentReceived could follow its request's OnRequestDone.
 
@@ -519,15 +519,19 @@ type Observations struct {
 	// or still waited when Close returned.
 	Discarded uint64
 	// SecurityDelivered, SecurityDropped and SecurityDiscarded count the
-	// calls of a server's WithSecurityEvents among Delivered, Dropped and
-	// Discarded: they wait on a goroutine of their own, with a bound of
-	// their own, so that calls of the logger and metrics that do not keep
-	// up neither delay nor drop them. Zero for a client. Since v1.25.0.
+	// calls that report security-relevant facts among Delivered, Dropped
+	// and Discarded: a server's WithSecurityEvents (since v1.25.0), and
+	// Metrics.OnFramingError, Metrics.OnDecodeError and, on a client,
+	// ClientMetrics.OnLateResponse (since v1.26.0). They wait on a
+	// goroutine of their own, with a bound of their own (1024), so that
+	// calls of the logger and the other metrics that do not keep up neither
+	// delay nor drop them, and one that blocks delays only the others of
+	// these calls.
 	SecurityDelivered, SecurityDropped, SecurityDiscarded uint64
 }
 ```
 
-Observations counts the calls of the application's logger and metrics, and of a server's WithSecurityEvents, that a client or a server made, or did not make. They are made on a goroutine of their own, one at a time and in order, never on one of the protocol's: at most 1024 wait; one beyond is dropped.
+Observations counts the calls of the application's logger and metrics, and of a server's WithSecurityEvents, that a client or a server made, or did not make. They are made on goroutines of their own, never on one of the protocol's: the ordinary calls on one, the security-relevant ones (the Security fields) on another, each one at a time and in order. At most 1024 wait on each; one beyond is dropped.
 
 ### type RequestMetrics
 

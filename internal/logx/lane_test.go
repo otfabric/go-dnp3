@@ -184,3 +184,25 @@ func TestLaneRefreshesLevel(t *testing.T) {
 	lane.Close(time.Second, false)
 	lane.Refresh() // after Close: nothing
 }
+
+// TestAddSharedAfterClose: an observation of AddShared after Close is
+// discarded and counted as discarded, whatever the shared observations
+// Close discarded.
+func TestAddSharedAfterClose(t *testing.T) {
+	l := NewLane()
+	block := make(chan struct{})
+	in := make(chan struct{})
+	l.Add(func() { close(in); <-block })
+	<-in
+	for range SharedDepth {
+		l.AddShared(func() {})
+	}
+	l.Close(10*time.Millisecond, false) // abandons the goroutine; discards SharedDepth
+	before := l.Stats()
+	l.AddShared(func() {})
+	after := l.Stats()
+	if after.Discarded != before.Discarded+1 || after.Dropped != before.Dropped {
+		t.Errorf("AddShared after Close: before %+v after %+v, want one more discarded", before, after)
+	}
+	close(block)
+}

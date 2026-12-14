@@ -61,7 +61,7 @@ func (a *association) dispatch(req *app.Fragment, in inbound, broadcast bool) *r
 		if !ok {
 			return &response{iin: app.IINNoFuncCodeSupport}
 		}
-		ctx, cancel := a.srv.handlerContext()
+		ctx, cancel := a.handlerContext()
 		defer cancel()
 		// IIN2.4 (ALREADY_EXECUTING, 4.5.13) is the handler's to report,
 		// as are the request errors.
@@ -110,7 +110,7 @@ func served(fc app.FunctionCode) bool {
 // activateConfig answers ACTIVATE_CONFIG with the handler's status of
 // requested operation (g91v1).
 func (a *association) activateConfig(h ActivateConfigHandler, req *app.Fragment) *response {
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.handlerContext()
 	defer cancel()
 	st, iin := h.ActivateConfig(ctx, req.Headers)
 	if iin &= app.IINRequestErrors; iin != 0 {
@@ -167,7 +167,7 @@ func (a *association) read(req *app.Fragment) *response {
 
 func (a *association) write(req *app.Fragment) *response {
 	r := &response{}
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.handlerContext()
 	defer cancel()
 	wh, _ := a.srv.opts.handler.(WriteHandler)
 	for _, h := range req.Headers {
@@ -600,7 +600,7 @@ func (a *association) restartRequest(req *app.Fragment) *response {
 	if !ok {
 		return &response{iin: app.IINNoFuncCodeSupport}
 	}
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.handlerContext()
 	defer cancel()
 	d, err := h.Restart(ctx, req.Function == app.FuncColdRestart)
 	if err != nil {

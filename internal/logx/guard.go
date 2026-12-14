@@ -129,18 +129,22 @@ func (l *Logger) rescueCall(callback string) {
 // Metrics returns m with every callback guarded: one that does not return
 // normally is logged through l with its stack, and the protocol goes on as
 // if it had returned. The callbacks are made through q (Lane): frames and
-// fragments are copied first. A nil m stays nil.
-func Metrics(m dnp3.Metrics, l *Logger, q *Lane) dnp3.Metrics {
+// fragments are copied first. OnFramingError and OnDecodeError, input that
+// breaks framing or structure, are security-relevant facts: they are made
+// through sec, a lane of their own, so that ordinary calls that do not keep
+// up neither delay nor drop them (otfabric/engineering OBS-R03). A nil m
+// stays nil.
+func Metrics(m dnp3.Metrics, l *Logger, q, sec *Lane) dnp3.Metrics {
 	if m == nil {
 		return nil
 	}
-	return metrics{m: m, l: l, q: q}
+	return metrics{m: m, l: l, q: q, sec: sec}
 }
 
 type metrics struct {
-	m dnp3.Metrics
-	l *Logger
-	q *Lane
+	m      dnp3.Metrics
+	l      *Logger
+	q, sec *Lane
 }
 
 // frame returns f, or a copy of it when the call is delivered later: the
@@ -204,7 +208,7 @@ func (g metrics) OnFrameReceived(remote net.Addr, f *link.Frame, size int) {
 }
 
 func (g metrics) OnFramingError(remote net.Addr, err error) {
-	g.q.Add(func() {
+	g.sec.AddShared(func() {
 		defer g.l.rescueCall("Metrics.OnFramingError")
 		g.m.OnFramingError(remote, err)
 	})
@@ -227,7 +231,7 @@ func (g metrics) OnFragmentReceived(remote net.Addr, f *app.Fragment, size int) 
 }
 
 func (g metrics) OnDecodeError(remote net.Addr, err error) {
-	g.q.Add(func() {
+	g.sec.AddShared(func() {
 		defer g.l.rescueCall("Metrics.OnDecodeError")
 		g.m.OnDecodeError(remote, err)
 	})
@@ -268,18 +272,20 @@ func (g requestMetrics) OnRetry(remote net.Addr, outstation uint16, fc app.Funct
 	})
 }
 
-// ClientMetrics is Metrics for a dnp3.ClientMetrics.
-func ClientMetrics(m dnp3.ClientMetrics, l *Logger, q *Lane) dnp3.ClientMetrics {
+// ClientMetrics is Metrics for a dnp3.ClientMetrics. OnLateResponse, a
+// response outside the sequence of a request, is made through sec, as
+// Metrics' framing and decode errors are.
+func ClientMetrics(m dnp3.ClientMetrics, l *Logger, q, sec *Lane) dnp3.ClientMetrics {
 	if m == nil {
 		return nil
 	}
-	return clientMetrics{m: m, l: l, q: q}
+	return clientMetrics{m: m, l: l, q: q, sec: sec}
 }
 
 type clientMetrics struct {
-	m dnp3.ClientMetrics
-	l *Logger
-	q *Lane
+	m      dnp3.ClientMetrics
+	l      *Logger
+	q, sec *Lane
 }
 
 func (g clientMetrics) OnTaskDropped(name string) {
@@ -290,7 +296,7 @@ func (g clientMetrics) OnTaskDropped(name string) {
 }
 
 func (g clientMetrics) OnLateResponse(remote net.Addr, fc app.FunctionCode) {
-	g.q.Add(func() {
+	g.sec.AddShared(func() {
 		defer g.l.rescueCall("ClientMetrics.OnLateResponse")
 		g.m.OnLateResponse(remote, fc)
 	})

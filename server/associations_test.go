@@ -240,10 +240,20 @@ func TestMaxAssociationsLimit(t *testing.T) {
 			if len(got) != want || got[link.Address(tc.limit+1)] {
 				t.Fatalf("associations of masters %v, want %d, none of master %d", got, want, tc.limit+1)
 			}
-			logMu.Lock()
-			dropped := strings.Count(logs.String(), "association limit reached")
-			logMu.Unlock()
-			if wantDropped := max(n-tc.limit, 0); !tc.masters && dropped != wantDropped {
+			// The log entry and OnDecodeError, a security-relevant fact, are
+			// delivered on goroutines of their own (OBS-R03): either may
+			// come first, so the count of entries is awaited.
+			countDropped := func() int {
+				logMu.Lock()
+				defer logMu.Unlock()
+				return strings.Count(logs.String(), "association limit reached")
+			}
+			wantDropped := max(n-tc.limit, 0)
+			if !tc.masters {
+				eventually(t, "the debug entries of the dropped frames", func() bool { return countDropped() >= wantDropped })
+			}
+			dropped := countDropped()
+			if !tc.masters && dropped != wantDropped {
 				t.Errorf("%d debug entries of a dropped frame, want %d", dropped, wantDropped)
 			}
 			if tc.masters && dropped != 0 {

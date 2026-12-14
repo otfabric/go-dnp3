@@ -516,6 +516,20 @@ func (s *Server) observeBatched(f func(SecurityEvent), e SecurityEvent) {
 	}
 }
 
+// discardBatched counts, once sec is closed, the refusals counted into
+// the batched events it discarded: the lane counted one discard for each
+// event, and the others are added. The batches are forgotten, so that a
+// later refusal is not counted into one but discarded and counted by the
+// lane.
+func (s *Server) discardBatched() {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
+	for k, b := range s.batched {
+		s.sec.Discard(b.count - 1)
+		delete(s.batched, k)
+	}
+}
+
 // observe reports e with the association's master and current connection.
 func (a *association) observe(e SecurityEvent) {
 	if a.srv.opts.securityEvents == nil {

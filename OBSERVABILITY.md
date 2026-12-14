@@ -7,6 +7,7 @@ Logging, metrics and state notifications of the client and the server.
 - [Logging](#logging)
 - [Metrics](#metrics)
 - [Security events](#security-events)
+- [Security-event capacity](#security-event-capacity)
 - [Connection state](#connection-state)
 - [Known limitations](#known-limitations)
 
@@ -129,9 +130,14 @@ identifiers.
 implement only what you need.
 
 Since v1.22.0 a client or server calls its metrics, `dnp3.RequestMetrics`,
-`dnp3.ClientMetrics` and `dnp3.ServerMetrics` included, its logger and a
-server's `WithSecurityEvents` on a goroutine of its own (the observation
-goroutine), one call at a time, in the order the protocol made them: never
+`dnp3.ClientMetrics` and `dnp3.ServerMetrics` included, and its logger on a
+goroutine of its own (the observation goroutine), one call at a time, in
+the order the protocol made them. A server's `WithSecurityEvents` (since
+v1.25.0) and `OnFramingError`, `OnDecodeError` and `OnLateResponse` (since
+v1.26.0) are called on a second one ([Security-event
+capacity](#security-event-capacity)), at the same time as the others: a
+`Metrics` that keeps state across those and its other methods
+synchronizes it. Neither is ever
 on a goroutine of the protocol (a channel's reader, a session, an
 association, an accept or reconnect loop, a timer) and holding none of its
 locks. A method may call into the client or the server, and a request it
@@ -281,6 +287,10 @@ that no wrapper can hide. Each event names one stage, no later one:
   the one of the log entries and metrics calls ([Metrics](#metrics)), and
   at most 1024 events wait on it apart from those: a logger or metrics
   that does not keep up neither delays the events nor has them dropped.
+  Since v1.26.0 the framing errors, decode errors and late responses of
+  the metrics share that goroutine, at most 256 of them at once, so a
+  consumer of those that blocks delays the events, and a flood of them
+  leaves the events at least 768 places.
   One beyond is dropped and counted (`Server.Observations`,
   `SecurityDropped`). `EventConnectionRefused` and `EventMasterRefused`
   take one place per reason (`Err`): while one waits, the next refusals
@@ -300,6 +310,45 @@ that no wrapper can hide. Each event names one stage, no later one:
   `EventDecision` is not an execution, and `ServerMetrics.OnHandled` carries
   no request key.
 
+## Security-event capacity
+
+A client and a server deliver their observations on two goroutines of
+their own, each behind a queue of at most 1024 calls (otfabric/engineering
+OBS-R03):
+
+| Lane | Carries | Counted in `Observations` |
+|---|---|---|
+| ordinary | the logger; every metrics call not listed below | `Delivered`, `Dropped`, `Discarded` |
+| security | a server's `WithSecurityEvents` (since v1.25.0); `Metrics.OnFramingError` and `Metrics.OnDecodeError`, input that breaks framing or structure, on a client and a server; `ClientMetrics.OnLateResponse`, a response outside the sequence of a request (since v1.26.0). These three, one per frame a peer can send at will, take at most 256 of its places at once | `SecurityDelivered`, `SecurityDropped`, `SecurityDiscarded`, and in the totals |
+
+- **Admission.** A security call is queued on its own lane: ordinary calls,
+  however many and however slow their consumer, take none of its places.
+  A server's refusals (`EventConnectionRefused`, `EventMasterRefused`) take
+  one place per kind and reason: refusals that come while one waits are
+  counted into it (`Count`).
+- **Saturation.** Beyond 1024 waiting on a lane, a call is dropped at once
+  and counted on that lane: the protocol never waits for a consumer. A
+  flood of security calls fills only the security lane; a flood of
+  framing errors, decode errors or late responses, beyond 256, is dropped
+  and leaves the other security events their places.
+- **Delivery.** Each lane makes its calls one at a time, in the order the
+  protocol made them; the two lanes run at the same time, so a `Metrics`
+  method of one may run while one of the other does. A consumer that
+  blocks delays only the calls of its own lane. The order between a security call and an ordinary one is not
+  kept: a log entry and the `OnDecodeError` of the same frame may arrive
+  either way round.
+- **Shutdown.** `Close` waits for both lanes within `WithCloseTimeout`;
+  what still waits then is discarded and counted, each refusal counted
+  into a discarded event included (since v1.26.0). A call after `Close` is
+  discarded and counted.
+- **Counted without a consumer.** `Server.Observations`,
+  `Client.Observations`, `Server.LimitStats`, `DecisionStats`,
+  `Client.SecurityStatistics` and the group 121 counters are read by the
+  application and do not depend on any consumer.
+
+The `Handler` and `WithStateHandler` of a client are not observations: they
+run on the client's dispatcher (below).
+
 ## Connection state
 
 `client.WithStateHandler` is called with each change of the channel state
@@ -310,11 +359,15 @@ delivered in order, on the client's dispatcher goroutine together with the
 measurements; changes that follow each other while the handler has not
 taken the first are delivered as one, the latest state with its error
 (since v1.22.0), so a reconnect loop that keeps failing while the handler
-is slow holds one notification. The last one (`StateDisconnected` from
-`Close`) is called by `Close` itself, after every earlier one, before it
-returns; when the dispatcher was abandoned at `Close`'s deadline it is not
-called. `(*Client).State()` returns the current state at any time.
+is slow holds one notification; the errors of the changes it replaced are
+not reported or counted. A `Handler` that blocks holds the state changes,
+a TLS failure or a lost connection's error included, until it returns.
+The last one (`StateDisconnected` from `Close`) is called on the
+dispatcher too, after every earlier one: `Close` waits for it within
+`WithCloseTimeout` (since v1.24.0); when the dispatcher was abandoned at
+`Close`'s deadline it is not called. `(*Client).State()` returns the
+current state at any time.
 
 ## Known limitations
 
-- A logger, metrics method or `WithSecurityEvents` function that blocks delays every observation after it (one observation goroutine per client or server): beyond 1024 waiting they are dropped and counted, not delivered. The level a logger's `DebugEnabled` reports is read on that goroutine, after each entry and at most once a second otherwise: a change takes effect within about a second.
+- A logger or metrics method that blocks delays every ordinary observation after it, and a `WithSecurityEvents` function or security-relevant metrics method (OnFramingError, OnDecodeError, OnLateResponse) that blocks delays every security observation after it (two observation goroutines per client or server, [Security-event capacity](#security-event-capacity)): beyond 1024 waiting on one they are dropped and counted, not delivered. The level a logger's `DebugEnabled` reports is read on that goroutine, after each entry and at most once a second otherwise: a change takes effect within about a second.

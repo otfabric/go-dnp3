@@ -344,7 +344,7 @@ func TestAggressiveMode(t *testing.T) {
 			t.Fatalf("control %d: %v", i, err)
 		}
 	}
-	c.lane.Settle()
+	c.settle()
 	if n := m.n.Load(); n != 1 {
 		t.Fatalf("%d challenges for 4 controls in aggressive mode, want 1", n)
 	}

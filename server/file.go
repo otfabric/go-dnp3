@@ -186,6 +186,7 @@ func (h *fileHandles) endDelete(name string) {
 func (a *association) closeFile(handle uint32, abort bool) error {
 	of := a.files[handle]
 	delete(a.files, handle)
+	a.openFiles.Add(-1)
 	a.srv.handles.release(handle)
 	return a.closeAppFile(of.f, abort)
 }
@@ -193,6 +194,7 @@ func (a *association) closeFile(handle uint32, abort bool) error {
 // closeAppFile closes a File of the application. A Close that does not
 // return normally is logged and returned as an error.
 func (a *association) closeAppFile(f File, abort bool) error {
+	defer a.enterApp()()
 	return logx.Do(a.log, "File.Close", func() error { return f.Close(abort) })
 }
 
@@ -238,7 +240,7 @@ func (a *association) file(req *app.Fragment) *response {
 	if len(req.Headers) != 1 || len(req.Headers[0].Objects) != 1 {
 		return &response{iin: app.IINParameterError}
 	}
-	ctx, cancel := a.srv.handlerContext()
+	ctx, cancel := a.handlerContext()
 	defer cancel()
 	v := req.Headers[0].Objects[0].Value
 	ff := func(o app.Value) *response { return headers(app.FreeFormat(app.GV(70, gvOf(o)), o)) }
@@ -307,6 +309,7 @@ func (a *association) file(req *app.Fragment) *response {
 			size = c.Size
 		}
 		a.files[h] = &openFile{f: f, name: c.Name, mode: c.Mode, maxBlock: maxBlock, size: size, used: time.Now()}
+		a.openFiles.Add(1)
 		st.Handle, st.MaxBlockSize = h, uint16(min(max(maxBlock, 0), 0xFFFF))
 		if c.Mode == app.FileModeRead {
 			st.Size = f.Size()
@@ -428,7 +431,9 @@ func (a *association) readFile(h *app.Header, p *readPlan) {
 			continue
 		default:
 			buf := make([]byte, of.maxBlock)
+			leave := a.enterApp()
 			n, err := io.ReadFull(of.f, buf)
+			leave()
 			last := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 			if err != nil && !last {
 				_ = a.closeFile(t.Handle, true)
@@ -471,7 +476,10 @@ func (a *association) writeFile(h app.Header) app.IIN {
 			st.Status = app.FileBufferOverrun
 		default:
 			of.used = time.Now()
-			if _, err := of.f.Write(t.Data); err != nil {
+			leave := a.enterApp()
+			_, err := of.f.Write(t.Data)
+			leave()
+			if err != nil {
 				st.Status, st.Text = app.FileFatal, err.Error()
 				break
 			}
