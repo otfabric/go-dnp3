@@ -181,7 +181,7 @@ func acceptGoroutines() int {
 	buf := make([]byte, 1<<20)
 	stacks := string(buf[:runtime.Stack(buf, true)])
 	n := 0
-	for _, g := range strings.Split(stacks, "\n\n") {
+	for g := range strings.SplitSeq(stacks, "\n\n") {
 		if strings.Contains(g, "client.(*acceptor).open") {
 			n++
 		}
@@ -245,8 +245,7 @@ func TestDualAllowBoundedByDecisionTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() { _ = c.Connect(ctx) }()
 	conn, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {
@@ -434,8 +433,7 @@ func TestCloseFromDualAllow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() { _ = c.Connect(ctx) }()
 	conn, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {

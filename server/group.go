@@ -340,8 +340,7 @@ func (g *Group) refused(remote net.Addr, err error) {
 	if errors.Is(err, errSourceConnections) {
 		kind, limit = refusedSourceLimit, g.share()
 	}
-	var le *limitError
-	if errors.As(err, &le) {
+	if le, ok := errors.AsType[*limitError](err); ok {
 		limit = le.limit // a member server's own share
 	}
 	g.accepts.refused(kind, remote, limit, err)

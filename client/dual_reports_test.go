@@ -9,6 +9,7 @@ import (
 	"net"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,12 +131,7 @@ func (r *reportRig) connect(ip string) net.Conn {
 func (r *reportRig) wasDecided(ip string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, d := range r.decided {
-		if d == ip {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.decided, ip)
 }
 
 // closedNow reports whether the client closed its end of a pipe, without

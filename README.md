@@ -49,7 +49,7 @@ The library provides:
 - **Verified against third-party stacks**: as master and as outstation
   against opendnp3, DSC go-dnp3, dnp3py and cB-Sigma dnp3, and as
   outstation against nfm-dnp3, in the containers of
-  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.12.3,
+  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.13.1,
   over TCP, TLS, UDP and serial, with file transfer and Secure
   Authentication
 
@@ -107,7 +107,7 @@ you can pick the right one for your project.
 | DNP Users Group IED conformance procedures (dnp3c) in CI | ✅ 3.1r1 subset levels 2 and 3, 2.7 level 2, against a [test outstation](internal/cmd/conformance) (not a certification) | not documented | ✅ 3.1r1 subset level 3, 2.7 level 2 (not a certification) |
 
 ✅ = available · — = not available. For opendnp3 3.1.2 and DSC go-dnp3
-v0.8.2, the versions go-dnp3 is tested against,
+v0.9.1, the versions go-dnp3 is tested against,
 from their source, documentation and licences and the
 [dnp3-interop capability records](https://github.com/otfabric/dnp3-interop),
 as of October 2026. If you spot an inaccuracy, please
@@ -352,13 +352,13 @@ they are not evidence about any RTU or IED.
 
 `make interop` runs go-dnp3 as master against the reference outstations,
 and the reference masters against go-dnp3's outstation, using the images
-of [otfabric/dnp3-interop v0.12.3](https://github.com/otfabric/dnp3-interop/releases/tag/v0.12.3),
+of [otfabric/dnp3-interop v0.13.1](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.1),
 pinned by digest.
 
 | Reference | Version | Licence | Roles tested |
 |-----------|---------|---------|--------------|
 | opendnp3 | 3.1.2 | Apache-2.0 | master and outstation |
-| DSC go-dnp3 | v0.8.2 | GPL-3.0-or-later | master and outstation |
+| DSC go-dnp3 | v0.9.1 | GPL-3.0-or-later | master and outstation |
 | dnp3py | 0.6.0 | MIT | master and outstation (its outstation serves the dnp3py fixture only) |
 | cB-Sigma dnp3 | v0.3.2 | Apache-2.0 | master and outstation |
 | nfm-dnp3 | 1.0.1 | MIT | master (TCP; go-dnp3's outstation serves it without unsolicited responses, and three of its upstream defects skip tests: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |

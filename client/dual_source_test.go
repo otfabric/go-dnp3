@@ -4,6 +4,7 @@ package client
 
 import (
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -70,12 +71,7 @@ func (r *sourceRig) connect(ip string) {
 func (r *sourceRig) wasDecided(ip string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, d := range r.decided {
-		if d == ip {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.decided, ip)
 }
 
 func (r *sourceRig) close() {

@@ -319,8 +319,8 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 | DNP Users Group IED certification procedures (dnp3c 0.3.0): 3.1 rev 1 at subset levels 2 and 3, 2.7 at level 2 | ✅ `make conformance`, against the [test outstation](internal/cmd/conformance) with dnp3-interop's dnp3c runner; not a certification |
 | Master against outstation, every function | ✅ |
 | Concurrency, many masters, reconnects, cancellation, `-race` | ✅ |
-| As master against opendnp3 3.1.2, DSC go-dnp3 v0.8.2, dnp3py 0.6.0 and cB-Sigma dnp3 v0.3.2 outstations | ✅ `make interop`, dnp3-interop v0.12.3 |
-| As outstation against the same masters and nfm-dnp3 1.0.1 | ✅ `make interop`, dnp3-interop v0.12.3; nfm-dnp3 with the exceptions under [Interop coverage](#interop-coverage) |
+| As master against opendnp3 3.1.2, DSC go-dnp3 v0.9.1, dnp3py 0.6.0 and cB-Sigma dnp3 v0.3.2 outstations | ✅ `make interop`, dnp3-interop v0.13.1 |
+| As outstation against the same masters and nfm-dnp3 1.0.1 | ✅ `make interop`, dnp3-interop v0.13.1; nfm-dnp3 with the exceptions under [Interop coverage](#interop-coverage) |
 | TLS with mutual authentication, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3, including a refused certificate of another CA |
 | UDP, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3; the master against opendnp3's outstation from a container on its network, as that outstation answers one fixed peer |
 | Serial, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3 over a pseudo-terminal bridged to TCP |
@@ -358,7 +358,7 @@ the reference does not have or its dnp3-interop adapter does not expose
 (its capability document says which): the suite covers everything the
 images offer.
 
-| Feature | opendnp3 3.1.2 | DSC go-dnp3 v0.8.2 | dnp3py 0.6.0 | cB-Sigma dnp3 v0.3.2 | nfm-dnp3 1.0.1 |
+| Feature | opendnp3 3.1.2 | DSC go-dnp3 v0.9.1 | dnp3py 0.6.0 | cB-Sigma dnp3 v0.3.2 | nfm-dnp3 1.0.1 |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Integrity poll: values and flags of every point type of the baseline fixture | M O | M O | O | M O |  |
 | Reads of ranges and variations | M O | M O | O | M O | O |
@@ -399,9 +399,9 @@ images offer.
 | The dnp3py fixture (integrity poll, a control and its target) | M | M | M | M |  |
 
 Known bugs of a reference that the fixture shows (dnp3-interop's
-`tests/known-bugs.tsv`) are logged, not failed: DSC go-dnp3 v0.8.2 leaves a
+`tests/known-bugs.tsv`) are logged, not failed: DSC go-dnp3 v0.9.1 leaves a
 counter without a frozen counter uncleared by FREEZE AND CLEAR; the
-outstation of DSC go-dnp3 v0.8.2 answers GET_FILE_INFO with the last path
+outstation of DSC go-dnp3 v0.9.1 answers GET_FILE_INFO with the last path
 element of the file, where IEEE 1815-2012 4.4.18 (p. 75) has the answer
 carry the requested name, which go-dnp3's master checks and its outstation
 sends to every master. cB-Sigma dnp3 v0.3.2 answers with the requested name

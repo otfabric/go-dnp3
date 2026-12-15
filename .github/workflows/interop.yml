@@ -55,14 +55,14 @@ permissions:
 env:
   # This job has Docker: a missing Docker fails the suite, it does not skip it.
   DNP3_REQUIRE_INTEROP: "1"
-  # otfabric/dnp3-interop v0.12.3: opendnp3 3.1.2, DSC go-dnp3 v0.8.2,
+  # otfabric/dnp3-interop v0.13.1: opendnp3 3.1.2, DSC go-dnp3 v0.9.1,
   # dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1.
   # Keep in step with the Makefile and interop/harness.go.
-  DNP3_INTEROP_OPENDNP3_IMAGE: ${{ inputs.opendnp3_image || 'ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:1e1f576aca65e0d35f92a6e1e7b1a0e44ec66fcac3edbbfe850f8af43f4145e0' }}
-  DNP3_INTEROP_DSCSYSTEMS_IMAGE: ${{ inputs.dscsystems_image || 'ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:60bf1a3463968979237356dbfa923003d29cda5651b9bcc6256bed600875f12b' }}
-  DNP3_INTEROP_DNP3PY_IMAGE: ${{ inputs.dnp3py_image || 'ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:647a144c87b3c04f5affaf58a501fdfe0711138744055331c79a0228783b7f0d' }}
-  DNP3_INTEROP_CBSIGMA_IMAGE: ${{ inputs.cbsigma_image || 'ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:8688e2d089649413afc813114422a3b97fc163c3ce16cde4e17eabf34663962e' }}
-  DNP3_INTEROP_NFMDNP3_IMAGE: ${{ inputs.nfmdnp3_image || 'ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:c30e3e6d640494d95ecdd1540c679ab389607d0413627d3aab4382fbb41cf68d' }}
+  DNP3_INTEROP_OPENDNP3_IMAGE: ${{ inputs.opendnp3_image || 'ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:10e2072b703203071683efaf46fe9cf97ca988348dffc7c74ae9d79668f6a206' }}
+  DNP3_INTEROP_DSCSYSTEMS_IMAGE: ${{ inputs.dscsystems_image || 'ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:604acb2a3fd641ad6ff10ce1fbfbdcf9afef553b1600e31806180fb70d4d37e5' }}
+  DNP3_INTEROP_DNP3PY_IMAGE: ${{ inputs.dnp3py_image || 'ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:d9dc68604708ef1010394617a6024fca954ca776cb5e65ab40f61f4f53800149' }}
+  DNP3_INTEROP_CBSIGMA_IMAGE: ${{ inputs.cbsigma_image || 'ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:0014af5b4a0026760e0cb7172d8a09163756c262cc34e1b5fbeee1ac2f9c1f94' }}
+  DNP3_INTEROP_NFMDNP3_IMAGE: ${{ inputs.nfmdnp3_image || 'ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a59eb5dd7bfd4573ac5752914db17f9e56e3549c3e941a48218a1f578602c2c2' }}
 
 jobs:
   interop:
