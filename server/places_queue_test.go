@@ -559,3 +559,24 @@ func TestFollowGivesPlaceWhenTargetCannotMakeRoom(t *testing.T) {
 		})
 	}
 }
+
+// TestDecideOnClosedServer: a decision hook called after Close is not
+// started, its place among the association's goroutines in the
+// application's code is given back, and the decision ends refused.
+func TestDecideOnClosedServer(t *testing.T) {
+	srv, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a := newAssociation(srv, 1)
+	called := false
+	if err := a.decide(srv.authHook, func() { called = true }); !errors.Is(err, ErrDecisionEnded) {
+		t.Fatalf("decide on a closed server: %v, want ErrDecisionEnded", err)
+	}
+	if called || a.inApp.Load() != 0 {
+		t.Fatalf("called %v, inApp %d; want the hook not called and no place held", called, a.inApp.Load())
+	}
+}

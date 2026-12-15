@@ -5,6 +5,7 @@ package client
 import (
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,4 +157,34 @@ func (c *Client) settle() {
 	c.lane.Settle()
 	c.sec.Settle()
 	c.lane.Settle()
+}
+
+// TestCloseAbandonsBlockedSecurityMetric (OBS-R03, C4): Close does not
+// wait past its bound for a security-relevant call that blocks; it counts
+// the security lane's goroutine as abandoned, and AbandonedRunning reports
+// it until the call returns.
+func TestCloseAbandonsBlockedSecurityMetric(t *testing.T) {
+	m := newLaneMetrics()
+	close(m.frames)
+	c := laneClient(t, m)
+	var once sync.Once
+	release := func() { once.Do(func() { close(m.framing) }) }
+	defer release()
+	c.opts.metrics.OnFramingError(nil, errors.New("bad CRC"))
+	<-m.framingIn
+	done := make(chan struct{})
+	go func() { _ = c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while a security-relevant call blocks")
+	}
+	if c.Abandoned() != 1 || c.AbandonedRunning() != 1 {
+		t.Fatalf("Abandoned %d, AbandonedRunning %d; want 1, 1", c.Abandoned(), c.AbandonedRunning())
+	}
+	release()
+	within(t, "the security lane's goroutine to end", func() bool { return c.AbandonedRunning() == 0 })
+	if m.framingN.Load() != 1 {
+		t.Fatalf("%d framing errors delivered, want 1", m.framingN.Load())
+	}
 }
