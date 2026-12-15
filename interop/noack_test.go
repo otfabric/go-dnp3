@@ -19,8 +19,9 @@ import (
 // eventually waits for cond, the effect of a request that has no response.
 // effectWindow bounds eventually. A request sent at once after connecting
 // can cross the outstation's startup unsolicited response: opendnp3 then
-// defers a READ until its unsolicited confirm timeout (5 s) has passed, so
-// the window is longer than that plus one response timeout.
+// holds a READ until its unsolicited confirm timeout (5 s) has passed, or
+// drops it (opendnp3LostRequest), so the window is longer than that plus
+// one response timeout; the loop repeats a dropped READ.
 const effectWindow = 15 * time.Second
 
 func eventually(t *testing.T, what string, cond func() bool) {

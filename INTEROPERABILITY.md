@@ -412,11 +412,13 @@ findings about the references that the suite works with: opendnp3's UDP
 outstation answers only the fixed peer it is given, so go-dnp3's master
 runs in a container on its network for that test; DSC go-dnp3's
 outstation answers g121 reads of variation 1 only, not variation 0; and
-it, like go-dnp3, leaves g50v4 out of class 0. A fourth: when a master's first requests
-cross opendnp3's startup unsolicited response, opendnp3 can send the next
-unsolicited response before the confirm of the first arrives and then leave
-a READ unanswered until its unsolicited confirm timeout (5 s) has passed;
-the tests allow for it.
+it, like go-dnp3, leaves g50v4 out of class 0. A fourth: while it transmits, opendnp3 3.1.2
+keeps one received request for later, and a second request replaces the
+first (dnp3-interop#76). When a master's first READ crosses opendnp3's
+startup unsolicited response, either the CONFIRM of that response is lost
+and the READ waits for the unsolicited confirm timeout (5 s), or the READ is
+lost and never answered. The tests that read at once after connecting allow
+for the wait and repeat the READ.
 
 opendnp3's master refuses go-dnp3's answer to SAVE_CONFIG: the Delay Time
 object (g52v2) that IEEE 1815-2012 4.4.12 requires. Its `PerformFunction`

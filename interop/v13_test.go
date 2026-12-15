@@ -644,12 +644,12 @@ func TestClientSeveralOutstations(t *testing.T) {
 			s := startServer(t, a, "--outstations", "3")
 			base := a.fixture(t).Outstation.Address
 			for i := range uint16(3) {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				// Longer than opendnp3's unsolicited confirm timeout (5 s): its
-				// outstation can hold a READ until then when its startup
-				// unsolicited response crossed it (INTEROPERABILITY.md).
-				c, err := client.Dial(ctx, s.addr, client.WithAddresses(1, link.Address(base+i)), client.WithAutoIntegrity(false),
-					client.WithResponseTimeout(12*time.Second))
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				// The READ can cross the outstation's startup unsolicited
+				// response; opendnp3 then holds it until its unsolicited
+				// confirm timeout (5 s) or drops it (opendnp3LostRequest).
+				c, err := client.Dial(ctx, s.addr, append([]client.Option{client.WithAddresses(1, link.Address(base+i)),
+					client.WithAutoIntegrity(false)}, opendnp3LostRequest...)...)
 				if err != nil {
 					cancel()
 					t.Fatalf("outstation %d: %v", base+i, err)

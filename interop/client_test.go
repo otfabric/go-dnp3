@@ -39,6 +39,19 @@ func dialRef(t *testing.T, s *refServer, opts ...client.Option) *client.Client {
 	return c
 }
 
+// opendnp3LostRequest are the options of a master whose first READ can
+// cross the startup unsolicited response of an opendnp3 outstation. While
+// it transmits, opendnp3 3.1.2 keeps one received request for later, and a
+// second request replaces the first (OutstationContext.cpp, ProcessObjects;
+// dnp3-interop#76). A CONFIRM replaced by the READ is lost, and the READ
+// waits for the unsolicited confirm timeout (5 s): the response timeout is
+// longer. A READ replaced by the CONFIRM is lost and never answered: the
+// master repeats it, as a READ may be (it changes nothing).
+var opendnp3LostRequest = []client.Option{
+	client.WithResponseTimeout(6 * time.Second),
+	client.WithRetry(client.Retry{Attempts: 2}),
+}
+
 func tctx(t *testing.T) context.Context {
 	t.Helper()
 	c, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -313,12 +326,10 @@ func TestClientDefaults(t *testing.T) {
 			s := startServer(t, a)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			// The response timeout is longer than opendnp3's unsolicited
-			// confirm timeout (5 s): its outstation can hold the startup
-			// READ until then (see TestClientSeveralOutstations).
-			c, err := client.Dial(ctx, s.addr,
-				client.WithAddresses(1, link.Address(a.fixture(t).Outstation.Address)),
-				client.WithResponseTimeout(12*time.Second))
+			// The startup READ can cross the outstation's startup
+			// unsolicited response (opendnp3LostRequest).
+			c, err := client.Dial(ctx, s.addr, append([]client.Option{
+				client.WithAddresses(1, link.Address(a.fixture(t).Outstation.Address))}, opendnp3LostRequest...)...)
 			if err != nil {
 				t.Fatalf("dial with the default startup: %v", err)
 			}
