@@ -1,5 +1,27 @@
 # go-dnp3 Releases
 
+## v1.26.1
+
+**Date:** 2026-12-15
+**Previous release:** v1.26.0
+
+A patch release with no change to the library: the code of every package is that of v1.26.0. It moves the verification evidence to dnp3-interop v0.13.2, makes the interop suite robust against an opendnp3 defect that failed it once in CI, and corrects SECURITY.md.
+
+### Fixed
+
+- SECURITY.md's supported versions name 1.26.x and 1.25.x; v1.26.0 left 1.26.x out.
+- The interop tests that read at once after connecting (`TestClientSeveralOutstations`, `TestClientDefaults`) repeat the READ once, with a response timeout of 6 s. opendnp3 3.1.2 keeps one request received while it transmits, and a second replaces it (dnp3-interop#76). A READ followed by the CONFIRM of the startup null unsolicited response, both received while that response is still being sent, loses the READ: `TestClientSeveralOutstations/opendnp3` failed once in CI with no response within 12 s. The other order loses the CONFIRM and holds the READ for the unsolicited confirm timeout (5 s). INTEROPERABILITY.md describes both.
+
+### Notes
+
+- Interop and conformance move to [otfabric/dnp3-interop v0.13.2](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.2): the same contract (1.6) and adapters as v0.13.1, with the Debian security updates its base images lack installed in every image (its release scan reports no finding with a fix). `CONFORMANCE_COMMIT` is `7c0739f9`; the digests are in `interop/harness.go`, the Makefile and `.github/workflows/interop.yml`.
+
+### Consumers
+
+- otfabric/dnp3ctl and otfabric/dnp3-interop `own/go-dnp3` (go-dnp3 v1.26.0): not affected; they move to v1.26.1 to stay on the latest release.
+
+---
+
 ## v1.26.0
 
 **Date:** 2026-12-14
