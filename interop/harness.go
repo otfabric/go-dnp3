@@ -32,17 +32,17 @@ type adapter struct {
 }
 
 // The reference images this version of go-dnp3 is qualified against:
-// otfabric/dnp3-interop v0.13.1 (opendnp3 3.1.2, DSC go-dnp3 v0.9.1,
+// otfabric/dnp3-interop v0.13.2 (opendnp3 3.1.2, DSC go-dnp3 v0.9.1,
 // dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1). The images are pinned by multi-arch index digest so that
 // a run is reproducible. Moving to another release of dnp3-interop means changing these
 // constants; the Makefile and the interop workflow follow.
 const (
-	interopRelease         = "v0.13.1"
-	defaultOpendnp3Image   = "ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:10e2072b703203071683efaf46fe9cf97ca988348dffc7c74ae9d79668f6a206"
-	defaultDscsystemsImage = "ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:604acb2a3fd641ad6ff10ce1fbfbdcf9afef553b1600e31806180fb70d4d37e5"
-	defaultDnp3pyImage     = "ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:d9dc68604708ef1010394617a6024fca954ca776cb5e65ab40f61f4f53800149"
-	defaultCbsigmaImage    = "ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:0014af5b4a0026760e0cb7172d8a09163756c262cc34e1b5fbeee1ac2f9c1f94"
-	defaultNfmdnp3Image    = "ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a59eb5dd7bfd4573ac5752914db17f9e56e3549c3e941a48218a1f578602c2c2"
+	interopRelease         = "v0.13.2"
+	defaultOpendnp3Image   = "ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:f0536a43e5ea167ceacd19316bc3c986712399ee817aca296122b7b79b88b022"
+	defaultDscsystemsImage = "ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:f9ea8ac1b1a590c3ccd471d7b4750fce538b68f81159060ba3cfbbdf645cb657"
+	defaultDnp3pyImage     = "ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:bd82b83a69945b094905bfa0fc7c0452dc9ac026aa91727f4c7281397fafe8d5"
+	defaultCbsigmaImage    = "ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:d0be72403bdbde44ba52e201801cfe70817b1dfe864aacc7c3cd89ed93eea4e8"
+	defaultNfmdnp3Image    = "ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a1bf7d69301c01b20f12419e2933c83742d8515dcc4c8c13a4d5ae285e0b2f29"
 )
 
 // adapters returns the reference implementations to test against. The image

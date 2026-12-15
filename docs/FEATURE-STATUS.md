@@ -9,7 +9,7 @@ None of this is a conformance claim. Nothing is certified: only the DNP Users
 Group certifies devices, and go-dnp3 declares no subset level. Peer results
 show that go-dnp3 and those stacks agree with each other.
 
-Status: go-dnp3 v1.26.0, dnp3-interop v0.13.1 (opendnp3 3.1.2, DSC go-dnp3
+Status: go-dnp3 v1.26.0, dnp3-interop v0.13.2 (opendnp3 3.1.2, DSC go-dnp3
 v0.9.1, dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1), dnp3c 0.3.0;
 recorded traffic: 182 captures of other software
 ([testdata/captures](../testdata/captures/README.md), classes C and D, no
