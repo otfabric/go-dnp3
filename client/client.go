@@ -112,6 +112,13 @@ type Client struct {
 	// has passed since (enqueueTimeSync).
 	lastSync  atomic.Int64
 	syncTimer *time.Timer
+	// emptyEventPoll is when the last automatic event poll that brought
+	// no events while the outstation still reported some ended
+	// (UnixNano), 0 when the last brought them or none was left;
+	// eventPollTimer, guarded by taskMu, queues the event poll put off
+	// until the response timeout has passed since (eventPollTask).
+	emptyEventPoll atomic.Int64
+	eventPollTimer *time.Timer
 
 	// dual is the dual end point of WithDualEndpoint, nil without.
 	dual *dualEndpoint

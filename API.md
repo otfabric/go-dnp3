@@ -116,7 +116,7 @@ The master for one outstation.
 | `WithTimeSync(TimeSync)` | LAN over a `net.Conn`, non-LAN otherwise, with a fallback to non-LAN | What NEED_TIME triggers: `TimeSyncLAN`, `TimeSyncNonLAN`, `TimeSyncClearNeedTime` (WRITE g80v1 index 4), `TimeSyncNone` (nothing) |
 | `WithAutoClearRestart(bool)` | on | Clear DEVICE_RESTART when reported |
 | `WithAutoIntegrity(bool)` | on | Integrity poll on restart (restart procedure), overflow, and a same-SEQ new unsolicited response |
-| `WithAutoEventPoll(bool)` | off | Poll the classes the IIN reports events for |
+| `WithAutoEventPoll(bool)` | off | Poll the classes the IIN reports events for; after a poll that brought none while they are still reported, the next waits a response timeout |
 | `WithSolicitedConfirm(bool)` | on | Confirm solicited responses that ask for it. Off is for tests and diagnostics only: the outstation keeps the events it sent, and a multi-fragment response stalls after its first fragment |
 | `WithUnsolicitedConfirm(bool)` | on | Confirm unsolicited responses that ask for it. Off is for tests and diagnostics only: the outstation repeats them; a repeat reaches the `Handler` once |
 | `WithPoll(Poll)` | none | A periodic READ (`Interval`, `Headers`); repeatable |

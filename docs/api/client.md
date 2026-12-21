@@ -109,6 +109,12 @@ type Client struct {
 	// queues a time synchronization put off until the response timeout
 	// has passed since (enqueueTimeSync).
 
+	// emptyEventPoll is when the last automatic event poll that brought
+	// no events while the outstation still reported some ended
+	// (UnixNano), 0 when the last brought them or none was left;
+	// eventPollTimer, guarded by taskMu, queues the event poll put off
+	// until the response timeout has passed since (eventPollTask).
+
 	// dual is the dual end point of WithDualEndpoint, nil without.
 
 }
@@ -717,7 +723,7 @@ WithAutoClearRestart controls whether the client clears IIN1.7 (DEVICE\_RESTART)
 func WithAutoEventPoll(enabled bool) Option
 ```
 
-WithAutoEventPoll makes the client poll the classes the outstation reports events for (IIN1.1..1.3).
+WithAutoEventPoll makes the client poll the classes the outstation reports events for (IIN1.1..1.3). After an event poll that brought no events while the outstation still reported some (a class bit that stays set), the next waits until the response timeout has passed.
 
 #### func WithAutoIntegrity
 

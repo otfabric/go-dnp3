@@ -511,7 +511,9 @@ func WithAutoClearRestart(enabled bool) Option {
 }
 
 // WithAutoEventPoll makes the client poll the classes the outstation
-// reports events for (IIN1.1..1.3).
+// reports events for (IIN1.1..1.3). After an event poll that brought no
+// events while the outstation still reported some (a class bit that
+// stays set), the next waits until the response timeout has passed.
 func WithAutoEventPoll(enabled bool) Option {
 	return func(o *options) error { o.autoEventPoll = enabled; return nil }
 }
