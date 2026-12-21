@@ -119,7 +119,7 @@ The master for one outstation.
 | `WithAutoEventPoll(bool)` | off | Poll the classes the IIN reports events for |
 | `WithSolicitedConfirm(bool)` | on | Confirm solicited responses that ask for it. Off is for tests and diagnostics only: the outstation keeps the events it sent, and a multi-fragment response stalls after its first fragment |
 | `WithUnsolicitedConfirm(bool)` | on | Confirm unsolicited responses that ask for it. Off is for tests and diagnostics only: the outstation repeats them; a repeat reaches the `Handler` once |
-| `WithPoll(Poll)` | none | A periodic READ (`Interval`, `Headers`); repeatable |
+| `WithPoll(Poll)` | none | A periodic READ (`Interval`, `Headers`); repeatable. Of `app.ClassHeaders(1, 2, 3, 0)` it is an integrity poll: one queued for a restart or an overflow is skipped once it completed |
 | `WithQueueLimit(n)` | 64 | Requests that may wait for their turn |
 | `WithSecureAuthentication(secauth.User)` | off | Secure Authentication: session key change with an update key (on connect, at the interval, after the key change count, after an outstation restart, and again soon after an authentication failure, at most 3 times until a change succeeds; while there are no keys a backoff from 1 s, at most 3 retries, then the interval), challenge replies, the key status authenticated with the last monitoring key |
 | `WithKeyChangeInterval(d)` | 15 min | How often the session keys are changed; 0 turns the interval off, leaving the count |

@@ -853,7 +853,7 @@ WithMetrics sets the metrics callbacks. A value that also implements dnp3.Reques
 func WithPoll(p Poll) Option
 ```
 
-WithPoll adds a periodic READ.
+WithPoll adds a periodic READ. A poll whose headers are those of app.ClassHeaders(1, 2, 3, 0) is an integrity poll: an integrity poll queued for a restart or an event buffer overflow is skipped once it completed, as it is after Client.IntegrityPoll.
 
 #### func WithQueueLimit
 

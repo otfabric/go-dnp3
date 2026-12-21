@@ -545,7 +545,10 @@ func WithUnsolicitedConfirm(enabled bool) Option {
 	return func(o *options) error { o.noUnsConfirm = !enabled; return nil }
 }
 
-// WithPoll adds a periodic READ.
+// WithPoll adds a periodic READ. A poll whose headers are those of
+// app.ClassHeaders(1, 2, 3, 0) is an integrity poll: an integrity poll
+// queued for a restart or an event buffer overflow is skipped once it
+// completed, as it is after Client.IntegrityPoll.
 func WithPoll(p Poll) Option {
 	return func(o *options) error {
 		if p.Interval <= 0 || len(p.Headers) == 0 {

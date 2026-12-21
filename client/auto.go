@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -165,12 +166,21 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 	timer := time.NewTimer(p.Interval)
 	defer timer.Stop()
 	name := "poll-" + strconv.Itoa(i)
+	// A poll of classes 1, 2, 3 and 0, in that order, is an integrity poll:
+	// one queued for a restart or an overflow is skipped once it completed.
+	integrity := slices.EqualFunc(p.Headers, app.ClassHeaders(1, 2, 3, 0), func(a, b app.Header) bool {
+		return a.GV == b.GV && a.Qualifier == b.Qualifier && len(a.Objects) == 0
+	})
 	for {
 		select {
 		case <-stop:
 			return
 		case <-timer.C:
 			c.enqueue(context.Background(), task{name: name, run: func(ctx context.Context) error {
+				if integrity {
+					_, err := c.IntegrityPoll(ctx)
+					return err
+				}
 				_, err := c.Read(ctx, p.Headers...)
 				return err
 			}})
