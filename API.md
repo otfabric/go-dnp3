@@ -87,6 +87,7 @@ The master for one outstation.
 | `(*Client).Abandoned()` | Goroutines `Close` returned without (still in application code at its deadline, its caller, a pending `Accept`); never decreases |
 | `(*Client).AbandonedRunning()` | Those of them that have not ended yet |
 | `(*Client).DecisionStats()` | The calls of the dual end point's `allow` (`dnp3.DecisionStats`) |
+| `(*Client).Sync(ctx)` | Wait until the `Handler` and the state handler have returned from every response fragment and state change queued for them before the call: after `Connect`, the startup sequence's responses; after a request, its response. `dnp3.ErrClosed` once the client is closed; `dnp3.ErrBusy` from a handler, which would wait for itself |
 | `(*Client).Observations()` | What became of the calls of the logger and metrics (`dnp3.Observations`); since v1.26.0 the `Security` fields count the framing errors, decode errors and late responses |
 | `(*Client).State()`, `Addr()`, `Outstation()` | Accessors |
 | `(*Client).SecurityStatistics()` | The master's security statistics, indexed by `secauth.Statistic` (session key changes, challenges answered, errors received, ...); all zero without secure authentication |

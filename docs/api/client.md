@@ -410,6 +410,16 @@ func (c *Client) State() dnp3.State
 
 State returns the current channel state.
 
+#### func (Client) Sync
+
+```go
+func (c *Client) Sync(ctx context.Context) error
+```
+
+Sync waits until the Handler and the state handler have returned from every response fragment and state change the client queued for them before Sync was called. Once Connect has returned, that includes the responses of its startup sequence; once a request has returned, its response (one that came while the Handler had fallen behind is in the request's Result alone: see Handler). It returns ctx's error when ctx ends first, and dnp3.ErrClosed when the client is closed first.
+
+It fails with dnp3.ErrBusy when called from the Handler or the state handler, which would wait for themselves, or from another goroutine on which the library calls the application's code, a decision hook or another client's handlers: the library does not tell those apart (internal/appframe).
+
 #### func (Client) SyncTime
 
 ```go

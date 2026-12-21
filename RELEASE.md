@@ -1,5 +1,18 @@
 # go-dnp3 Releases
 
+## v1.27.0
+
+**Date:** 2026-12-21
+**Previous release:** v1.26.1
+
+`Client.Sync` waits until the `Handler` and the state handler have returned from every response fragment and state change the client queued for them before the call. An application that keeps what its `Handler` is given can call it after `Connect` to have the startup sequence's integrity poll in hand, instead of running an integrity poll of its own (IEEE 1815-2012 clause 5.1.1.2 Rule 1 asks for one at startup, which the startup sequence already runs). New exported identifier only.
+
+### Added
+
+- `(*Client).Sync(ctx)`: returns nil once the notices queued before it were delivered, ctx's error when ctx ends first, an error that matches `dnp3.ErrClosed` when the client is closed first, and one that matches `dnp3.ErrBusy` when it is called from the `Handler`, the state handler or another goroutine on which the library calls the application's code.
+
+---
+
 ## v1.26.1
 
 **Date:** 2026-12-15

@@ -24,7 +24,7 @@ How failures are reported, and how to tell them apart.
 | No connection | `dnp3.ErrNotConnected` | `errors.Is` |
 | Dial, TLS or stream opener failed | wraps `dnp3.ErrConnectFailed` and the cause: the error of a `WithDialer` dialer, so `errors.Is` finds its own sentinels (an allowlist's refusal); a dialer that returned neither a connection nor an error | `errors.Is` |
 | The client or server was closed | `dnp3.ErrClosed` | `errors.Is` |
-| Too many requests waiting; `Connect` while connected | wraps `dnp3.ErrBusy` | `errors.Is` |
+| Too many requests waiting; `Connect` while connected; `Client.Sync` from a handler | wraps `dnp3.ErrBusy` | `errors.Is` |
 | A response with NO_FUNC_CODE_SUPPORT, OBJECT_UNKNOWN, PARAMETER_ERROR or ALREADY_EXECUTING | `*dnp3.IINError` | `errors.As` |
 | A control echoed with a status other than SUCCESS, or a control response cut at the first failed object (4.4.4.3 Rule 6) | `*dnp3.CommandError` with that status | `errors.As` |
 | A file operation refused | `*dnp3.FileError` | `errors.As` |

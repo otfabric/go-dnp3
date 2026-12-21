@@ -3,6 +3,8 @@
 package client
 
 import (
+	"context"
+	"fmt"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -205,6 +207,9 @@ type notice struct {
 	state       dnp3.State
 	err         error
 	isState     bool
+	// synced, when set, is a mark of Client.Sync: delivering it closes
+	// the channel, and nothing else.
+	synced chan struct{}
 }
 
 func newDispatcher(c *Client) *dispatcher {
@@ -230,7 +235,7 @@ func (d *dispatcher) push(n notice) {
 		d.mu.Unlock()
 		return
 	}
-	if !n.isState {
+	if !n.isState && n.synced == nil {
 		n.missed, d.missed = d.missed, 0
 	}
 	d.queue = append(d.queue, n)
@@ -351,6 +356,10 @@ func (d *dispatcher) deliver(n notice) {
 		default:
 		}
 	}()
+	if n.synced != nil {
+		close(n.synced)
+		return
+	}
 	o := d.c.opts
 	if n.isState {
 		if o.stateHandler != nil {
@@ -372,4 +381,38 @@ func (d *dispatcher) deliver(n notice) {
 		return
 	}
 	o.handler.HandleMeasurements(info, ms)
+}
+
+// Sync waits until the Handler and the state handler have returned from
+// every response fragment and state change the client queued for them
+// before Sync was called. Once Connect has returned, that includes the
+// responses of its startup sequence; once a request has returned, its
+// response (one that came while the Handler had fallen behind is in the
+// request's Result alone: see Handler). It returns ctx's error when ctx
+// ends first, and dnp3.ErrClosed when the client is closed first.
+//
+// It fails with dnp3.ErrBusy when called from the Handler or the state
+// handler, which would wait for themselves, or from another goroutine on
+// which the library calls the application's code, a decision hook or
+// another client's handlers: the library does not tell those apart
+// (internal/appframe).
+func (c *Client) Sync(ctx context.Context) error {
+	if appframe.InServe() {
+		return fmt.Errorf("%w: Sync called from a handler", dnp3.ErrBusy)
+	}
+	done := make(chan struct{})
+	c.events.push(notice{synced: done})
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closeCh:
+		select {
+		case <-done:
+			return nil
+		default:
+			return dnp3.ErrClosed
+		}
+	}
 }
