@@ -207,6 +207,19 @@ func TestServerSecureAuthRoles(t *testing.T) {
 					Users: []server.User{
 						{Number: 7, Role: secauth.RoleViewer, UpdateKey: viewerKey},
 						{Number: 8, Role: secauth.RoleOperator, UpdateKey: operatorKey},
+					},
+					// A master clears the restart indication (g80) after it
+					// connects; a WRITE nobody classifies is refused.
+					Classify: func(r server.Request) (secauth.Permissions, bool) {
+						if r.Function != app.FuncWrite || len(r.Headers) == 0 {
+							return 0, false
+						}
+						for _, h := range r.Headers {
+							if h.GV != app.G80V1 {
+								return 0, false
+							}
+						}
+						return secauth.PermMonitorData, true
 					}}))
 			if err != nil {
 				t.Fatal(err)
