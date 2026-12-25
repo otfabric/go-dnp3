@@ -11,6 +11,8 @@ A pure Go implementation of DNP3 (IEEE 1815-2012), the SCADA protocol
 between masters and outstations in electric, water and oil and gas
 utilities. No cgo, no dependencies outside the standard library.
 
+New to DNP3? Start with [PROTOCOL.md](PROTOCOL.md).
+
 The library provides:
 
 - A **client** (master): integrity and event polls, reads of any group and
