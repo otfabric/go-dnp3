@@ -190,7 +190,12 @@ defines no coding for it.
   dialled). Until the client has dialled once, or when the outstation
   connects from another address, 7 sources with stalled decisions can
   fill the places, and a connection beyond them is closed without a
-  decision.
+  decision. Over TLS each connection also completes its handshake in its
+  place, within 10 s, before it is offered (since v1.27.1, also with
+  `allow` nil): one whose handshake stalls holds that place, not the end
+  point or the client's own dial. `client.Accept` over a TLS listener
+  takes one connection at a time: a connection whose handshake stalls
+  delays the next by up to 10 s, then is closed.
 
 - **Dialers**: `client.WithDialer` covers the client's TCP and TLS
   connections, its reconnects and its own dial of the dual end point;
@@ -212,6 +217,17 @@ defines no coding for it.
   master address above).
 - **Multi-fragment requests** are not reassembled by the outstation: a
   request is one fragment.
+- **The response timeout runs per fragment, restarted at most 3 times
+  without progress**: each new fragment of a response restarts
+  `client.WithResponseTimeout`. A repeat of the last fragment accepted
+  (IEEE 1815-2012 Table 6-2 rows 8 and 14) and a secure authentication
+  challenge restart it too, at most 3 times between two new fragments
+  (since v1.27.1): an outstation does not retry a solicited response
+  (clause 4.3 Rule 17), so further repeats are confirmed but do not hold
+  the request beyond the running timeout. A response that keeps making
+  progress, fragment by fragment, is bounded by `WithMaxResponse` and by
+  the request's context; automatic tasks run without a deadline, and
+  `Close` ends them.
 - **A READ plans at most four reads of the database**: each header is
   charged with the points it selects (every point of the type for all
   objects, the points within a range, the indexes of a list), against a
@@ -231,7 +247,8 @@ defines no coding for it.
   `server.WithMaxFragment` needs.
 - **The master's handler sets its pace**: the `client.Handler` runs on a
   goroutine of its own. While it is 64 fragments or 4 MiB behind (each
-  fragment counted as at least 48 octets per decoded object), unsolicited
+  fragment counted as at least 48 octets per decoded object and per
+  decoded header), unsolicited
   responses are neither processed nor confirmed, so that the outstation
   repeats them, and every automatic task waits (time synchronization,
   restart handling, session key changes, polls); the application's own
@@ -248,9 +265,10 @@ defines no coding for it.
   does not limit it.
 - **Responses up to 16 MiB**: the client collects at most
   `client.WithMaxResponse` octets of one response, all its fragments
-  counted, each fragment as at least 48 octets per decoded object, and
-  abandons a longer one with `dnp3.ErrProtocol` (since v1.14.0; the count
-  per object since v1.15.0). A single densely packed fragment can exceed a
+  counted, each fragment as at least 48 octets per decoded object and 48
+  per decoded object header, and abandons a longer one with
+  `dnp3.ErrProtocol` (since v1.14.0; the count per object since v1.15.0,
+  per header since v1.27.1). A single densely packed fragment can exceed a
   small limit: 2048 octets of packed binary inputs (g1v1) count some
   780 000. An application that reads more in one request raises the limit,
   or `WithMaxResponse(math.MaxInt)` removes it.

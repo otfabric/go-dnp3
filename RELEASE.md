@@ -1,5 +1,20 @@
 # go-dnp3 Releases
 
+## v1.27.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.27.0
+
+### Fixed
+
+- The master's dual end point (`client.WithDualEndpoint`) over a TLS listener completes the TLS handshake of an incoming connection before it offers the connection, on the goroutine of its decision, within 10 s, with `allow` nil as well. Before, a connection was queued before its handshake and taken by the next connection attempt, which marked the end point in use and then ran the handshake: a TCP connection that never completed it delayed the master's own dial by up to 10 s per attempt and kept the outstation's own connection out meanwhile. A connection whose handshake fails is now closed without touching the end point. `client.Accept` over a TLS listener likewise returns only a connection whose handshake completed within 10 s; one that fails it is closed and the next is accepted. Before, the stream carried a connection without a completed handshake, with no bound on it. Who notices: nobody with a working outstation; a handshake now fails before the client sees the connection.
+- `client.WithMaxResponse` and the `Handler`'s queue count 48 octets for each decoded object header as well as for each decoded object. Before, a fragment of headers without objects counted only its octets while its decoded headers kept some 13 times as much memory. Who notices: an application with a small `WithMaxResponse` that reads responses of many headers, which now reach the limit sooner.
+- With `client.WithChallengeMACs`, the MACs of the outstation's key status and of its confirmation of a session key change are accepted only with a listed algorithm or that of `secauth.User`, as SECURITY.md describes (IEEE 1815-2012 clause 7.6.1.1.1 requires a means to disable HMAC-SHA-1). Before, they were accepted with every default algorithm, HMAC-SHA-1/10 included, whatever the list. Who notices: a master whose list leaves out the algorithm its outstation uses for the key status; the session key change now fails with `dnp3.ErrAuthentication`. Add the outstation's algorithm to the list, or name it in `secauth.User.MAC`.
+- The IIN2 error bits (2.0, 2.1, 2.2 and 2.4) of every fragment of a response reject the request, not only those of the last. With select-before-operate, a SELECT response with one of them in an earlier fragment no longer leads to the OPERATE (clause 4.4.4.3 Rule 8): `Operate` fails with a `*dnp3.IINError`. Other requests whose response sets one in an earlier fragment return their `Result` with a `*dnp3.IINError`, as when the last fragment sets it; `IINError.IIN` holds the IIN of the last fragment with the error bits of every fragment.
+- A repeat of the last fragment accepted (Table 6-2 rows 8 and 14) and a secure authentication challenge restart the response timeout at most 3 times between two new fragments of a response; further ones are still confirmed or answered. Before, each restarted it, so repeats kept a request pending without end (more than 60 s with a 5 s timeout). An outstation does not retry a solicited response (clause 4.3 Rule 17).
+
+---
+
 ## v1.27.0
 
 **Date:** 2026-12-31
