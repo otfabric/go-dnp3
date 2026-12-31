@@ -578,13 +578,22 @@ func listenAddr(addr string, tls bool) string {
 
 // streamConnected reports whether a master is connected over a stream
 // (TCP, TLS or serial) that is open: DialAndServe does not connect while
-// one is.
+// one is. A master is connected once it has been heard on the stream: a
+// session of a master the server serves (WithMasters) received a frame
+// addressed to the outstation. A connection on which no such master has
+// spoken, also one bound at open to the only master of WithMasters, does
+// not count.
 func (s *Server) streamConnected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.channels {
-		if !ch.Datagram() && !closing(ch) {
-			return true
+		if ch.Datagram() || closing(ch) {
+			continue
+		}
+		for _, sess := range ch.Sessions() {
+			if !sess.Heard().IsZero() {
+				return true
+			}
 		}
 	}
 	return false

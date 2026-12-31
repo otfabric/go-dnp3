@@ -271,7 +271,15 @@ defines no coding for it.
   file blocks before the file is read. The headers beyond the budget are
   answered with IIN2.2. Event headers are not charged: each buffered event
   is reported at most once per response, so the event buffer limits bound
-  them.
+  them. File blocks are read once the database is no longer locked (since
+  v1.27.1): a slow `Read` of a `File` holds its own master's association only.
+- **Freezes and ASSIGN_CLASS have the budget of a READ** (since v1.27.1):
+  the points the headers of IMMED_FREEZE, FREEZE_CLEAR, FREEZE_AT_TIME
+  (the headers of all its schedules together) and ASSIGN_CLASS name are
+  counted, each header with the points it selects, against four times the
+  points of the database plus 1024. A request beyond it is answered with
+  IIN2.2 and nothing is frozen, scheduled or assigned. A freeze visits the
+  points its headers name, not every point of the type.
 - **Pattern controls count per point**: `server.WithMaxControls` counts
   every point a pattern control block (g12v2 with its g12v3 mask) operates.
   A block whose mask names more than the limit operates those within it
