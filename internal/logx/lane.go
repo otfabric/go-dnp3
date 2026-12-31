@@ -27,9 +27,12 @@ const LaneDepth = 1024
 // what is made after Close, is discarded and counted. A nil *Lane
 // delivers at once, on the caller's goroutine.
 type Lane struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// queue is a ring of the observations that wait: n of them from
+	// head. It grows up to LaneDepth places and keeps them; the memory of
+	// a lane is bounded however long it stays saturated.
 	queue   []func()
-	head    int
+	head, n int
 	running bool // a goroutine of run is started or runs
 	inApp   bool // it is inside an observation
 	closed  bool
@@ -146,14 +149,18 @@ func (l *Lane) add(f func()) bool {
 			l.discarded.Add(1)
 		}
 		return false
-	case len(l.queue)-l.head >= LaneDepth:
+	case l.n >= LaneDepth:
 		l.mu.Unlock()
 		if f != nil {
 			l.dropped.Add(1)
 		}
 		return false
 	}
-	l.queue = append(l.queue, f)
+	if l.n == len(l.queue) {
+		l.grow()
+	}
+	l.queue[(l.head+l.n)%len(l.queue)] = f
+	l.n++
 	start := !l.running
 	if start {
 		l.running = true
@@ -166,20 +173,30 @@ func (l *Lane) add(f func()) bool {
 	return true
 }
 
+// grow doubles the places of the ring, at most to LaneDepth, keeping the
+// order of what waits. The caller holds mu, and the ring is full.
+func (l *Lane) grow() {
+	q := make([]func(), min(max(2*len(l.queue), 16), LaneDepth))
+	n := copy(q, l.queue[l.head:])
+	copy(q[n:], l.queue[:l.head])
+	l.queue, l.head = q, 0
+}
+
 // next hands out the oldest observation, marking the goroutine as inside
 // it, or ends the goroutine's run when nothing waits.
 func (l *Lane) next() (func(), bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.head == len(l.queue) {
-		l.queue, l.head = l.queue[:0], 0
+	if l.n == 0 {
+		l.head = 0
 		l.running = false
 		close(l.idle)
 		return nil, false
 	}
 	f := l.queue[l.head]
 	l.queue[l.head] = nil
-	l.head++
+	l.head = (l.head + 1) % len(l.queue)
+	l.n--
 	l.inApp = true
 	return f, true
 }
@@ -256,13 +273,14 @@ func (l *Lane) Close(d time.Duration, observing bool) (abandoned bool) {
 	l.mu.Lock()
 	l.closed = true
 	left := 0
-	for _, f := range l.queue[l.head:] {
-		if f != nil {
+	for i := range l.n {
+		j := (l.head + i) % len(l.queue)
+		if l.queue[j] != nil {
 			left++
 		}
+		l.queue[j] = nil
 	}
-	clear(l.queue[l.head:])
-	l.queue, l.head = l.queue[:0], 0
+	l.head, l.n = 0, 0
 	inApp := l.running && l.inApp
 	idle = l.idle
 	l.mu.Unlock()

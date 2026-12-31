@@ -198,6 +198,32 @@ func (a *association) closeAppFile(f File, abort bool) error {
 	return logx.Do(a.log, "File.Close", func() error { return f.Close(abort) })
 }
 
+// readApp reads a block of the application's File f. A Read that does
+// not return normally is logged and returned as an error; the association
+// counts as inside the application's code until it ends, however it ends.
+func (a *association) readApp(f File, buf []byte) (int, error) {
+	defer a.enterApp()()
+	return logx.Call(a.log, "File.Read", func() (int, error) { return io.ReadFull(f, buf) })
+}
+
+// writeApp writes a block to the application's File f, as readApp reads.
+func (a *association) writeApp(f File, data []byte) error {
+	defer a.enterApp()()
+	return logx.Do(a.log, "File.Write", func() error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+// failureText is the text of a file transport status for err: none for a
+// call of the application's code that did not return normally.
+func failureText(err error) string {
+	if _, ok := errors.AsType[*logx.CallbackError](err); ok {
+		return ""
+	}
+	return err.Error()
+}
+
 // fileDeadline is when the open file used least recently times out, or
 // zero without open files.
 func (a *association) fileDeadline() time.Time {
@@ -269,11 +295,31 @@ func (a *association) file(req *app.Fragment) *response {
 			st.Status = app.FileLocked
 			return ff(st)
 		}
-		f, status := fsrv.Open(ctx, FileRequest{Name: c.Name, Mode: c.Mode, Size: c.Size, Permissions: c.Permissions,
-			Created: c.Created, AuthKey: c.AuthKey, Master: a.master})
+		// The handle is released unless the file is kept open, however
+		// the open ends: an Open that does not return normally fails it
+		// with FILE_FATAL.
+		kept := false
+		defer func() {
+			if !kept {
+				a.srv.handles.release(h)
+			}
+		}()
+		var f File
+		status := app.FileFatal
+		_ = logx.Run(a.log, "FileServer.Open", func() {
+			f, status = fsrv.Open(ctx, FileRequest{Name: c.Name, Mode: c.Mode, Size: c.Size, Permissions: c.Permissions,
+				Created: c.Created, AuthKey: c.AuthKey, Master: a.master})
+		})
+		if status == app.FileSuccess && f != nil && c.Mode == app.FileModeRead {
+			// The size of a file to read is in the answer: a Size that
+			// does not return normally fails the open as well.
+			err := logx.Run(a.log, "File.Size", func() { st.Size = f.Size() })
+			if err != nil {
+				status = app.FileFatal
+			}
+		}
 		st.Status = status
 		if status != app.FileSuccess || f == nil {
-			a.srv.handles.release(h)
 			if f != nil {
 				// Refused, the file is not used: closed, aborted.
 				_ = a.closeAppFile(f, true)
@@ -310,10 +356,8 @@ func (a *association) file(req *app.Fragment) *response {
 		}
 		a.files[h] = &openFile{f: f, name: c.Name, mode: c.Mode, maxBlock: maxBlock, size: size, used: time.Now()}
 		a.openFiles.Add(1)
+		kept = true
 		st.Handle, st.MaxBlockSize = h, uint16(min(max(maxBlock, 0), 0xFFFF))
-		if c.Mode == app.FileModeRead {
-			st.Size = f.Size()
-		}
 		return ff(st)
 
 	case app.FuncCloseFile, app.FuncAbortFile:
@@ -335,10 +379,7 @@ func (a *association) file(req *app.Fragment) *response {
 			// An abort that cannot be done is CANNOT_ABORT (4.4.17.5,
 			// p. 74); a close that fails is FATAL (Table 11-8, p. 330).
 			// A Close that did not return normally gives no text.
-			st.Status, st.Text = app.FileFatal, err.Error()
-			if _, ok := errors.AsType[*logx.CallbackError](err); ok {
-				st.Text = ""
-			}
+			st.Status, st.Text = app.FileFatal, failureText(err)
 			if abort {
 				st.Status = app.FileCannotAbort
 			}
@@ -431,13 +472,11 @@ func (a *association) readFile(h *app.Header, p *readPlan) {
 			continue
 		default:
 			buf := make([]byte, of.maxBlock)
-			leave := a.enterApp()
-			n, err := io.ReadFull(of.f, buf)
-			leave()
+			n, err := a.readApp(of.f, buf)
 			last := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 			if err != nil && !last {
 				_ = a.closeFile(t.Handle, true)
-				fail(t, app.FileFatal, err.Error())
+				fail(t, app.FileFatal, failureText(err))
 				continue
 			}
 			of.last = &app.FileTransport{Handle: t.Handle, Block: t.Block, Last: last, Data: buf[:n]}
@@ -476,11 +515,8 @@ func (a *association) writeFile(h app.Header) app.IIN {
 			st.Status = app.FileBufferOverrun
 		default:
 			of.used = time.Now()
-			leave := a.enterApp()
-			_, err := of.f.Write(t.Data)
-			leave()
-			if err != nil {
-				st.Status, st.Text = app.FileFatal, err.Error()
+			if err := a.writeApp(of.f, t.Data); err != nil {
+				st.Status, st.Text = app.FileFatal, failureText(err)
 				break
 			}
 			of.written += uint64(len(t.Data))

@@ -1818,7 +1818,7 @@ func (s *Server) DialAndServe(ctx context.Context, addr string, r Redial) error
 
 DialAndServe is the outstation's end of a TCP connection that the outstation establishes (the dual end point of IEEE 1815-2012 clause 13.2.3.1.3, for an outstation behind a firewall or on a dial-out link): it connects to the master at addr, with TLS when WithTLS was given (the outstation is then the TLS client: the configuration's RootCAs verify the master, its Certificates are presented, ServerName defaults to the host of addr), serves the connection like an accepted one, and connects again when it ends, with the delays of r. It returns when ctx is done (ctx.Err()) or the server is closed (nil).
 
-Only one connection to the master stands at a time, and the master's own has priority (clause 13.2.3.1.3): while a master is connected to the server's listener, DialAndServe does not connect, and checks again every r.MinDelay.
+Only one connection to the master stands at a time, and the master's own has priority (clause 13.2.3.1.3): while a master is connected to the server's listener, DialAndServe does not connect, and checks again every r.MinDelay. A master is connected once it has been heard on the connection: a stream on which no master the server serves has sent a frame to the outstation does not count (since v1.27.1).
 
 The connection is opened by the dialer of WithDialer, by default a net.Dialer. A failed attempt is logged with an error that wraps dnp3.ErrConnectFailed and the dialer's error. DialAndServe fails with dnp3.ErrInvalidOption when r.Jitter is not within \[0, 1].
 

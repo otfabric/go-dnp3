@@ -43,7 +43,9 @@ type Redial struct {
 // Only one connection to the master stands at a time, and the master's
 // own has priority (clause 13.2.3.1.3): while a master is connected to
 // the server's listener, DialAndServe does not connect, and checks again
-// every r.MinDelay.
+// every r.MinDelay. A master is connected once it has been heard on the
+// connection: a stream on which no master the server serves has sent a
+// frame to the outstation does not count (since v1.27.1).
 //
 // The connection is opened by the dialer of WithDialer, by default a
 // net.Dialer. A failed attempt is logged with an error that wraps

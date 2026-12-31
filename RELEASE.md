@@ -1,5 +1,23 @@
 # go-dnp3 Releases
 
+## v1.27.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.27.0
+
+### Fixed
+
+- A READ of file blocks (g70v5) reads them once the outstation's database is no longer locked. Before, `File.Read` (and the `File.Close` of a failed read) ran with the database locked for reading, so a slow or blocked read held up the application's `Database` updates and every other master's READ, against LIMITATIONS.md, which says such code holds its own master's association only. The blocks are still charged against the READ budget before they are read, and come in the order of the request's headers.
+- Freezes are charged against the request budget of a READ: the points the headers of IMMED_FREEZE and FREEZE_CLEAR (and their `_NR` forms) name, and those of all the schedules of a FREEZE_AT_TIME, are counted against four times the points of the database plus 1024, and a request beyond it is answered with IIN2.2 (IEEE 1815-2012 4.5.11) before anything is frozen or scheduled. A freeze visits the points its headers name, not every point of the type. Before, a request repeating headers that name every point froze them once per header, with the database locked, and a periodic schedule repeated that at every interval.
+- ASSIGN_CLASS is charged against the same budget and refused with IIN2.2 beyond it, before any class changes. Before, a request repeating headers that name every point applied each of them with the database locked for writing.
+- A `FileServer.Open`, or a `File`'s `Size`, `Read` or `Write`, that does not return normally answers the file operation with FILE_FATAL, closes the file and releases its handle and the association's count of calls into the application's code. Before, the request went unanswered, an `Open` left its handle in use (a DELETE_FILE of the name answered FILE_LOCKED from then on), and a `Read` or `Write` left the association counted as inside the application's code, so that it never gave its place to a new master.
+- `DialAndServe` connects to its master unless a master has been heard on a stream connection of the server, as clause 13.2.3.1.3 gives the master's own connection priority. Before, any open stream connection counted, also one on which nothing was sent or whose frames named a master `WithMasters` refuses, and with a single `WithMasters` master any connection did.
+- In Wait for Reply (secure authentication), an aggressive mode request that is discarded and leaves the outstation waiting for the reply (IEEE 1815-2012 Table 7-8 rows 20, 22 and 23) no longer ends the selection of a SELECT nor abandons a response that waits for its confirmation; like the other requests discarded while a challenge waits, it changes nothing. Before, the OPERATE whose challenge was answered after it got NO_SELECT.
+- The queue of observations (log entries and metrics calls) of a client and a server keeps at most 1024 places however long it stays full. Before, the places of delivered observations were kept while the queue never emptied, so that a queue kept full grew by one place per delivered observation.
+- SECURITY.md's supported versions name 1.27.x and 1.26.x; v1.27.0 left 1.27.x out.
+
+---
+
 ## v1.27.0
 
 **Date:** 2026-12-31

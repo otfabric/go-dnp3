@@ -12,13 +12,18 @@ import (
 )
 
 // planOn plans a READ of hs on the association's goroutine, under the
-// database lock, as association.read does.
+// database lock, and reads its file blocks after, as association.read
+// does.
 func planOn(srv *Server, a *association, hs ...app.Header) readPlan {
 	done := make(chan readPlan, 1)
 	a.post(func() {
-		srv.db.mu.RLock()
-		defer srv.db.mu.RUnlock()
-		done <- a.planRead(&app.Fragment{Function: app.FuncRead, Headers: hs})
+		p := func() readPlan {
+			srv.db.mu.RLock()
+			defer srv.db.mu.RUnlock()
+			return a.planRead(&app.Fragment{Function: app.FuncRead, Headers: hs})
+		}()
+		a.readFiles(&p)
+		done <- p
 	})
 	return <-done
 }
