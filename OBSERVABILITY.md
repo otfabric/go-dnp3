@@ -103,6 +103,7 @@ identifiers.
 | warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
 | warn | `TLS handshake failed` (also when it took longer than 10 s) | `remote`, `error` |
+| warn | `outstation connection refused: TLS handshake failed` (the master's dual end point and `client.Accept` over a TLS listener, since v1.27.1: the connection is closed before it is offered; also when it took longer than 10 s) | `remote_addr`, `error` |
 | warn | `fragment dropped` | `error` |
 | warn | `unsolicited response dropped` (the client's handler has 64 fragments it has not taken; the response is not confirmed, and the outstation repeats it) | `error` |
 | warn | `multi-fragment request ignored` | `control` |
