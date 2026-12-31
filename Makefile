@@ -45,13 +45,13 @@ COVER_PKG_MIN := 90
 # runner. Keep in step with interop/harness.go. Override to test
 # other builds, e.g.
 #   make interop DNP3_INTEROP_OPENDNP3_IMAGE=ghcr.io/otfabric/dnp3-interop-opendnp3:dev
-INTEROP_RELEASE := v0.13.3
-INTEROP_COMMIT  := 1283369e8438a75cf1d0a60f0e9e8eef49310975
-DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:507239db407b77f783ccdfe54cce509102c7fa97ab1abc0f3be38b755e8dc81f
-DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:63eb07e0756964563bad8176ab9080e4b71cdb4a0a301733f764a661954f5703
-DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:e2825a1e3cec43994553877013047a5611f2e4093d42aaa635a838a6b89f25c8
-DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:253e5127a2c3bbbd42473d2f11e2fee1b378985f92edf437d40ae7cc80ac9e3e
-DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:507856ddc3dde410970d0fe36b55e36719332c6fdb6b3842773a60812250b7ce
+INTEROP_RELEASE := v0.13.4
+INTEROP_COMMIT  := cbbe13a65ea0c3c2e0bd5df862107b450d915a7f
+DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:dc17840ee7aeb7cd621ee1b7aa217cd54e549c75b57e7b41b3e91d5317109bf8
+DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:a27e4b9aef18c98968ccebeae49db88ced52030332ed44ad70428e7c4be37e5f
+DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:6b4aab801cb7fbb2a5a2fc7c73b43070137c552f03ac351264399f50b6cf6726
+DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:315082d7e8e6d5431b0fa69f466e0a515d33aa7ddfb586a6516995418525f3d2
+DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:0cfb9058742f807286c1168bdc7b5e77467f3aaaef5fa48661524b3aab2f636e
 
 # The dnp3c runner for 'make conformance': dnp3-interop's image of Step
 # Function I/O's dnp3c (the DNP3 IED Certification Procedure), GPL-3.0-only
