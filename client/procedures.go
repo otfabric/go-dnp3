@@ -49,8 +49,9 @@ type procState struct {
 	// back to the non-LAN procedure.
 	sync TimeSync
 	auto bool
-	// enabled is the receive number (Client.rx) of the response to the
-	// latest ENABLE_UNSOLICITED of the startup or restart procedure.
+	// enabled is the receive number (Client.rx) of the first fragment of
+	// the response to the latest ENABLE_UNSOLICITED of the startup or
+	// restart procedure.
 	enabled uint64
 	// restartAt is the receive number of the latest report of a restart
 	// (IIN1.7). rekey is set while a restart that calls for a session key
@@ -91,16 +92,17 @@ func (p *procState) setTimeSync(s TimeSync) {
 }
 
 // enabledSince reports whether the response to an ENABLE_UNSOLICITED of
-// the startup or restart procedure was received after the fragment of
-// receive number rx (Client.rx).
+// the startup or restart procedure was the fragment of receive number rx
+// (Client.rx) or was received after it (integritySince says why the
+// fragment itself counts).
 func (p *procState) enabledSince(rx uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.enabled > rx
+	return p.enabled >= rx
 }
 
 // setEnabled records that the response to an ENABLE_UNSOLICITED was
-// received as fragment rx: when it was received, not when its request
+// received as fragment rx, its first: when it was received, not when its request
 // returned, so that a restart reported in between is not taken as
 // answered by it.
 func (p *procState) setEnabled(rx uint64) {
@@ -236,8 +238,8 @@ func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, 
 }
 
 // enqueueIntegrity queues the integrity poll that the fragment of receive
-// number rx (Client.rx) calls for, skipped when the response of one
-// completed since was received after that fragment.
+// number rx (Client.rx) calls for, skipped when one completed since with
+// a response that began at that fragment or after it (integritySince).
 func (c *Client) enqueueIntegrity(ctx context.Context, rx uint64) {
 	queued := rx
 	c.enqueue(ctx, task{name: "integrity", run: func(ctx context.Context) error {

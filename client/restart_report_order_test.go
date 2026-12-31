@@ -3,6 +3,7 @@
 package client
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -143,5 +144,59 @@ func TestIINReportOlderFragment(t *testing.T) {
 	}
 	if restart, _, _ := c.proc.restartToClear(); restart {
 		t.Error("IIN1.7 kept after a later fragment without it")
+	}
+}
+
+// TestRestartFirstReportedByStartupAnswer: when the only report of a
+// restart (IIN1.7) before it is cleared is the answer to a startup step
+// itself, the outstation had restarted before it answered, and the restart
+// procedure (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2) does not repeat that
+// step: an outstation that has just started is polled once at connect,
+// not twice, and unsolicited responses are enabled once.
+func TestRestartFirstReportedByStartupAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		startup Startup
+		first   app.FunctionCode         // the request whose answer first reports IIN1.7
+		want    map[app.FunctionCode]int // the requests counted, and how many of each
+	}{
+		{"the integrity poll's answer", Startup{Integrity: true}, app.FuncRead,
+			map[app.FunctionCode]int{app.FuncRead: 1, app.FuncWrite: 1}},
+		{"the ENABLE_UNSOLICITED answer", Startup{Integrity: true, EnableUnsolicited: []int{1, 2, 3}}, app.FuncEnableUnsolicited,
+			map[app.FunctionCode]int{app.FuncEnableUnsolicited: 1, app.FuncWrite: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := app.IIN(0)
+			o := newSpecOutstation(t, func(req specFrag) [][]byte {
+				if req.f.Function == tc.first {
+					set = app.IINDeviceRestart
+				}
+				if req.f.Function == app.FuncWrite {
+					set = 0
+				}
+				return [][]byte{frag(ctl(true, true, false, req.f.Control.Seq), app.FuncResponse, set)}
+			})
+			c, err := New(o.addr, append([]Option{WithResponseTimeout(500 * time.Millisecond)}, append(specQuiet,
+				WithStartup(tc.startup), WithAutoClearRestart(true), WithAutoIntegrity(true))...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			if err := c.Connect(testCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+			o.waitLog(t, "the clear", func([]specFrag) bool { return slices.Contains(o.requests(), app.FuncWrite) })
+			// What the procedure sends after the clear, it sends at once.
+			time.Sleep(300 * time.Millisecond)
+			got := map[app.FunctionCode]int{}
+			for _, fc := range o.requests() {
+				if _, counted := tc.want[fc]; counted {
+					got[fc]++
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("requests %v, want %v of each", o.requests(), tc.want)
+			}
+		})
 	}
 }

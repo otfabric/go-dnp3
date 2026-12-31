@@ -31,20 +31,23 @@ func (c *Client) IntegrityPoll(ctx context.Context) (*Result, error) {
 	res, err := c.Read(ctx, app.ClassHeaders(1, 2, 3, 0)...)
 	if err == nil {
 		c.mu.Lock()
-		c.integrity = max(c.integrity, res.rx)
+		c.integrity = max(c.integrity, res.rxFirst)
 		c.mu.Unlock()
 	}
 	return res, err
 }
 
-// integritySince reports whether the response of an integrity poll that
-// completed was received after the fragment of receive number rx
-// (Client.rx): the order in which the fragments arrived, not the one in
-// which their goroutines handled them.
+// integritySince reports whether an integrity poll that completed had a
+// response whose first fragment was the fragment of receive number rx
+// (Client.rx) or was received after it: the order in which the fragments
+// arrived, not the one in which their goroutines handled them. Such a
+// response was built after what rx reported: when rx is the first
+// fragment to report a restart, the outstation had restarted before it
+// answered the poll, and the poll needs no repeating.
 func (c *Client) integritySince(rx uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.integrity > rx
+	return c.integrity >= rx
 }
 
 // EventPoll reads the events of the given classes (1..3); no classes
@@ -629,7 +632,7 @@ func (c *Client) DisableUnsolicited(ctx context.Context, classes ...int) error {
 func (c *Client) enableUnsolicited(ctx context.Context, classes []int) error {
 	res, err := c.unsolicited(ctx, app.FuncEnableUnsolicited, classes)
 	if err == nil {
-		c.proc.setEnabled(res.rx)
+		c.proc.setEnabled(res.rxFirst)
 	}
 	return err
 }

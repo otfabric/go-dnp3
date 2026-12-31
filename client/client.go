@@ -62,9 +62,9 @@ type Client struct {
 	pending  *transaction
 	// proc is the state of the master procedures of the current channel.
 	proc procState
-	// integrity is the receive number (rx) of the last fragment of the
+	// integrity is the receive number (rx) of the first fragment of the
 	// latest integrity poll's response, so that an automatic one queued
-	// before that response arrived is not run as well.
+	// before that response began is not run as well.
 	integrity uint64
 	// started is closed when the startup sequence of the current channel
 	// has ended: automatic tasks wait for it.

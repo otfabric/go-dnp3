@@ -33,8 +33,9 @@ type Result struct {
 	// and when that returned; arrived is when the first fragment of the
 	// response reached the client.
 	sending, sent, arrived time.Time
-	// rx is the receive number (Client.rx) of the last fragment.
-	rx uint64
+	// rx and rxFirst are the receive numbers (Client.rx) of the last
+	// fragment and of the first.
+	rx, rxFirst uint64
 }
 
 // Measurements returns the measurements of all fragments.
@@ -337,6 +338,9 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 			res.Fragments = append(res.Fragments, f)
 			res.raw = append(res.raw, rf.raw)
 			res.IIN = f.IIN
+			if len(res.Fragments) == 1 {
+				res.rxFirst = rf.rx
+			}
 			res.rx = rf.rx
 			errIIN |= f.IIN & dnp3.IINErrorBits
 			c.events.response(f, cost, false, isAutomatic(ctx))
