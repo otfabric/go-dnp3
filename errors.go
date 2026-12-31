@@ -86,7 +86,8 @@ var (
 type IINError struct {
 	// Function is the function code of the rejected request.
 	Function app.FunctionCode
-	// IIN is the internal indications of the response.
+	// IIN is the internal indications of the response: those of its last
+	// fragment, with the error bits (IINErrorBits) of every fragment.
 	IIN app.IIN
 }
 

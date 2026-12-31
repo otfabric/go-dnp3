@@ -268,8 +268,9 @@ func commandHeaders(cmds []Command) ([]app.Header, error) {
 // With SelectBeforeOperate the OPERATE is sent only when the response to
 // the SELECT repeats, octet for octet, everything that followed the
 // function code in the request, with every status 0 and none of IIN2.0,
-// 2.1, 2.2 and 2.4 set (clause 4.4.4.3 Rule 8); a response that differs
-// otherwise than in its statuses fails with dnp3.ErrProtocol.
+// 2.1, 2.2 and 2.4 set in any of its fragments (clause 4.4.4.3 Rule 8); a
+// response that differs otherwise than in its statuses fails with
+// dnp3.ErrProtocol.
 func (c *Client) Operate(ctx context.Context, mode CommandMode, cmds ...Command) ([]app.CommandStatus, error) {
 	hs, err := commandHeaders(cmds)
 	if err != nil {

@@ -51,7 +51,9 @@ people and may change; the sentinel is the contract.
 
 ## Refusals by the outstation
 
-An outstation refuses a request with IIN2 bits. The methods that return a
+An outstation refuses a request with IIN2 bits, in any fragment of its
+response: the `IINError` carries those of every fragment, with the other
+IIN bits of the last. The methods that return a
 `*Result` (`Read`, `IntegrityPoll`, `EventPoll`, `Write`, `Request`) return
 it **and** an `*IINError`, so that what the outstation did report is still
 available; the other methods return only the error:
@@ -159,7 +161,8 @@ PARAMETER_ERROR otherwise).
 ## Context and timeouts
 
 Every request is bounded by its context and by the response timeout, per
-fragment. Whichever ends first decides the error: the context's own error,
+fragment; a repeated fragment or a challenge restarts it at most 3 times
+between two new fragments. Whichever ends first decides the error: the context's own error,
 or one wrapping `ErrTimeout`. A canceled request does not cancel what the
 outstation already received; a control that timed out may have been
 executed.

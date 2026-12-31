@@ -387,7 +387,11 @@ func WithRetry(r Retry) Option {
 }
 
 // WithResponseTimeout sets how long the client waits for each fragment of
-// a response. The default is 5 seconds.
+// a response. The default is 5 seconds. A repeat of the last fragment
+// (IEEE 1815-2012 Table 6-2 rows 8 and 14) and a secure authentication
+// challenge restart the wait too, at most 3 times between two new
+// fragments: an outstation does not retry a solicited response (clause
+// 4.3 Rule 17).
 func WithResponseTimeout(d time.Duration) Option {
 	return func(o *options) error {
 		if d <= 0 {
@@ -437,9 +441,9 @@ const DefaultMaxResponse = 16 << 20
 
 // WithMaxResponse limits the octets the client collects of one response:
 // those of all its fragments, the first included, as received, each
-// fragment counted as at least 48 octets for each object it decodes to, so
-// that the memory a response takes stays bounded however densely its
-// objects are packed (a fragment of 2048 octets of packed binary inputs,
+// fragment counted as at least 48 octets for each object and each object
+// header it decodes to, so that the memory a response takes stays bounded
+// however densely its objects and headers are packed (a fragment of 2048 octets of packed binary inputs,
 // g1v1, counts some 780 000). A response whose fragments add up to more is
 // abandoned with dnp3.ErrProtocol at the fragment that crosses the limit,
 // which is not confirmed, as an unexpected fragment of a multi-fragment
@@ -630,9 +634,12 @@ func WithAggressiveMode(fcs ...app.FunctionCode) Option {
 // the obsolete HMAC-SHA-1 truncated to 4 octets and, over TCP/IP or
 // UDP/IP (the built-in dialer, or a stream whose remote address is a TCP
 // or UDP address), the truncations to 8 octets, which clauses 7.6.1.1.1
-// and 7.6.1.1.2 allow on serial links only; this option can allow them. The
-// algorithm of secauth.User is the one the session key change and the
-// outstation's key status use; it need not be in the list.
+// and 7.6.1.1.2 allow on serial links only; this option can allow them.
+// The list applies to the MACs of the outstation's key status and of its
+// confirmation of a session key change as well, which may also use the
+// algorithm of secauth.User: it need not be in the list. A list without
+// the HMAC-SHA-1 variants, and a secauth.User that does not name one,
+// make the master refuse HMAC-SHA-1 (clause 7.6.1.1.1).
 func WithChallengeMACs(algs ...app.MACAlgorithm) Option {
 	return func(o *options) error {
 		if len(algs) == 0 {

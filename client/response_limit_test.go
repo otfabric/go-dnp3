@@ -323,7 +323,7 @@ func TestMaxResponseBudgetPacked(t *testing.T) {
 }
 
 // TestFragmentCost: a fragment counts its octets, or objectCost for each
-// object when that is more.
+// object and headerCost for each header when that is more.
 func TestFragmentCost(t *testing.T) {
 	g110 := sized(app.SingleControl(0), 250)
 	f, err := app.Decode(g110)
@@ -337,7 +337,7 @@ func TestFragmentCost(t *testing.T) {
 	if f, err = app.Decode(bits); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fragmentCost(f, bits), 8*89*objectCost; got != want {
+	if got, want := fragmentCost(f, bits), 8*89*objectCost+headerCost; got != want {
 		t.Errorf("712 packed binary inputs: cost %d, want %d", got, want)
 	}
 	if got := fragmentCost(&app.Fragment{}, nil); got != 0 {

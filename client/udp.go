@@ -120,7 +120,10 @@ func (u *udpConn) Write(b []byte) (int, error) {
 // for the outstation to connect on l. Use it with WithStream; with
 // WithReconnect the client waits for the next connection when one ends.
 // The client does not close l. For TLS, give a listener of
-// tls.NewListener: the master is the TLS server of such a connection.
+// tls.NewListener: the master is the TLS server of such a connection. Its
+// TLS handshake completes, within 10 seconds, before the opener returns
+// the connection; one whose handshake fails is closed and the next
+// connection accepted.
 //
 // The opener has at most one Accept on l in progress. An attempt that ends
 // before a connection came, by its context, leaves that Accept to the next
@@ -134,14 +137,16 @@ func (u *udpConn) Write(b []byte) (int, error) {
 //	l, _ := net.Listen("tcp", ":20000")
 //	c, err := client.New("outstation", client.WithStream(client.Accept(l)))
 func Accept(l net.Listener) StreamOpener {
-	a := &acceptor{l: l}
+	a := &acceptor{l: l, handshake: handshakeTimeout}
 	return a.open
 }
 
 // acceptor is the state of an Accept opener.
 type acceptor struct {
-	l  net.Listener
-	mu sync.Mutex
+	l net.Listener
+	// handshake bounds the TLS handshake of a connection (handshakeTimeout).
+	handshake time.Duration
+	mu        sync.Mutex
 	// pending is the Accept in progress; nil when none is.
 	pending *pendingAccept
 }
@@ -177,7 +182,7 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 		detached.Start()
 		go func() {
 			defer detached.Done()
-			conn, err := logx.Call(log, "net.Listener.Accept", a.l.Accept)
+			conn, err := a.accept(log, closed)
 			// An attempt of a client that is closing may still take the
 			// connection; the client closes it then.
 			select {
@@ -207,6 +212,47 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 			a.abandon(p)
 		}
 		return nil, nil, ctx.Err()
+	}
+}
+
+// accept accepts the next connection on l whose TLS handshake, when it has
+// one (tls.NewListener), completes: within a.handshake, and until the
+// client is closed (closed). A connection whose handshake fails is closed
+// and the next one accepted, so that it never becomes the client's
+// connection.
+func (a *acceptor) accept(log *logx.Logger, closed <-chan struct{}) (net.Conn, error) {
+	for {
+		conn, err := logx.Call(log, "net.Listener.Accept", a.l.Accept)
+		if err != nil {
+			return conn, err
+		}
+		hs := handshaker(conn)
+		if hs == nil {
+			return conn, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), a.handshake)
+		stop := make(chan struct{})
+		go func() {
+			select {
+			case <-closed:
+				cancel()
+			case <-stop:
+			}
+		}()
+		// The handshake runs the callbacks of the application's tls.Config.
+		err = logx.Do(log, "TLS handshake", func() error { return hs.HandshakeContext(ctx) })
+		close(stop)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		_ = conn.Close()
+		log.Warn("outstation connection refused: TLS handshake failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
+		select {
+		case <-closed:
+			return nil, dnp3.ErrClosed
+		default:
+		}
 	}
 }
 
