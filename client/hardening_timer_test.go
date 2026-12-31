@@ -26,8 +26,7 @@ func hardeningPipeClient(t *testing.T, answer func(req *app.Fragment, s *channel
 	near, far := net.Pipe()
 	ch := channel.New(far, channel.Config{})
 	reqs := make(chan *app.Fragment, 64)
-	var sess *channel.Session
-	sess = ch.AddSession(channel.SessionConfig{Local: 10, Remote: 1, OnFragment: func(raw []byte, _ link.Address) {
+	sess := ch.AddSession(channel.SessionConfig{Local: 10, Remote: 1, OnFragment: func(raw []byte, _ link.Address) {
 		f, err := app.Decode(raw)
 		if err != nil || f.Function == app.FuncConfirm {
 			return
