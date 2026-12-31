@@ -321,6 +321,15 @@ are kept apart, and none of them is a certification:
 
 How far the independent interop goes differs by feature:
 
+- **Independent engines per role** (recorded in dnp3-interop v0.13.4,
+  `docs/COMPATIBILITY.md`, *Independent engines*, and the `engines` of
+  each reference in its `versions.yaml`): five as master (opendnp3, DSC
+  go-dnp3, cB-Sigma dnp3, dnp3py, nfm-dnp3) and four as outstation (the
+  same without nfm-dnp3, which has no outstation). dnp3py and nfm-dnp3 are
+  separate code bases, by different authors, that have only tables of the
+  standard in common; dnp3-interop checked this by reading the source
+  distributions of the pinned versions. That is not evidence that either
+  is correct.
 - **Secure Authentication v5 and file transfer** rest on two independent
   implementations only, DSC go-dnp3 and cB-Sigma dnp3, both written in Go.
   opendnp3, dnp3py and nfm-dnp3 implement neither ([Interop
@@ -433,13 +442,21 @@ images offer.
 | The dnp3py fixture (integrity poll, a control and its target) | M | M | M | M |  |
 
 Known bugs of a reference that the fixture shows (dnp3-interop's
-`tests/known-bugs.tsv`) are logged, not failed: DSC go-dnp3 v0.9.1 leaves a
-counter without a frozen counter uncleared by FREEZE AND CLEAR; the
-outstation of DSC go-dnp3 v0.9.1 answers GET_FILE_INFO with the last path
-element of the file, where IEEE 1815-2012 4.4.18 (p. 75) has the answer
-carry the requested name, which go-dnp3's master checks and its outstation
-sends to every master. cB-Sigma dnp3 v0.3.2 answers with the requested name
-again (cB-Sigma/dnp3#10). One more
+`tests/known-bugs.tsv`) are waivers in `interop/harness.go` (`knownBugs`),
+each for one reference, one role and one upstream version, with the
+upstream issue or commit. A waiver applies only at the upstream version
+that the image's capability document reports: there the deviation is
+recorded as a known difference (`expectKnownBug`, or `knownDifference` for
+a scenario the bug breaks as a whole), and a waiver whose deviation no
+longer shows fails the test as stale. At any other version the behaviour is
+checked as for every reference. The waivers and whether they reproduced are
+in the results (interop-result-v1). DSC go-dnp3 v0.11.0 fixed the two bugs
+waived for v0.9.1, FREEZE AND CLEAR of a counter without a frozen counter
+(dscsystems/go-dnp3#12) and the name in the GET_FILE_INFO answer
+(dscsystems/go-dnp3#24, IEEE 1815-2012 4.4.18, p. 75): both waivers failed
+as stale against it and were removed, so go-dnp3's master checks both
+against it. cB-Sigma dnp3 v0.3.2 answers GET_FILE_INFO with the requested
+name (cB-Sigma/dnp3#10). One more
 known bug touches the contract 1.3 tests, which avoid it: DSC go-dnp3
 refuses FREEZE AT TIME with time 0 (the tests use a time to come). Four
 findings about the references that the suite works with: opendnp3's UDP
@@ -460,14 +477,22 @@ takes only a response without objects, so the operation reports a bad
 response although go-dnp3 executed the function; `TestServerManagement`
 checks both. The other masters accept the answer.
 
-nfm-dnp3 1.0.1 is a master only. go-dnp3's outstation serves it the
-baseline without unsolicited responses, since it sends the application
-confirm as CONFIRMED_USER_DATA and cannot confirm the null unsolicited
-response. Three of its defects, reported upstream and failing it against
-every outstation in dnp3-interop, skip the tests they break, with the
-record: integrity polls and all-objects reads (no decoder for g3v2 and g110,
-fxodell/dnp3py#10), controls (CROB codes swapped and a 1-octet 0x28 count,
-#7 and #5), and event polls (the 0x28 count, #5).
+nfm-dnp3 1.0.1 is a master only. Its waivers in `interop/harness.go` are
+for 1.0.1, reported upstream, and fail it against every outstation in
+dnp3-interop:
+
+- `nfmdnp3-confirm-link-service`: it sends the application confirm as
+  CONFIRMED_USER_DATA without a link reset, so it cannot confirm the null
+  unsolicited response of the baseline (fxodell/dnp3py commit a89228a).
+  go-dnp3's outstation serves it the baseline without unsolicited
+  responses; `TestServerUnsolicited` serves it the baseline as it is, a
+  known difference while the bug shows and a stale waiver once it does
+  not.
+- `nfmdnp3-static-objects`: integrity polls and all-objects reads (no
+  decoder for g3v2 and g110, fxodell/dnp3py#10).
+- `nfmdnp3-controls`: controls (CROB codes swapped and a 1-octet 0x28
+  count, #7 and #5).
+- `nfmdnp3-prefixed-events`: event polls (the 0x28 count, #5).
 
 cB-Sigma dnp3 (v0.3.0 to v0.3.2) answers AUTHENTICATE_FILE
 with an empty user name and password at offset 0. Since v1.7.0 go-dnp3's master accepts empty g70v2

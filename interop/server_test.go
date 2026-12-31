@@ -20,7 +20,14 @@ import (
 // port the containers reach as host.docker.internal.
 func serveFixture(t testing.TB, a adapter) (*station, int) {
 	t.Helper()
-	st, err := newStation(a.fixture(t))
+	return serveStation(t, a.fixture(t))
+}
+
+// serveStation starts go-dnp3's outstation for f on a port the containers
+// reach as host.docker.internal.
+func serveStation(t testing.TB, f *fixture) (*station, int) {
+	t.Helper()
+	st, err := newStation(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,32 +221,35 @@ func TestServerTimeSyncRestartFreeze(t *testing.T) {
 	}
 }
 
+// TestServerUnsolicited serves the baseline with its unsolicited
+// responses to every master, also to one that [adapter.fixture] serves
+// without them: for that one the scenario is the known difference
+// nfmdnp3-confirm-link-service, and a stale waiver when it passes.
 func TestServerUnsolicited(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
 		runPeer(t, a, func(t *testing.T) {
-			if withoutUnsolicited[a.name] {
-				skipNotTested(t, "%s is served without unsolicited responses (dnp3-interop known bug nfmdnp3-confirm-link-service)", a.name)
-			}
-			_, port := serveFixture(t, a)
-			if r := runClient(t, a, port, "enable-unsolicited"); !r.OK {
-				t.Fatalf("enable unsolicited: %s", r.errorCode())
-			}
-			// The classes stay enabled on the next connection: a control
-			// there raises events that arrive unsolicited on it.
-			r := runClient(t, a, port, "operate", "--type", "g41v1", "--index", "0", "--value", "9", "--collect-ms", "2000")
-			uns := 0
-			for _, o := range r.Objects {
-				if o.Unsolicited {
-					uns++
+			knownDifference(t, a, unsolicitedConfirm, func(t testing.TB) {
+				_, port := serveStation(t, a.fixtureNamed(t, "baseline"))
+				if r := runClient(t, a, port, "enable-unsolicited"); !r.OK {
+					t.Fatalf("enable unsolicited: %s", r.errorCode())
 				}
-			}
-			if !r.OK || uns == 0 {
-				t.Fatalf("monitor: %s, %d unsolicited objects of %d", r.errorCode(), uns, len(r.Objects))
-			}
-			if r := runClient(t, a, port, "disable-unsolicited"); !r.OK {
-				t.Errorf("disable unsolicited: %s", r.errorCode())
-			}
+				// The classes stay enabled on the next connection: a control
+				// there raises events that arrive unsolicited on it.
+				r := runClient(t, a, port, "operate", "--type", "g41v1", "--index", "0", "--value", "9", "--collect-ms", "2000")
+				uns := 0
+				for _, o := range r.Objects {
+					if o.Unsolicited {
+						uns++
+					}
+				}
+				if !r.OK || uns == 0 {
+					t.Fatalf("monitor: %s, %d unsolicited objects of %d", r.errorCode(), uns, len(r.Objects))
+				}
+				if r := runClient(t, a, port, "disable-unsolicited"); !r.OK {
+					t.Errorf("disable unsolicited: %s", r.errorCode())
+				}
+			})
 		})
 	}
 }

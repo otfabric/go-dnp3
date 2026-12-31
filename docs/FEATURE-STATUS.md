@@ -9,7 +9,7 @@ None of this is a conformance claim. Nothing is certified: only the DNP Users
 Group certifies devices, and go-dnp3 declares no subset level. Peer results
 show that go-dnp3 and those stacks agree with each other.
 
-Status: go-dnp3 v1.26.0, dnp3-interop v0.13.3 (opendnp3 3.1.2, DSC go-dnp3
+Status: go-dnp3 v1.27.1, dnp3-interop v0.13.3 (opendnp3 3.1.2, DSC go-dnp3
 v0.11.0, dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1), dnp3c 0.3.0;
 recorded traffic: 182 captures of other software
 ([testdata/captures](../testdata/captures/README.md), classes C and D, no
@@ -20,12 +20,15 @@ conformance runner's log, and replayed against both roles.
 
 | Platform | Built | Tests run in CI |
 |---|---|---|
-| Linux amd64 | `make cross` | everything: tests with race detector, e2e, fuzz, interop, conformance |
-| Linux arm64, arm | `make cross` | no |
+| Linux amd64 | `make cross` | everything: tests with race detector, e2e, fuzz, interop, conformance; the tests on one processor under a quarter of a processor (`make test-cpu1`); weekly an hour's soak (`make soak`) |
+| Linux arm64 | `make cross` | tests with race detector (`make test`, `ubuntu-24.04-arm`) |
+| Linux 386 | `make cross` | tests, without race detector (`make test-386`) |
+| Linux arm | `make cross` | no |
 | macOS arm64 | `make cross` | no |
 | Windows amd64 | `make cross` | no |
 
-`make cross` is run by hand, not by CI. The library packages use the standard
+`make cross` runs in CI (`Cross-compile`) and type-checks the tests for each
+platform ([TESTING.md](../TESTING.md#tiers)). The library packages use the standard
 library only ([README.md](../README.md#install)). Serial ports are opened by
 the application and handed over as a byte stream.
 

@@ -1,29 +1,55 @@
 name: Self-interop
-run-name: "Self-interop against dnp3-interop-otfabric:latest, by @${{ github.actor }} on ${{ github.ref_name }}"
+run-name: "Self-interop against dnp3-interop-otfabric ${{ inputs.image }}, by @${{ github.actor }} on ${{ github.ref_name }}"
 
-# Manual only. This commit against the latest published image of go-dnp3 itself
-# (ghcr.io/otfabric/dnp3-interop-otfabric:latest, from otfabric/dnp3-interop),
-# in both roles. The e2e tests run both sides from one commit; this one finds a
-# change on the wire that breaks an earlier release.
+# Manual only. This commit against a published image of go-dnp3 itself
+# (ghcr.io/otfabric/dnp3-interop-otfabric, from otfabric/dnp3-interop), in both
+# roles. The e2e tests run both sides from one commit; this one finds a change on
+# the wire that breaks an earlier release.
+#
+# The image is an input, required, and pinned: an exact go-dnp3 release tag
+# (vX.Y.Z, the tags dnp3-interop's own-go-dnp3 workflow publishes) or a digest
+# (@sha256:...). latest and any other tag are refused, so that a run names the
+# release it tested; the job summary keeps the digest that was pulled.
 #
 # Not part of the Interop workflow, which runs against the independent references,
-# and never a required check. Nothing is pinned or committed, so it cannot ask for
-# a release. A pass is not independent verification (INTEROPERABILITY.md).
+# and never a required check. Nothing is committed, so it cannot ask for a
+# release. A pass is not independent verification (INTEROPERABILITY.md).
 on:
   workflow_dispatch:
+    inputs:
+      image:
+        description: "dnp3-interop-otfabric image: a go-dnp3 release tag (vX.Y.Z) or a digest (@sha256:<64 hex digits>); latest is refused"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/otfabric/dnp3-interop-otfabric:latest
+  # The one place that names the image repository.
+  REPOSITORY: ghcr.io/otfabric/dnp3-interop-otfabric
 
 jobs:
   self-interop:
-    name: This commit against dnp3-interop-otfabric:latest
+    name: This commit against dnp3-interop-otfabric ${{ inputs.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - name: Resolve the image reference
+        id: image
+        env:
+          INPUT: ${{ inputs.image }}
+        run: |
+          if [[ "${INPUT}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            ref="${REPOSITORY}:${INPUT}"
+          elif [[ "${INPUT}" =~ ^@sha256:[0-9a-f]{64}$ ]]; then
+            ref="${REPOSITORY}${INPUT}"
+          else
+            echo "::error::image must be an exact release tag vX.Y.Z (e.g. v1.27.0) or a digest @sha256:<64 lowercase hex digits>, got '${INPUT}'; latest and other tags are refused"
+            exit 1
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -33,15 +59,23 @@ jobs:
           go-version-file: go.mod
 
       - name: Pull the image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
         run: docker pull "${IMAGE}"
 
       - name: Versions
         id: versions
         env:
+          IMAGE: ${{ steps.image.outputs.ref }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref_name }}
         run: |
-          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}")
+          # The digest of the image pulled, in the repository asked for.
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE}" | grep -F "${REPOSITORY}@sha256:" | head -1 || true)
+          if [ -z "${digest}" ]; then
+            echo "::error::no digest of ${REPOSITORY} for ${IMAGE}"
+            exit 1
+          fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           {
             echo "## Versions"
@@ -50,10 +84,10 @@ jobs:
             echo "|---|---|"
             echo "| go-dnp3 under test | \`${REF}\` at \`${SHA}\` (\`$(git describe --tags --always)\`) |"
             echo "| Go | \`$(go env GOVERSION)\` |"
-            echo "| Image | \`${IMAGE}\` |"
-            echo "| Image digest | \`${digest}\` |"
-            echo "| Image reports | \`$(docker run --rm "${IMAGE}" version)\` |"
-            docker run --rm "${IMAGE}" print-capabilities | jq -r '"| go-dnp3 in the image | `\(.upstream.version)` at `\(.upstream.revision)` |"'
+            echo "| Image asked for | \`${IMAGE}\` |"
+            echo "| Image digest tested | \`${digest}\` |"
+            echo "| Image reports | \`$(docker run --rm "${digest}" version)\` |"
+            docker run --rm "${digest}" print-capabilities | jq -r '"| go-dnp3 in the image | `\(.upstream.version)` at `\(.upstream.revision)` |"'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run the interop suite

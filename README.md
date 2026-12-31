@@ -110,10 +110,11 @@ you can pick the right one for your project.
 | DNP Users Group IED conformance procedures (dnp3c) in CI | ✅ 3.1r1 subset levels 2 and 3, 2.7 level 2, against a [test outstation](internal/cmd/conformance) (not a certification) | not documented | ✅ 3.1r1 subset level 3, 2.7 level 2 (not a certification) |
 
 ✅ = available · — = not available. For opendnp3 3.1.2 and DSC go-dnp3
-v0.9.1, the versions go-dnp3 is tested against,
+v0.11.0, the versions go-dnp3 is tested against,
 from their source, documentation and licences and the
 [dnp3-interop capability records](https://github.com/otfabric/dnp3-interop),
-as of October 2026. If you spot an inaccuracy, please
+as of October 2026; the DSC go-dnp3 column was checked again against v0.11.0
+in December 2026. If you spot an inaccuracy, please
 [open an issue](https://github.com/otfabric/go-dnp3/issues) and we will
 correct it.
 
@@ -365,11 +366,12 @@ pinned by digest.
 | DSC go-dnp3 | v0.11.0 | GPL-3.0-or-later | master and outstation |
 | dnp3py | 0.6.0 | MIT | master and outstation (its outstation serves the dnp3py fixture only) |
 | cB-Sigma dnp3 | v0.3.2 | Apache-2.0 | master and outstation |
-| nfm-dnp3 | 1.0.1 | MIT | master (TCP; go-dnp3's outstation serves it without unsolicited responses, and three of its upstream defects skip tests: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |
+| nfm-dnp3 | 1.0.1 | MIT | master (TCP; four upstream defects of 1.0.1 are versioned waivers: go-dnp3's outstation serves it without unsolicited responses, and the tests those defects break record a known difference and fail once a defect no longer shows: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |
 
-The Self-interop workflow, run by hand, runs a commit against the latest
-published go-dnp3 (`dnp3-interop-otfabric:latest`). It finds a change on the
-wire that breaks an earlier release. A pass is not independent verification: it
+The Self-interop workflow, run by hand, runs a commit against a published
+go-dnp3 release (`dnp3-interop-otfabric`, an exact `vX.Y.Z` tag or a
+`@sha256:` digest; `latest` is refused, and the job summary records the digest
+tested). It finds a change on the wire that breaks an earlier release. A pass is not independent verification: it
 is go-dnp3 on both sides.
 
 Both directions cover the integrity poll against the fixture's values and

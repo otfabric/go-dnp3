@@ -220,25 +220,25 @@ func (c *capabilities) why(feature string) string {
 
 var fixtureCache sync.Map // image and fixture name -> []byte
 
-// fixture returns the baseline fixture baked into the image.
+// fixture returns the baseline fixture baked into the image, without
+// unsolicited responses when a's master has the known bug
+// nfmdnp3-confirm-link-service at the upstream version its image reports.
+// At any other version the baseline is served as it is: a release that
+// still has the bug fails every test until the waiver is moved on, and
+// TestServerUnsolicited fails a waiver that no longer reproduces.
 func (a adapter) fixture(t testing.TB) *fixture {
 	t.Helper()
 	f := a.fixtureNamed(t, "baseline")
-	if withoutUnsolicited[a.name] {
+	if w, _ := findWaiver(knownBugs, a.name, a.capabilities(t).Upstream.Version, unsolicitedConfirm); w != nil {
 		f.Outstation.Unsolicited = false
 	}
 	return f
 }
 
-// withoutUnsolicited are the images whose master go-dnp3's outstation
-// serves the baseline without unsolicited responses.
-var withoutUnsolicited = map[string]bool{
-	// nfm-dnp3 1.0.1 has no outstation, and its master sends the
-	// application confirm as CONFIRMED_USER_DATA, so it cannot confirm the
-	// null unsolicited response of the baseline (dnp3-interop known bug
-	// nfmdnp3-confirm-link-service).
-	"nfmdnp3": true,
-}
+// unsolicitedConfirm is the behaviour of the waiver whose master cannot
+// confirm the null unsolicited response of the baseline: go-dnp3's
+// outstation serves it the baseline without unsolicited responses.
+const unsolicitedConfirm = "unsolicited-confirm"
 
 // fixtureNamed returns the named fixture baked into the image.
 func (a adapter) fixtureNamed(t testing.TB, name string) *fixture {
@@ -737,6 +737,13 @@ var knownBugs = []waiver{
 		id: "nfmdnp3-prefixed-events", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: "prefixed-events",
 		what:     "qualifier 0x28 is read with a 1-octet count, so the objects after the first prefixed event header are lost",
 		evidence: "https://github.com/fxodell/dnp3py/issues/5",
+	},
+	{
+		// nfm-dnp3 1.0.1 has no outstation. dnp3-interop known bug
+		// nfmdnp3-confirm-link-service.
+		id: "nfmdnp3-confirm-link-service", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: unsolicitedConfirm,
+		what:     "the application confirm is sent as CONFIRMED_USER_DATA without a link reset (IEEE 1815-2012 clause 9), so the null unsolicited response of the baseline is never confirmed",
+		evidence: "https://github.com/fxodell/dnp3py/commit/a89228af3ebc2354cac1e5029ee9f3c44fbeef24",
 	},
 }
 
