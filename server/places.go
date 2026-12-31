@@ -614,7 +614,7 @@ func (s *Server) reclaim(a *association) *reclaimed {
 	}
 	a.place.streams, a.place.sessions = nil, nil
 	s.limits.reclaimed.Add(1)
-	s.limits.reclaimedEvents.Add(uint64(r.events))
+	s.limits.reclaimedEvents.Add(uint64(max(r.events, 0)))
 	a.close()
 	return r
 }
@@ -628,5 +628,5 @@ func (r *reclaimed) report(s *Server) {
 		sess.Remove()
 	}
 	s.log.Info("association ended to give its place to a new master", "master", r.a.master, "events_dropped", r.events, "idle_age", s.idleAge)
-	s.observe(SecurityEvent{Kind: EventAssociationReclaimed, Master: r.a.master, DroppedEvents: uint64(r.events), Err: errReclaimed})
+	s.observe(SecurityEvent{Kind: EventAssociationReclaimed, Master: r.a.master, DroppedEvents: uint64(max(r.events, 0)), Err: errReclaimed})
 }

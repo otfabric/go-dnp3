@@ -90,7 +90,7 @@ func goroutines() (map[uint64]bool, map[uint64][]byte) {
 func parseStacks(buf []byte) (map[uint64]bool, map[uint64][]byte) {
 	ids := map[uint64]bool{}
 	stacks := map[uint64][]byte{}
-	for _, st := range bytes.Split(buf, []byte("\n\n")) {
+	for st := range bytes.SplitSeq(buf, []byte("\n\n")) {
 		var id uint64
 		if _, err := fmt.Sscanf(string(st), "goroutine %d [", &id); err != nil {
 			continue
