@@ -232,7 +232,7 @@ The last state change, to dnp3.StateDisconnected, is delivered by the goroutine 
 
 Called from the Handler or the state handler, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the client is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another client); that goroutine delivers the notices still waiting, the last state change included, once the caller returns. Called from the logger or metrics, it does not wait for the goroutine that calls them while one is in progress, and counts it as abandoned likewise.
 
-A Close called while another one is in progress returns once that one has returned, so that the channel is closed by then (since v1.27.1); called from the Handler, the state handler, the logger or metrics, it returns at once.
+A Close called while another one is in progress returns once that one has returned, so that the channel is closed by then (since v1.28.0); called from the Handler, the state handler, the logger or metrics, it returns at once.
 
 The library knows its own goroutines only: a goroutine the application starts from the Handler or the state handler, and that code then waits for, is not one of them. A Close called there, the first or one while another is in progress, waits for the Handler, which waits for it, until WithCloseTimeout: the Handler's goroutine is then abandoned and both return. Call Close from the Handler itself, or do not wait for the goroutine that calls it.
 

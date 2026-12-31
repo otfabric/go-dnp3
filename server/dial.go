@@ -45,7 +45,7 @@ type Redial struct {
 // the server's listener, DialAndServe does not connect, and checks again
 // every r.MinDelay. A master is connected once it has been heard on the
 // connection: a stream on which no master the server serves has sent a
-// frame to the outstation does not count (since v1.27.1).
+// frame to the outstation does not count (since v1.28.0).
 //
 // The connection is opened by the dialer of WithDialer, by default a
 // net.Dialer. A failed attempt is logged with an error that wraps

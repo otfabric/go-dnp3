@@ -226,7 +226,7 @@ defines no coding for it.
   name, or when the outstation connects from another address, 7 sources
   with stalled decisions can fill the places, and a connection beyond
   them is closed without a decision. Over TLS each connection also completes its handshake in its
-  place, within 10 s, before it is offered (since v1.27.1, also with
+  place, within 10 s, before it is offered (since v1.28.0, also with
   `allow` nil): one whose handshake stalls holds that place, not the end
   point or the client's own dial. `client.Accept` over a TLS listener
   takes one connection at a time and completes its handshake before the
@@ -258,7 +258,7 @@ defines no coding for it.
   `client.WithResponseTimeout`. A repeat of the last fragment accepted
   (IEEE 1815-2012 Table 6-2 rows 8 and 14) and a secure authentication
   challenge restart it too, at most 3 times between two new fragments
-  (since v1.27.1): an outstation does not retry a solicited response
+  (since v1.28.0): an outstation does not retry a solicited response
   (clause 4.3 Rule 17), so further repeats are confirmed but do not hold
   the request beyond the running timeout. A response that keeps making
   progress, fragment by fragment, is bounded by `WithMaxResponse` and by
@@ -274,8 +274,8 @@ defines no coding for it.
   answered with IIN2.2. Event headers are not charged: each buffered event
   is reported at most once per response, so the event buffer limits bound
   them. File blocks are read once the database is no longer locked (since
-  v1.27.1): a slow `Read` of a `File` holds its own master's association only.
-- **Freezes and ASSIGN_CLASS have the budget of a READ** (since v1.27.1):
+  v1.28.0): a slow `Read` of a `File` holds its own master's association only.
+- **Freezes and ASSIGN_CLASS have the budget of a READ** (since v1.28.0):
   the points the headers of IMMED_FREEZE, FREEZE_CLEAR and ASSIGN_CLASS
   name are counted, each header with the points it selects, against four
   times the points of the database plus 1024. A FREEZE_AT_TIME is charged
@@ -315,7 +315,7 @@ defines no coding for it.
   counted, each fragment as at least 48 octets per decoded object and 48
   per decoded object header, and abandons a longer one with
   `dnp3.ErrProtocol` (since v1.14.0; the count per object since v1.15.0,
-  per header since v1.27.1). A single densely packed fragment can exceed a
+  per header since v1.28.0). A single densely packed fragment can exceed a
   small limit: 2048 octets of packed binary inputs (g1v1) count some
   780 000. An application that reads more in one request raises the limit,
   or `WithMaxResponse(math.MaxInt)` removes it.

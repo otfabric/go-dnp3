@@ -102,7 +102,7 @@ of the code, both ways.
 | warn | master | `outstation connection refused: already connected` | `count`, `remote_addr` | Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
 | warn | master | `outstation connection refused: too many decisions of allow in progress` | `count`, `limit`, `remote_addr` | dual end point; the place kept for the outstation's address counts only for it. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
 | warn | master | `outstation connection refused: too many decisions of allow in progress for its address` | `count`, `limit`, `remote_addr` | one IPv4 address or IPv6 /64 has a decision in progress. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
-| warn | master | `outstation connection refused: TLS handshake failed` | `error`, `remote_addr` | the dual end point and `client.Accept` over a TLS listener, since v1.27.1: the connection is closed before it is offered; also when it took longer than 10 s |
+| warn | master | `outstation connection refused: TLS handshake failed` | `error`, `remote_addr` | the dual end point and `client.Accept` over a TLS listener, since v1.28.0: the connection is closed before it is offered; also when it took longer than 10 s |
 | warn | master | `reconnect failed` | `error`, `retry_in` | `retry_in` is the delay before the next attempt, with `Reconnect.Jitter` applied |
 | warn | outstation | `TLS handshake failed` | `error`, `remote` | also when it took longer than 10 s |
 | info | master | `connected` | `remote_addr` | |

@@ -221,7 +221,7 @@ The outstation.
 | `(*Server).ServeUDPFixed(net.PacketConn, net.Addr)` | DNP3 over UDP answering one fixed master port (Table 13-1 case 1); datagrams from other IP addresses are ignored |
 | `ServeByMasterIP(net.Listener, routes...)` | Multiple masters, method 1 (13.2.3.5.1): each connection goes to the first `Route{Masters, Server or Group}` whose prefix holds the master's IP address; others are closed |
 | `NewGroup(servers...)` | Several outstations, each a `Server` at its own address, on the same connections (multi-drop); `(*Group).ListenAndServe`, `Serve`, `ServeConn`, `ServeUDP`, `Servers`, `Close` |
-| `(*Server).DialAndServe(ctx, addr, Redial)` | The dual end point: connect to the master (with the dialer of `WithDialer`), serve, reconnect (`Redial{MinDelay, MaxDelay, Jitter}`, 1 s, 1 min and 0; `Jitter`, 0 to 1, draws each delay d from [(1-Jitter)·d, d], outside it `dnp3.ErrInvalidOption`); `ctx.Err()` when ctx ends, `nil` after `Close`. It does not connect while a master has been heard on a stream connection of the server (since v1.27.1; before, any open stream counted) |
+| `(*Server).DialAndServe(ctx, addr, Redial)` | The dual end point: connect to the master (with the dialer of `WithDialer`), serve, reconnect (`Redial{MinDelay, MaxDelay, Jitter}`, 1 s, 1 min and 0; `Jitter`, 0 to 1, draws each delay d from [(1-Jitter)·d, d], outside it `dnp3.ErrInvalidOption`); `ctx.Err()` when ctx ends, `nil` after `Close`. It does not connect while a master has been heard on a stream connection of the server (since v1.28.0; before, any open stream counted) |
 | `(*Server).Address()` | The outstation's link address |
 | `(*Server).Database()` | The points |
 | `(*Server).SetIndications(bits, on)` | LOCAL_CONTROL, DEVICE_TROUBLE, CONFIG_CORRUPT |
@@ -315,7 +315,7 @@ is served as 100 ms); `MinAssociationIdleAge` (1 s) and `MaxAssociationIdleAge` 
 
 A handler, `FileServer` or `File` that does not return normally is logged
 with its stack, and the request goes unanswered, as one lost on the line
-would; the association goes on. Since v1.27.1 a `FileServer.Open`, or a
+would; the association goes on. Since v1.28.0 a `FileServer.Open`, or a
 `File`'s `Size`, `Read` or `Write`, that does not return normally fails
 the file operation in hand with FILE_FATAL instead: the open is refused,
 or the file closed, and its handle released. So does one that calls `runtime.Goexit`:
