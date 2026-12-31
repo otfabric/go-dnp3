@@ -5,7 +5,7 @@
 **Date:** 2026-12-31
 **Previous release:** v1.26.1
 
-`Client.Sync` waits until the `Handler` and the state handler have returned from every response fragment and state change the client queued for them before the call. An application that keeps what its `Handler` is given can call it after `Connect` to have the startup sequence's integrity poll in hand, instead of running an integrity poll of its own (IEEE 1815-2012 clause 5.1.1.2, step 4, asks for one at master startup, which the startup sequence already runs). A `WithPoll` of classes 1, 2, 3 and 0 counts as an integrity poll, and the automatic event poll paces itself on a class bit that stays set. New exported identifier only.
+`Client.Sync` waits until the `Handler` and the state handler have returned from every response fragment and state change the client queued for them before the call. An application that keeps what its `Handler` is given can call it after `Connect` to have the startup sequence's integrity poll in hand, instead of running an integrity poll of its own (IEEE 1815-2012 clause 5.1.1.2, step 4, asks for one at master startup, which the startup sequence already runs). A `WithPoll` of classes 1, 2, 3 and 0 counts as an integrity poll, and the automatic event poll paces itself on a class bit that stays set. New exported identifier only. The three changes were contributed by @MatthewReed303 ([#99](https://github.com/otfabric/go-dnp3/pull/99), [#100](https://github.com/otfabric/go-dnp3/pull/100), [#101](https://github.com/otfabric/go-dnp3/pull/101)).
 
 ### Added
 
