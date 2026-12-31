@@ -1,5 +1,16 @@
 # go-dnp3 Releases
 
+## v1.27.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.27.0
+
+### Fixed
+
+- `Client.Close`, `Server.Close` and `Group.Close` called while another `Close` of the same client, server or group is in progress return once that one has returned, so the connections are closed by then. Before, the later call saw it closed and returned at once, while the first one could still be closing the stream (`TestCloseDuringCloseWaitsForTheFirst` in `client` and `server`). Called from a `Handler`, a decision hook, the state handler, the logger, metrics or `WithSecurityEvents`, a later `Close` still returns at once.
+
+---
+
 ## v1.27.0
 
 **Date:** 2026-12-31

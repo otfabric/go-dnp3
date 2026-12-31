@@ -34,6 +34,9 @@ type Group struct {
 	// (WithMaxConnectionsPerSource).
 	sources sourceCounts
 	closed  bool
+	// closeDone is closed when the first Close returns: a Close called
+	// meanwhile waits for it.
+	closeDone chan struct{}
 	// limits counts the connections the group refused (LimitStats).
 	limits limitCounts
 	// wg counts the goroutines of the accepted connections: their TLS
@@ -64,7 +67,8 @@ func NewGroup(servers ...*Server) (*Group, error) {
 		}
 		seen[s.opts.address] = true
 	}
-	g := &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}, sources: sourceCounts{}}
+	g := &Group{servers: append([]*Server(nil), servers...), listeners: map[net.Listener]struct{}{}, sources: sourceCounts{},
+		closeDone: make(chan struct{})}
 	first := g.servers[0]
 	var observe func(SecurityEvent)
 	if first.opts.securityEvents != nil {
@@ -368,13 +372,24 @@ func (g *Group) isClosed() bool {
 // (Group.Abandoned, Group.AbandonedRunning). Called from a member's
 // Handler, decision hook or observations, Close closes each member as
 // that member's Close does when called there.
+//
+// A Close called while another one is in progress returns once that one
+// has returned (since v1.27.1); called from a member's Handler, decision
+// hook or observations, it returns at once.
 func (g *Group) Close() error {
 	serving, observing := appframe.InServe(), appframe.InObserve()
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
+		// Another Close is in progress or done: wait until it has
+		// returned, except on a goroutine that the first one may be
+		// waiting for.
+		if !serving && !observing {
+			<-g.closeDone
+		}
 		return nil
 	}
+	defer close(g.closeDone)
 	g.closed = true
 	listeners := make([]net.Listener, 0, len(g.listeners))
 	for l := range g.listeners {
