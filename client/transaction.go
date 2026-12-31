@@ -247,6 +247,20 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 	var last []byte // the last fragment accepted
 	held := 0       // the cost of the fragments accepted (fragmentCost), at most WithMaxResponse
 	challenged := false
+	// errIIN are the error indications of the fragments accepted: those of
+	// every fragment, not only the last, reject the request (IEEE
+	// 1815-2012 clause 4.4.4.3 Rule 8 for a SELECT).
+	var errIIN app.IIN
+	// restarts counts the restarts of the response timer since the last
+	// fragment accepted that did not come with a new fragment: at most
+	// maxRestarts (restart).
+	restarts := 0
+	restart := func() {
+		if restarts < maxRestarts {
+			restarts++
+			timer.Reset(c.opts.responseTimeout)
+		}
+	}
 	for {
 		select {
 		case rf := <-t.frags:
@@ -269,7 +283,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 					if ofRequest {
 						expect, challenged = uint8(next&0x0F), true // an application sequence number, 0..15
 					}
-					timer.Reset(c.opts.responseTimeout)
+					restart()
 					continue
 				}
 			}
@@ -289,7 +303,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				if bytes.Equal(rf.raw, last) {
 					c.log.Debug("repeated response fragment", "seq", f.Control.Seq)
 					c.confirmSolicited(ctx, sess, f, rf.raw)
-					timer.Reset(c.opts.responseTimeout)
+					restart()
 					continue
 				}
 				if f.Control.Seq != expect || f.Control.FIR {
@@ -318,15 +332,17 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 			res.Fragments = append(res.Fragments, f)
 			res.raw = append(res.raw, rf.raw)
 			res.IIN = f.IIN
+			errIIN |= f.IIN & dnp3.IINErrorBits
 			c.events.response(f, cost, false, isAutomatic(ctx))
 			if f.Control.FIN {
 				c.onIIN(ctx, f.IIN)
-				if bits := f.IIN & dnp3.IINErrorBits; bits != 0 {
-					return res, &dnp3.IINError{Function: fc, IIN: f.IIN}
+				if errIIN != 0 {
+					return res, &dnp3.IINError{Function: fc, IIN: f.IIN | errIIN}
 				}
 				return res, nil
 			}
 			expect = app.NextSeq(expect)
+			restarts = 0
 			timer.Reset(c.opts.responseTimeout)
 		case err := <-t.errc:
 			return res, fmt.Errorf("%w: %w", dnp3.ErrConnectionLost, err)
@@ -516,6 +532,15 @@ func (c *Client) waitRoom(ctx context.Context) error {
 	return nil
 }
 
+// maxRestarts bounds the restarts of the response timer that come without
+// a new fragment of the response: for a repeat of the last fragment
+// accepted (IEEE 1815-2012 Table 6-2 rows 8 and 14) and for a secure
+// authentication challenge. An outstation does not retry a solicited
+// response (clause 4.3 Rule 17), so a repeat comes from a lower layer and
+// a few suffice; past them, the repeat or the challenge is still handled
+// but the response must go on within the running response timeout.
+const maxRestarts = 3
+
 // objectCost is what a response fragment counts for each object it
 // decodes to (app.Decode): an Object and its boxed value keep 40 to 50
 // octets of memory (measured for packed binary inputs g1v1 and g3v1,
@@ -523,17 +548,24 @@ func (c *Client) waitRoom(ctx context.Context) error {
 // packed variations carry up to eight objects in one octet.
 const objectCost = 48
 
+// headerCost is what a response fragment counts for each object header it
+// decodes to: an app.Header keeps 48 octets of memory on a 64-bit
+// platform, while a header without objects (a count of 0) takes 4 octets
+// of the fragment.
+const headerCost = 48
+
 // fragmentCost is what a response fragment counts against WithMaxResponse
-// and the Handler's queue: its octets, or objectCost for each object it
-// decodes to when that is more. What the client keeps of a fragment, its
-// octets and the decoded fragment, then stays within a small multiple of
-// its cost, however densely the objects are packed.
+// and the Handler's queue: its octets, or objectCost for each object and
+// headerCost for each object header it decodes to when that is more. What
+// the client keeps of a fragment, its octets and the decoded fragment,
+// then stays within a small multiple of its cost, however densely the
+// objects and headers are packed.
 func fragmentCost(f *app.Fragment, raw []byte) int {
-	n := 0
+	decoded := min(len(f.Headers), math.MaxInt/2/headerCost) * headerCost
 	for _, h := range f.Headers {
-		n += len(h.Objects)
+		decoded += min(len(h.Objects), (math.MaxInt-decoded)/objectCost) * objectCost
 	}
-	return max(len(raw), min(n, math.MaxInt/objectCost)*objectCost)
+	return max(len(raw), decoded)
 }
 
 // retryable reports whether a failed attempt may be repeated: transport

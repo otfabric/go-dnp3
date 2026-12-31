@@ -406,13 +406,14 @@ func TestChallengeMACOfOutstation(t *testing.T) {
 	// the first stands (IEEE 1815-2012 clause 13.2.3.3).
 	_ = c.Close()
 
+	// The list applies to the confirmation of the session key change as
+	// well: the outstation's HMAC-SHA-1/10 is refused there already.
 	strict, err := Dial(testCtx(t), addr, WithSecureAuthentication(user), WithChallengeMACs(app.MACHMACSHA256Trunc16))
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		_ = strict.Close()
 	}
-	defer func() { _ = strict.Close() }()
-	if _, err := strict.Operate(testCtx(t), DirectOperate, CROB(0, app.OpLatchOn, 0, 0)); !errors.Is(err, dnp3.ErrAuthentication) {
-		t.Fatalf("challenge outside WithChallengeMACs: %v", err)
+	if !errors.Is(err, dnp3.ErrAuthentication) {
+		t.Fatalf("key change confirmed outside WithChallengeMACs: %v", err)
 	}
 }
 

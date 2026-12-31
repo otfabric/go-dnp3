@@ -630,9 +630,12 @@ func WithAggressiveMode(fcs ...app.FunctionCode) Option {
 // the obsolete HMAC-SHA-1 truncated to 4 octets and, over TCP/IP or
 // UDP/IP (the built-in dialer, or a stream whose remote address is a TCP
 // or UDP address), the truncations to 8 octets, which clauses 7.6.1.1.1
-// and 7.6.1.1.2 allow on serial links only; this option can allow them. The
-// algorithm of secauth.User is the one the session key change and the
-// outstation's key status use; it need not be in the list.
+// and 7.6.1.1.2 allow on serial links only; this option can allow them.
+// The list applies to the MACs of the outstation's key status and of its
+// confirmation of a session key change as well, which may also use the
+// algorithm of secauth.User: it need not be in the list. A list without
+// the HMAC-SHA-1 variants, and a secauth.User that does not name one,
+// make the master refuse HMAC-SHA-1 (clause 7.6.1.1.1).
 func WithChallengeMACs(algs ...app.MACAlgorithm) Option {
 	return func(o *options) error {
 		if len(algs) == 0 {

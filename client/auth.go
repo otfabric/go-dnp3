@@ -704,10 +704,15 @@ func (c *Client) acceptsMAC(alg app.MACAlgorithm) bool {
 
 // acceptsKeyStatusMAC reports whether the MAC of a key status, or of the
 // confirmation of a session key change, may use alg: the outstation
-// chooses it (A.45.5), within the algorithms acceptsMAC takes by default
-// or with WithChallengeMACs.
+// chooses it (A.45.5), within the algorithms acceptsMAC takes, and the
+// algorithm of secauth.User. With WithChallengeMACs only those listed and
+// the user's are accepted, so that a list without the HMAC-SHA-1 variants
+// disables HMAC-SHA-1 here too (IEEE 1815-2012 clause 7.6.1.1.1).
 func (c *Client) acceptsKeyStatusMAC(alg app.MACAlgorithm) bool {
-	return c.defaultMAC(alg) || c.acceptsMAC(alg)
+	if u := c.opts.auth; u != nil && alg == u.Algorithm() {
+		return true
+	}
+	return c.acceptsMAC(alg)
 }
 
 // defaultMAC is acceptsMAC without WithChallengeMACs.
