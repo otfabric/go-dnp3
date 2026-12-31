@@ -7,6 +7,7 @@
 
 ### Docs
 
+- OBSERVABILITY.md lists every log entry, one per row, with the side that writes it and its fields. The table named entries the code does not write (among them `challenge reply too late`, `session key change failed`, `no random challenge data`, `startup step rejected`, now `procedure step rejected`, and `multi-fragment request ignored`, now `invalid request fragment ignored`) and left out about 100 that it does. A test, `TestObservabilityEntries`, compares the table with the logging calls of the code both ways.
 - README.md counts the five implementations of the interop suite; it said three.
 - INTEROPERABILITY.md has a section on the four kinds of evidence. It, LIMITATIONS.md and FEATURE-STATUS state that Secure Authentication and file transfer rest on two independent peers, both in Go, and that aggressive mode, a master against an outstation with user roles, and reading deadbands back have none.
 - LIMITATIONS.md: an outstation with user roles refuses a master's restart clear (WRITE of g80v1) unless `SecureAuth.Classify` classifies it.

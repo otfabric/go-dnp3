@@ -108,7 +108,7 @@ integrity poll without an answer) returns that error and closes the
 channel: the client is `StateDisconnected`. A step the outstation answers
 with an error IIN (an `IINError`, such as IIN2.0 to DISABLE_UNSOLICITED from
 an outstation without unsolicited responses) does not fail it: it is logged
-(`startup step rejected`) and the sequence goes on. A channel the client
+(`procedure step rejected`, `procedure` startup) and the sequence goes on. A channel the client
 re-established itself is kept even when its startup sequence failed.
 
 ## Codec errors
