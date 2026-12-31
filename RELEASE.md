@@ -15,6 +15,19 @@
 - Interop and conformance move to [otfabric/dnp3-interop v0.13.3](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.3), with DSC go-dnp3 v0.11.0 (from v0.9.1); the contract (1.6) and the other references are unchanged. `CONFORMANCE_COMMIT` is `1283369e`; the digests are in `interop/harness.go`, the Makefile and `.github/workflows/interop.yml`. DSC go-dnp3 v0.11.0 fixes the two bugs the suite waived for v0.9.1, FREEZE AND CLEAR of a counter without a frozen counter (dscsystems/go-dnp3#12) and the name in the GET_FILE_INFO answer (IEEE 1815-2012 4.4.18, dscsystems/go-dnp3#24): both waivers failed as stale against it and are removed, so go-dnp3's master checks both against it.
 - The interop suite writes its results as interop-result-v1 (otfabric/engineering `templates/interop`) to the file `DNP3_INTEROP_RESULTS` names: one result per scenario and reference with a stable id (`client.integrity-poll.opendnp3`), its outcome (pass, fail, unsupported, not-tested, known-difference with its waiver, infra-error), the images by digest and the waivers applied. The interop workflow uploads it as the artifact `interop-results` and shows a table per reference in the job summary.
 
+### Docs
+
+- OBSERVABILITY.md lists every log entry, one per row, with the side that writes it and its fields. The table named entries the code does not write (among them `challenge reply too late`, `session key change failed`, `no random challenge data`, `startup step rejected`, now `procedure step rejected`, and `multi-fragment request ignored`, now `invalid request fragment ignored`) and left out about 100 that it does. A test, `TestObservabilityEntries`, compares the table with the logging calls of the code both ways.
+- README.md counts the five implementations of the interop suite; it said three.
+- INTEROPERABILITY.md has a section on the four kinds of evidence. It, LIMITATIONS.md and FEATURE-STATUS state that Secure Authentication and file transfer rest on two independent peers, both in Go, and that aggressive mode, a master against an outstation with user roles, and reading deadbands back have none.
+- LIMITATIONS.md: an outstation with user roles refuses a master's restart clear (WRITE of g80v1) unless `SecureAuth.Classify` classifies it.
+- SECURITY.md's supported versions name 1.27.x and 1.26.x.
+
+### Examples
+
+- Every example checks its own results and exits non-zero when they are not what it expects; `make examples` (CI) also runs the client example against the server example (the client's new `-for` flag).
+- New self-contained examples, on loopback: `tls` (mutual authentication), `udp`, `stream` (a byte stream, as serial would be used), `group` (`server.NewGroup`), `dualendpoint` (`client.WithDualEndpoint`) and `sync` (`Client.Sync`).
+
 ---
 
 ## v1.27.0

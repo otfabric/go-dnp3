@@ -16,6 +16,12 @@ comparison with other stacks are in
   multi-drop, and the network tests of section 9.
 - Peer results show that go-dnp3 and those stacks agree with each other;
   see [INTEROPERABILITY.md](INTEROPERABILITY.md) for what was run.
+- **Secure Authentication and file transfer rest on two peers, both in
+  Go**: DSC go-dnp3 and cB-Sigma dnp3. No C, C++ or Python implementation in
+  the interop suite has either. Aggressive mode, a master against an
+  outstation that enforces user roles, and reading deadbands back (g34)
+  have no independent evidence at all; they are tested between go-dnp3's
+  own ends ([INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)).
 - **No DNP3 hardware.** No test runs against an RTU or IED, and none of the
   recorded traffic in [testdata/captures](testdata/captures/README.md)
   identifies a physical device: it is software-generated or of unknown
@@ -34,9 +40,11 @@ comparison with other stacks are in
 - Update keys are configured out of band. The remote update key change,
   user management (g120v8, g120v10..v15, certificates) and AES-GMAC are not
   implemented.
-- Aggressive mode is verified between go-dnp3's ends only: no reference
-  stack in the interop suite has it. Its MAC follows Table A-9 since this
-  release; it does not interoperate with go-dnp3 releases before it.
+- Aggressive mode is verified between go-dnp3's ends only: the interop
+  suite does not exercise it with any reference
+  ([INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)). Its MAC follows
+  Table A-9 since v1.11.0; it does not interoperate with go-dnp3
+  releases before v1.11.0.
 - The master does not challenge critical responses from an outstation.
 - Secure Authentication is off by default (IEEE 1815-2012 clause 7.6.1.4.8
   asks for on): a library cannot enable it without keys. On the outstation
@@ -100,6 +108,32 @@ What it rests on, and what is not verified against IEEE 1815-2012:
   config", "Change security config", "Change code" and "Local login"
   included, is the application's to classify (`SecureAuth.Classify`);
   unclassified requests are refused for every role but SINGLEUSER.
+- **The restart clear is refused unless classified.** A master clears
+  the restart indication (IIN1.7) with a WRITE of g80v1 whenever the
+  outstation reports it, after a connect or a restart (go-dnp3's master
+  does so by default, `client.WithAutoClearRestart`). WRITE is critical (Table 7-7),
+  and the outstation requires no permission of its own for a WRITE of g80,
+  so for a user with a role it is refused with error 7, AUTHORIZATION_FAILED,
+  unless `SecureAuth.Classify` classifies it; IIN1.7 then stays set. The
+  same holds for the other critical requests masters send by themselves:
+  the WRITE of time (g50) and RECORD_CURRENT_TIME, and ENABLE_UNSOLICITED
+  and DISABLE_UNSOLICITED of a startup sequence. A `Classify` for the
+  restart clear, as `interop/auth_test.go` (`TestServerSecureAuthRoles`)
+  uses it:
+
+  ```go
+  Classify: func(r server.Request) (secauth.Permissions, bool) {
+  	if r.Function != app.FuncWrite || len(r.Headers) == 0 {
+  		return 0, false
+  	}
+  	for _, h := range r.Headers {
+  		if h.GV != app.G80V1 {
+  			return 0, false
+  		}
+  	}
+  	return secauth.PermMonitorData, true
+  },
+  ```
 - **Roles apply to verified requests only.** A request that is not critical
   is not authenticated and names no user; "Monitor data" is not enforced for
   READ unless READ is made critical.

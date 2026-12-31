@@ -15,6 +15,7 @@ of a device profile, and how it has been verified.
 - [Secure Authentication](#secure-authentication)
 - [Subset levels](#subset-levels)
 - [Deviations and choices](#deviations-and-choices)
+- [Evidence](#evidence)
 - [Verification status](#verification-status)
 - [Frozen counter events](#frozen-counter-events)
 - [Interop coverage](#interop-coverage)
@@ -306,6 +307,39 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
   events defined at the device's subset level. go-dnp3 declares no
   subset level.
 
+## Evidence
+
+Four kinds of evidence stand behind the statements of this document. They
+are kept apart, and none of them is a certification:
+
+| Kind | What it is | Where |
+|------|------------|-------|
+| Internal tests | go-dnp3's own master against its own outstation, scripted peers, known vectors, fuzzing, chaos | `make test`, `make e2e`, `make fuzz` ([TESTING.md](TESTING.md)) |
+| dnp3c conformance | The DNP Users Group's IED certification procedures, as dnp3c 0.3.0 implements them, against the [test outstation](internal/cmd/conformance); outstation role only. Not a certification | `make conformance` |
+| Independent interop | go-dnp3 against implementations it shares no code with, both roles where the peer has them | `make interop`, [Interop coverage](#interop-coverage) |
+| Recorded captures | Traffic of other software, decoded, encoded back and replayed; no identified hardware | [testdata/captures](testdata/captures/README.md) |
+
+How far the independent interop goes differs by feature:
+
+- **Secure Authentication v5 and file transfer** rest on two independent
+  implementations only, DSC go-dnp3 and cB-Sigma dnp3, both written in Go.
+  opendnp3, dnp3py and nfm-dnp3 implement neither ([Interop
+  coverage](#interop-coverage)).
+- **No independent implementation** has exchanged these with go-dnp3:
+  - SAv5 aggressive mode. cB-Sigma dnp3's image declares it (dnp3-interop
+    contract 1.6) and DSC go-dnp3 does not implement it; go-dnp3's interop
+    suite does not exercise it yet. Evidence: internal tests only.
+  - SAv5 user roles as seen by a master: no reference outstation exposes
+    roles through the container contract. go-dnp3's outstation is checked
+    against DSC go-dnp3's and cB-Sigma dnp3's masters acting for one user
+    each; which request a role permits is compared with the role table in
+    go-dnp3's own tests only
+    ([LIMITATIONS.md](LIMITATIONS.md#secure-authentication-user-roles)).
+  - Reading deadbands back (READ of g34): no reference in the pinned
+    dnp3-interop release serves or reads g34; the write is verified with
+    peers, the read back only in go-dnp3's own tests
+    (`server/commandevents_test.go`).
+
 ## Verification status
 
 | Level | Status |
@@ -332,7 +366,7 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 | Requests without a response | ✅ DIRECT OPERATE NO ACK and FREEZE AND CLEAR NO ACK as master against opendnp3 and DSC go-dnp3; as outstation from DSC go-dnp3's and dnp3py's masters |
 | Dual end point, both roles, TCP and TLS | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3 |
 | Frozen analog inputs, command events, time and interval | ✅ as master against DSC go-dnp3's outstation; as outstation against the masters that decode them (opendnp3, DSC go-dnp3) |
-| Aggressive mode | ✅ between go-dnp3's own ends; no reference in dnp3-interop has it |
+| Aggressive mode | ✅ between go-dnp3's own ends only; not in `make interop` (see [Evidence](#evidence)) |
 | Recorded traffic of other software (182 captures: ITI ICS-Security-Tools, 140 conformance runs against the opendnp3 3.0 outstation, Zeek traces, the igbe attack data set; classes C and D, no identified hardware) | ✅ decoded and encoded back octet for octet, against Wireshark and the conformance runner's log; master and outstation replayed against the recorded peers ([testdata/captures](testdata/captures/README.md)); not a statement about any device |
 
 ## Frozen counter events

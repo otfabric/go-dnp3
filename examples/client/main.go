@@ -7,6 +7,11 @@
 // outstation reports until interrupted.
 //
 //	go run ./examples/client -addr 127.0.0.1:20000 -operate 0
+//
+// With -for it stops after that long, and fails unless the outstation
+// answered the integrity poll and sent an unsolicited response (and the
+// control of -operate succeeded): make examples runs it so against the
+// server example.
 package main
 
 import (
@@ -18,6 +23,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"time"
 
 	dnp3 "github.com/otfabric/go-dnp3"
@@ -32,6 +38,7 @@ func main() {
 	remote := flag.Uint("remote", 10, "outstation link address")
 	operate := flag.Int("operate", -1, "index of a binary output to latch on, -1 for none")
 	debug := flag.Bool("debug", false, "log every frame and fragment")
+	runFor := flag.Duration("for", 0, "stop after this long and check what was received; 0 runs until interrupted")
 	flag.Parse()
 
 	level := slog.LevelInfo
@@ -39,10 +46,14 @@ func main() {
 		level = slog.LevelDebug
 	}
 	logger := dnp3.NewSlogLogger(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	var responses, unsolicited atomic.Int64
 	print := client.HandlerFunc(func(info client.ResponseInfo, ms []client.Measurement) {
 		kind := "response"
 		if info.Unsolicited {
 			kind = "unsolicited"
+			unsolicited.Add(int64(len(ms)))
+		} else {
+			responses.Add(int64(len(ms)))
 		}
 		for _, m := range ms {
 			fmt.Printf("%s %-7s index %-4d %s\n", kind, m.GV, m.Index, describe(m))
@@ -51,6 +62,10 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	if *runFor > 0 {
+		ctx, cancel = context.WithTimeout(ctx, *runFor)
+		defer cancel()
+	}
 	c, err := client.Dial(ctx, *addr,
 		client.WithAddresses(linkAddress("local", *local), linkAddress("remote", *remote)),
 		client.WithHandler(print),
@@ -66,11 +81,25 @@ func main() {
 	}
 	defer func() { _ = c.Close() }()
 
+	var opErr error
 	if op := *operate; op >= 0 && op <= math.MaxInt32 {
 		st, err := c.Operate(ctx, client.SelectBeforeOperate, client.CROB(uint32(op), app.OpLatchOn, 0, 0))
 		fmt.Printf("operate: %v %v\n", st, err)
+		opErr = err
 	}
 	<-ctx.Done()
+	if *runFor > 0 {
+		// Wait for the handler before counting what it was given.
+		syncCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		if err := c.Sync(syncCtx); err != nil {
+			log.Fatal(err)
+		}
+		if responses.Load() == 0 || unsolicited.Load() == 0 || opErr != nil {
+			log.Fatalf("after %v: %d measurements in responses, %d in unsolicited responses, operate error %v",
+				*runFor, responses.Load(), unsolicited.Load(), opErr)
+		}
+	}
 }
 
 // describe formats a measurement's value and flags, and its time stamp for
