@@ -194,8 +194,12 @@ func (c *Client) pollLoop(i int, p Poll, stop <-chan struct{}) {
 }
 
 // onIIN queues the tasks the internal indications of a response call
-// for.
-func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
+// for. rx is the fragment's receive number (Client.rx): the indications
+// recorded as the outstation's latest are those of the fragment received
+// last, so that a response handled on its request's goroutine after an
+// unsolicited response that arrived later does not replace what that one
+// reported.
+func (c *Client) onIIN(ctx context.Context, iin app.IIN, rx uint64) {
 	o := c.opts
 	restart := iin.Has(app.IINDeviceRestart) && c.hasRestartSteps()
 	// With secure authentication, IIN1.7 newly set calls for a session key
@@ -210,9 +214,10 @@ func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
 	if restart {
 		key = c.currentKey()
 	}
-	c.proc.report(iin, restart, rekey, key)
+	if c.proc.report(iin, rx, restart, rekey, key) {
+		c.needTime.Store(iin.Has(app.IINNeedTime))
+	}
 	c.proc.reportMu.Unlock()
-	c.needTime.Store(iin.Has(app.IINNeedTime))
 	if restart {
 		// IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 and Table 6-3 rows 4 and
 		// 8. A detection while the procedure is queued is answered by it:
@@ -223,7 +228,7 @@ func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
 		c.enqueueTimeSync(ctx)
 	}
 	if o.autoIntegrity && iin.Has(app.IINEventBufferOverflow) {
-		c.enqueueIntegrity(ctx)
+		c.enqueueIntegrity(ctx, rx)
 	}
 	if o.autoEventPoll && iin&app.IINClassEvents != 0 {
 		var classes []int
@@ -381,10 +386,9 @@ func (c *Client) runStartup(ctx context.Context) error {
 		}
 	}
 	if len(s.EnableUnsolicited) > 0 {
-		if err := c.startupStep("enable unsolicited", c.EnableUnsolicited(ctx, s.EnableUnsolicited...)); err != nil {
+		if err := c.startupStep("enable unsolicited", c.enableUnsolicited(ctx, s.EnableUnsolicited)); err != nil {
 			return err
 		}
-		c.proc.setEnabled()
 	}
 	return nil
 }

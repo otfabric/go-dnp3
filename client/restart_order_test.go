@@ -105,7 +105,7 @@ func TestRestartReportedWithKeyChange(t *testing.T) {
 		}
 	})
 	c = authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey}, WithLogger(log))
-	c.onIIN(context.Background(), app.IINDeviceRestart)
+	c.onIIN(context.Background(), app.IINDeviceRestart, c.rx.Add(1))
 	c.settle()
 	if !decided.Load() {
 		t.Fatal("no session key change decided for IIN1.7 newly set")
@@ -155,7 +155,7 @@ func fragList(fs []*app.Fragment) string {
 // TestRestartProcedureKeyChangeFails for the procedure's first step).
 func TestClearRestartStepKeyChangeFails(t *testing.T) {
 	c := authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey})
-	c.proc.report(app.IINDeviceRestart, true, true, c.currentKey())
+	c.proc.report(app.IINDeviceRestart, c.rx.Add(1), true, true, c.currentKey())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := c.clearRestartStep(ctx, "restart"); err == nil {

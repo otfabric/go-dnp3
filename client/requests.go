@@ -31,17 +31,23 @@ func (c *Client) IntegrityPoll(ctx context.Context) (*Result, error) {
 	res, err := c.Read(ctx, app.ClassHeaders(1, 2, 3, 0)...)
 	if err == nil {
 		c.mu.Lock()
-		c.integrity = time.Now()
+		c.integrity = max(c.integrity, res.rxFirst)
 		c.mu.Unlock()
 	}
 	return res, err
 }
 
-// integritySince reports whether an integrity poll completed after t.
-func (c *Client) integritySince(t time.Time) bool {
+// integritySince reports whether an integrity poll that completed had a
+// response whose first fragment was the fragment of receive number rx
+// (Client.rx) or was received after it: the order in which the fragments
+// arrived, not the one in which their goroutines handled them. Such a
+// response was built after what rx reported: when rx is the first
+// fragment to report a restart, the outstation had restarted before it
+// answered the poll, and the poll needs no repeating.
+func (c *Client) integritySince(rx uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.integrity.After(t)
+	return c.integrity >= rx
 }
 
 // EventPoll reads the events of the given classes (1..3); no classes
@@ -609,26 +615,38 @@ func (c *Client) ActivateConfig(ctx context.Context, headers ...app.Header) ([]a
 // EnableUnsolicited enables unsolicited responses for the given classes
 // (1..3); no classes means all three.
 func (c *Client) EnableUnsolicited(ctx context.Context, classes ...int) error {
-	return c.unsolicited(ctx, app.FuncEnableUnsolicited, classes)
+	_, err := c.unsolicited(ctx, app.FuncEnableUnsolicited, classes)
+	return err
 }
 
 // DisableUnsolicited disables unsolicited responses for the given classes
 // (1..3); no classes means all three.
 func (c *Client) DisableUnsolicited(ctx context.Context, classes ...int) error {
-	return c.unsolicited(ctx, app.FuncDisableUnsolicited, classes)
+	_, err := c.unsolicited(ctx, app.FuncDisableUnsolicited, classes)
+	return err
 }
 
-func (c *Client) unsolicited(ctx context.Context, fc app.FunctionCode, classes []int) error {
+// enableUnsolicited is EnableUnsolicited for the startup sequence and the
+// restart procedure: it records, on success, when its response was
+// received (procState.setEnabled).
+func (c *Client) enableUnsolicited(ctx context.Context, classes []int) error {
+	res, err := c.unsolicited(ctx, app.FuncEnableUnsolicited, classes)
+	if err == nil {
+		c.proc.setEnabled(res.rxFirst)
+	}
+	return err
+}
+
+func (c *Client) unsolicited(ctx context.Context, fc app.FunctionCode, classes []int) (*Result, error) {
 	if len(classes) == 0 {
 		classes = []int{1, 2, 3}
 	}
 	for _, cl := range classes {
 		if cl < 1 || cl > 3 {
-			return fmt.Errorf("%w: unsolicited class %d", dnp3.ErrInvalidOption, cl)
+			return nil, fmt.Errorf("%w: unsolicited class %d", dnp3.ErrInvalidOption, cl)
 		}
 	}
-	_, err := c.request(ctx, fc, true, app.ClassHeaders(classes...)...)
-	return err
+	return c.request(ctx, fc, true, app.ClassHeaders(classes...)...)
 }
 
 // AssignClass assigns the points the headers name to class (0..3), for

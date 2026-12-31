@@ -234,7 +234,7 @@ func TestClientMetricsLateResponse(t *testing.T) {
 		c := authClient(t, secauth.User{Number: 1, Key: specKey}, WithMetrics(m))
 		tr := newTransaction()
 		for range 2 {
-			if !tr.accept(&app.Fragment{Control: app.SingleControl(3), Function: app.FuncResponse}, nil, time.Time{}) {
+			if !tr.accept(&app.Fragment{Control: app.SingleControl(3), Function: app.FuncResponse}, nil, time.Time{}, 0) {
 				t.Fatal("fragment not taken")
 			}
 		}
