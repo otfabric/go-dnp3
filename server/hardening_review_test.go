@@ -122,3 +122,24 @@ func TestHardeningFreezeCancelsAndSchedulesCharged(t *testing.T) {
 		t.Fatalf("freezes at once of 1200 points: %v", f.IIN)
 	}
 }
+
+// TestHardeningAuthRequestIsNotAggressiveMode: an AUTHENTICATE_REQ whose
+// first object is g120v3 is an authentication request, not an aggressive
+// mode request: aggressive mode carries critical ASDUs (IEEE 1815-2012
+// 7.5.3.3). It is answered as the authentication request it is, and counts
+// no authentication failure.
+func TestHardeningAuthRequestIsNotAggressiveMode(t *testing.T) {
+	m := newMaster(t, WithSecureAuthentication(SecureAuth{User: secauth.User{Number: 1, Key: testSessionKey}}))
+	chf, raw, critical := m.challenge(req(1, app.FuncSelect, specCROB))
+	m.reply(chf, raw, critical, testSessionKey)
+	m.recvFunc(app.FuncResponse)
+	ch := chf.Headers[0].Objects[0].Value.(app.AuthChallenge)
+	f := withAggressiveMAC(req(2, app.FuncAuthRequest,
+		app.Counted(app.G120V3, app.AuthAggressiveMode{CSQ: ch.CSQ + 1, User: 1}),
+		app.Counted(app.G120V4, app.AuthSessionKeyStatusRequest{User: 1})), raw, wrongKey)
+	m.send(f)
+	r := m.recvFunc(app.FuncAuthResponse)
+	if _, ok := r.Headers[0].Objects[0].Value.(app.AuthSessionKeyStatus); !ok {
+		t.Fatalf("AUTHENTICATE_REQ starting with g120v3: %v, want the session key status", r)
+	}
+}

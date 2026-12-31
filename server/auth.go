@@ -917,6 +917,9 @@ func (a *association) aggressive(req *app.Fragment, in inbound) (*app.Fragment, 
 		if len(hs[0].Objects) == 1 {
 			am, _ = hs[0].Objects[0].Value.(app.AuthAggressiveMode)
 		}
+		// Error <4>, Aggressive Mode Not Supported (A.45.8). Table 7-8 prints
+		// <2> with the same name in rows 20 and 23; A.45.8 defines <2> as
+		// Unexpected Response, so the name decides.
 		a.authError(req.Control.Seq, am.CSQ, am.User, app.AuthErrAggressiveModeNotSupported)
 		return nil, 0
 	}

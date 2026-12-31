@@ -870,7 +870,11 @@ func (a *association) handle(in inbound) {
 		a.log.Debug("SELECT with the sequence number of the selection discarded", "seq", req.Control.Seq)
 		return
 	}
-	aggressiveMode := err == nil && a.srv.opts.auth != nil && len(req.Headers) > 0 && req.Headers[0].GV == app.G120V3
+	// Aggressive mode carries critical ASDUs (IEEE 1815-2012 7.5.3.3): an
+	// AUTHENTICATE_REQ is an authentication request whatever its first
+	// object, and authRequest answers it.
+	aggressiveMode := err == nil && a.srv.opts.auth != nil && len(req.Headers) > 0 && req.Headers[0].GV == app.G120V3 &&
+		req.Function != app.FuncAuthRequest && req.Function != app.FuncAuthRequestNoAck
 	var user uint16
 	if aggressiveMode {
 		// An aggressive mode request is verified first. One that Table 7-8
