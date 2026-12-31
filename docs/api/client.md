@@ -73,8 +73,9 @@ type Client struct {
 
 	// proc is the state of the master procedures of the current channel.
 
-	// integrity is when the last integrity poll completed, so that an
-	// automatic one queued before it is not run as well.
+	// integrity is the receive number (rx) of the last fragment of the
+	// latest integrity poll's response, so that an automatic one queued
+	// before that response arrived is not run as well.
 
 	// started is closed when the startup sequence of the current channel
 	// has ended: automatic tasks wait for it.
@@ -104,8 +105,18 @@ type Client struct {
 	// afterAccept, when a test sets it (under mu), runs after a response
 	// fragment was handed to its request, before receive returns.
 
+	// beforeIIN, when a test sets it (under mu), runs on a request's
+	// goroutine before the internal indications of the last fragment of its
+	// response are reported (onIIN), with the request's function code.
+
 	// needTime is the NEED_TIME indication of the outstation's latest
-	// response.
+	// response: the one received last (rx), whichever goroutine handles
+	// it. Set under proc.reportMu.
+
+	// rx numbers the fragments the client receives, on the session's
+	// goroutine in the order they arrive: what a response reports is
+	// ordered by when it was received, not by when its request's
+	// goroutine handles it.
 
 	// lastSync is when the last successful automatic time synchronization
 	// ended (UnixNano), 0 before the first; syncTimer, guarded by taskMu,
@@ -1050,6 +1061,8 @@ type Result struct {
 	// sending and sent are when the request was handed to the link layer
 	// and when that returned; arrived is when the first fragment of the
 	// response reached the client.
+
+	// rx is the receive number (Client.rx) of the last fragment.
 
 }
 ```
