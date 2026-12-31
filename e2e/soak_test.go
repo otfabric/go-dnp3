@@ -50,9 +50,12 @@ import (
 //     hundreds over a run.
 //   - retained heap: the last checkpoint at most the baseline plus 1 MiB
 //     and 25 %; the outstation's buffers are bounded by its event limits
-//     and the master keeps nothing per request, so the live heap is a few
-//     MiB and moves by tens of KiB between checkpoints (a 2-minute run on
-//     darwin/arm64, Go 1.27: see the log of -v).
+//     and the master keeps nothing per request, so the live heap is
+//     about half a MiB and moves by tens of KiB between checkpoints (a
+//     10-minute run on darwin/arm64, Go 1.27.5: 1.9 million requests,
+//     baseline 526 KB, last 554 KB, highest 561 KB; 20 goroutines and 9
+//     file descriptors at every checkpoint; peak heap in use 4.4 to
+//     5.3 MB).
 //   - peak heap: the peak of the last window at most that of the first
 //     load window plus 4 MiB and 50 %; the peak depends on when the
 //     collector runs, so it is noisier than the retained heap.
