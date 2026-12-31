@@ -84,3 +84,56 @@ jobs:
         with:
           go-version: "1.26.x"
       - run: make cross
+
+  # The tests executed on a 32-bit platform, where an int is 32 bits wide
+  # (linux/386, which an amd64 runner executes): a package that compiles
+  # for 32 bits can still fail its tests there. The race detector does not
+  # exist on 386; cgo is off, as for the platforms of make cross.
+  test-386:
+    name: Tests on linux/386
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - run: make test-386
+
+  # The tests executed on arm64 (GitHub's ubuntu-24.04-arm runner), with
+  # the race detector: weaker memory ordering than amd64 and another
+  # scheduler timing.
+  test-arm64:
+    name: Tests on linux/arm64 (race)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - run: make test
+
+  # The tests on a quarter of a processor: GOMAXPROCS=1, -cpu 1, one
+  # package at a time (make test-cpu1), in a systemd scope with
+  # CPUQuota=25%. A test that waits a fixed time for something that needs
+  # processor time fails here; such a test waits for a signal instead.
+  # The tests are compiled before, outside the quota.
+  test-cpu-quota:
+    name: Tests on a quarter of a processor
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - name: Build the tests
+        env:
+          GOWORK: "off"
+        run: go test -count=1 -run '^$' ./...
+      - name: Test under CPUQuota=25%
+        run: |
+          sudo systemd-run --quiet --scope -p CPUQuota=25% --uid="$(id -u)" --gid="$(id -g)" \
+            env "PATH=$PATH" "HOME=$HOME" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
+            bash -c 'echo "cpu.max: $(cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cpu.max)"; exec make test-cpu1'
