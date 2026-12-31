@@ -84,6 +84,9 @@ func (c *Client) taskLoop() {
 		if c.syncTimer != nil {
 			c.syncTimer.Stop()
 		}
+		if c.eventPollTimer != nil {
+			c.eventPollTimer.Stop()
+		}
 		c.taskMu.Unlock()
 		for _, t := range held {
 			c.dequeued(t.name)
@@ -229,11 +232,76 @@ func (c *Client) onIIN(ctx context.Context, iin app.IIN) {
 				classes = append(classes, cl)
 			}
 		}
-		c.enqueue(ctx, task{name: "event-poll", run: func(ctx context.Context) error {
-			_, err := c.EventPoll(ctx, classes...)
-			return err
-		}})
+		c.enqueue(ctx, c.eventPollTask(classes))
 	}
+}
+
+// eventPollTask is the automatic event poll of the classes the
+// outstation reports events for. An outstation can go on reporting
+// events (IIN1.1..1.3) that an event poll does not bring, a class bit
+// that stays set: each response would queue the next poll, back to back.
+// After a poll that brought no events while the outstation still
+// reported some, the next automatic event poll waits until the response
+// timeout has passed since, the pace of the automatic time
+// synchronization (enqueueTimeSync).
+func (c *Client) eventPollTask(classes []int) task {
+	return task{name: "event-poll", run: func(ctx context.Context) error {
+		if last := c.emptyEventPoll.Load(); last != 0 {
+			if wait := c.opts.responseTimeout - time.Since(time.Unix(0, last)); wait > 0 {
+				c.eventPollAfter(wait, classes)
+				return nil
+			}
+		}
+		res, err := c.EventPoll(ctx, classes...)
+		if err == nil && res != nil && !carriesObjects(res) && res.IIN&app.IINClassEvents != 0 {
+			c.emptyEventPoll.Store(time.Now().UnixNano())
+		} else if err == nil {
+			c.emptyEventPoll.Store(0)
+		}
+		return err
+	}}
+}
+
+// carriesObjects reports whether a response brought any object: an
+// event of any kind (measurements, file events, virtual terminal events,
+// security statistics, ...), not only those Measurements decodes.
+func carriesObjects(res *Result) bool {
+	for _, f := range res.Fragments {
+		if len(f.Headers) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// eventPollAfter queues the automatic event poll again after d. When one
+// is already put off, the classes are added to it, so a class reported
+// meanwhile is polled with it, not dropped.
+func (c *Client) eventPollAfter(d time.Duration, classes []int) {
+	c.taskMu.Lock()
+	defer c.taskMu.Unlock()
+	for _, cl := range classes {
+		c.eventPollClasses |= 1 << cl
+	}
+	if c.eventPollTimer != nil {
+		return
+	}
+	c.eventPollTimer = time.AfterFunc(d, func() {
+		c.taskMu.Lock()
+		c.eventPollTimer = nil
+		mask := c.eventPollClasses
+		c.eventPollClasses = 0
+		c.taskMu.Unlock()
+		var put []int
+		for cl := 1; cl <= 3; cl++ {
+			if mask&(1<<cl) != 0 {
+				put = append(put, cl)
+			}
+		}
+		if !c.isClosed() {
+			c.enqueue(context.Background(), c.eventPollTask(put))
+		}
+	})
 }
 
 // enqueueTimeSync queues the automatic time synchronization NEED_TIME

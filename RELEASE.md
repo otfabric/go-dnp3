@@ -5,7 +5,7 @@
 **Date:** 2026-12-31
 **Previous release:** v1.26.1
 
-`Client.Sync` waits until the `Handler` and the state handler have returned from every response fragment and state change the client queued for them before the call. An application that keeps what its `Handler` is given can call it after `Connect` to have the startup sequence's integrity poll in hand, instead of running an integrity poll of its own (IEEE 1815-2012 clause 5.1.1.2, step 4, asks for one at master startup, which the startup sequence already runs). A `WithPoll` of classes 1, 2, 3 and 0 counts as an integrity poll. New exported identifier only.
+`Client.Sync` waits until the `Handler` and the state handler have returned from every response fragment and state change the client queued for them before the call. An application that keeps what its `Handler` is given can call it after `Connect` to have the startup sequence's integrity poll in hand, instead of running an integrity poll of its own (IEEE 1815-2012 clause 5.1.1.2, step 4, asks for one at master startup, which the startup sequence already runs). A `WithPoll` of classes 1, 2, 3 and 0 counts as an integrity poll, and the automatic event poll paces itself on a class bit that stays set. New exported identifier only.
 
 ### Added
 
@@ -14,6 +14,7 @@
 ### Changed
 
 - A `WithPoll` of `app.ClassHeaders(1, 2, 3, 0)` is an integrity poll (IEEE 1815-2012 clause 5.1.5.2: one READ of g60v2, g60v3, g60v4 and g60v1, qualifier 6, in that order): when it completes, an integrity poll queued for a restart (IIN1.7) or an event buffer overflow (IIN2.3) is skipped, as after `Client.IntegrityPoll`. Before, it was a READ like any other, and the queued integrity poll ran after it. Who notices: an application that counts its outstation's integrity polls.
+- The automatic event poll (`WithAutoEventPoll`) paces itself when an outstation goes on reporting events (IIN1.1..1.3) that an event poll does not bring, a class bit that stays set: after an event poll that brought no events while the outstation still reported some, the next automatic event poll waits until the response timeout has passed since, as the automatic time synchronization does for NEED_TIME. Before, each response queued the next event poll back to back (17,000 READs in 1.6 s against a scripted outstation on loopback). An event poll that brings any object (measurements, file or virtual terminal events, security statistics), or leaves no events reported, lifts it. Classes reported while a poll is put off are polled with it. Who notices: an application whose outstation has such a bit, which now sees one event poll per response timeout.
 
 ---
 
