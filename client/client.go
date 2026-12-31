@@ -594,7 +594,7 @@ func (c *Client) isClosed() bool {
 // one is in progress, and counts it as abandoned likewise.
 //
 // A Close called while another one is in progress returns once that one
-// has returned, so that the channel is closed by then (since v1.27.1);
+// has returned, so that the channel is closed by then (since v1.28.0);
 // called from the Handler, the state handler, the logger or metrics, it
 // returns at once.
 //

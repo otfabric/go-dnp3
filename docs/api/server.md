@@ -708,7 +708,7 @@ func (g *Group) Close() error
 
 Close stops the listeners and closes every server of the group, and with them the connections, at once: it takes no longer than the longest WithCloseTimeout of its servers. The listeners' Close runs on a goroutine of its own, which the first server's Close waits for and counts as its own, and the members' Close each on one, so that one that blocks holds neither the caller nor the rest. The goroutines of the group's accepted connections (their TLS handshakes, with the callbacks of the application's tls.Config) are waited for until the same deadline; one still running then is abandoned and counted (Group.Abandoned, Group.AbandonedRunning). Called from a member's Handler, decision hook or observations, Close closes each member as that member's Close does when called there.
 
-A Close called while another one is in progress returns once that one has returned (since v1.27.1); called from a member's Handler, decision hook or observations, it returns at once. A Close called on a goroutine the application starts from such code, and that code waits for, waits until WithCloseTimeout, as Server.Close does.
+A Close called while another one is in progress returns once that one has returned (since v1.28.0); called from a member's Handler, decision hook or observations, it returns at once. A Close called on a goroutine the application starts from such code, and that code waits for, waits until WithCloseTimeout, as Server.Close does.
 
 #### func (Group) LimitStats
 
@@ -1794,7 +1794,7 @@ Close stops the listeners, closes every connection, ends the TLS handshakes in p
 
 Called from a Handler method or a decision hook, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the server is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another server). Called from the logger, metrics or WithSecurityEvents, it does not wait for the goroutine that calls them while one is in progress, nor (since v1.25.0, when WithSecurityEvents has a goroutine of its own) for a call in progress on the other of the two, and counts each as abandoned likewise.
 
-A Close called while another one is in progress, the Close of a [Group](#type-group) of the server's included, returns once that one has returned, so that the connections are closed by then (since v1.27.1); called from a Handler method, a decision hook, the logger, metrics or WithSecurityEvents, it returns at once.
+A Close called while another one is in progress, the Close of a [Group](#type-group) of the server's included, returns once that one has returned, so that the connections are closed by then (since v1.28.0); called from a Handler method, a decision hook, the logger, metrics or WithSecurityEvents, it returns at once.
 
 The library knows its own goroutines only: a goroutine the application starts from a Handler method or a decision hook, and that code then waits for, is not one of them. A Close called there, the first or one while another is in progress, waits for that code, which waits for it, until WithCloseTimeout: the code's goroutine is then abandoned and both return. Call Close from that code itself, or do not wait for the goroutine that calls it.
 
@@ -1830,7 +1830,7 @@ func (s *Server) DialAndServe(ctx context.Context, addr string, r Redial) error
 
 DialAndServe is the outstation's end of a TCP connection that the outstation establishes (the dual end point of IEEE 1815-2012 clause 13.2.3.1.3, for an outstation behind a firewall or on a dial-out link): it connects to the master at addr, with TLS when WithTLS was given (the outstation is then the TLS client: the configuration's RootCAs verify the master, its Certificates are presented, ServerName defaults to the host of addr), serves the connection like an accepted one, and connects again when it ends, with the delays of r. It returns when ctx is done (ctx.Err()) or the server is closed (nil).
 
-Only one connection to the master stands at a time, and the master's own has priority (clause 13.2.3.1.3): while a master is connected to the server's listener, DialAndServe does not connect, and checks again every r.MinDelay. A master is connected once it has been heard on the connection: a stream on which no master the server serves has sent a frame to the outstation does not count (since v1.27.1).
+Only one connection to the master stands at a time, and the master's own has priority (clause 13.2.3.1.3): while a master is connected to the server's listener, DialAndServe does not connect, and checks again every r.MinDelay. A master is connected once it has been heard on the connection: a stream on which no master the server serves has sent a frame to the outstation does not count (since v1.28.0).
 
 The connection is opened by the dialer of WithDialer, by default a net.Dialer. A failed attempt is logged with an error that wraps dnp3.ErrConnectFailed and the dialer's error. DialAndServe fails with dnp3.ErrInvalidOption when r.Jitter is not within \[0, 1].
 

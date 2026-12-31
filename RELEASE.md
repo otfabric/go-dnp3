@@ -1,9 +1,11 @@
 # go-dnp3 Releases
 
-## v1.27.1
+## v1.28.0
 
 **Date:** 2026-12-31
 **Previous release:** v1.27.0
+
+Hardening: security fixes on both sides, tests on more platforms, interop evidence that names its versions, and self-checking examples. A minor release because of six new example programs (packages under `examples/`); the exported API of the library is unchanged. Behaviour changes are listed under Fixed.
 
 ### Fixed
 
@@ -40,10 +42,10 @@
 - INTEROPERABILITY.md has a section on the four kinds of evidence. It, LIMITATIONS.md and FEATURE-STATUS state that Secure Authentication and file transfer rest on two independent peers, both in Go, and that aggressive mode, a master against an outstation with user roles, and reading deadbands back have none.
 - The `Close` documentation of the client, server and group and LIMITATIONS.md: a `Close` called on a goroutine that the application starts from a `Handler`, decision hook or observation, and that code waits for, waits until `WithCloseTimeout`. LIMITATIONS.md: the dual end point keeps its place for the outstation only once the outstation's address is known, and `client.Accept` over TLS takes one connection at a time, so a silent one delays the next by up to 10 s.
 - LIMITATIONS.md: an outstation with user roles refuses a master's restart clear (WRITE of g80v1) unless `SecureAuth.Classify` classifies it.
-- SECURITY.md's supported versions name 1.27.x and 1.26.x.
+- SECURITY.md's supported versions name 1.28.x, 1.27.x and 1.26.x.
 - INTEROPERABILITY.md, README.md and CONTRIBUTING.md describe the versioned waivers of the interop suite: a known bug of a reference applies to one upstream version, shows as a known difference and fails as stale once it no longer reproduces. They said known bugs were logged, not failed, named the DSC go-dnp3 v0.9.1 bugs that v0.11.0 fixed, and said that nfm-dnp3's defects skip tests. README's comparison table names DSC go-dnp3 v0.11.0, the version tested against.
 - INTEROPERABILITY.md records the independent engines per role, as dnp3-interop v0.13.4 records them: five as master (opendnp3, DSC go-dnp3, cB-Sigma dnp3, dnp3py, nfm-dnp3) and four as outstation; dnp3py and nfm-dnp3 are separate code bases by different authors, with only tables of the standard in common.
-- TESTING.md describes the soak test and its method (`make soak`, weekly in `Extended`), the tests on linux/386, linux/arm64 and one processor (`make test-386`, `make test-cpu1`) that CI runs on every pull request, the resource budget tests of the outstation and the master's directory listing, the no-resend end-to-end test, and `make examples`. docs/FEATURE-STATUS.md names v1.27.1 and the platforms whose tests CI runs.
+- TESTING.md describes the soak test and its method (`make soak`, weekly in `Extended`), the tests on linux/386, linux/arm64 and one processor (`make test-386`, `make test-cpu1`) that CI runs on every pull request, the resource budget tests of the outstation and the master's directory listing, the no-resend end-to-end test, and `make examples`. docs/FEATURE-STATUS.md names v1.28.0 and the platforms whose tests CI runs.
 
 ### Examples
 

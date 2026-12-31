@@ -854,7 +854,7 @@ func (s *Server) CloseConnections() {
 //
 // A Close called while another one is in progress, the Close of a
 // [Group] of the server's included, returns once that one has returned,
-// so that the connections are closed by then (since v1.27.1); called from
+// so that the connections are closed by then (since v1.28.0); called from
 // a Handler method, a decision hook, the logger, metrics or
 // WithSecurityEvents, it returns at once.
 //
