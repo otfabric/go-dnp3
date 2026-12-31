@@ -51,7 +51,7 @@ The library provides:
 - **Verified against third-party stacks**: as master and as outstation
   against opendnp3, DSC go-dnp3, dnp3py and cB-Sigma dnp3, and as
   outstation against nfm-dnp3, in the containers of
-  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.13.2,
+  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.13.3,
   over TCP, TLS, UDP and serial, with file transfer and Secure
   Authentication
 
@@ -354,13 +354,13 @@ they are not evidence about any RTU or IED.
 
 `make interop` runs go-dnp3 as master against the reference outstations,
 and the reference masters against go-dnp3's outstation, using the images
-of [otfabric/dnp3-interop v0.13.2](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.2),
+of [otfabric/dnp3-interop v0.13.3](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.3),
 pinned by digest.
 
 | Reference | Version | Licence | Roles tested |
 |-----------|---------|---------|--------------|
 | opendnp3 | 3.1.2 | Apache-2.0 | master and outstation |
-| DSC go-dnp3 | v0.9.1 | GPL-3.0-or-later | master and outstation |
+| DSC go-dnp3 | v0.11.0 | GPL-3.0-or-later | master and outstation |
 | dnp3py | 0.6.0 | MIT | master and outstation (its outstation serves the dnp3py fixture only) |
 | cB-Sigma dnp3 | v0.3.2 | Apache-2.0 | master and outstation |
 | nfm-dnp3 | 1.0.1 | MIT | master (TCP; go-dnp3's outstation serves it without unsolicited responses, and three of its upstream defects skip tests: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |

@@ -38,20 +38,20 @@ COVER_MIN := 90
 COVER_PKG_MIN := 90
 
 # Reference implementations for 'make interop': otfabric/dnp3-interop
-# INTEROP_RELEASE (opendnp3 3.1.2, DSC go-dnp3 v0.9.1, dnp3py 0.6.0,
+# INTEROP_RELEASE (opendnp3 3.1.2, DSC go-dnp3 v0.11.0, dnp3py 0.6.0,
 # cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1). The
 # images are pinned by multi-arch index digest; INTEROP_COMMIT is the
 # release's commit, from which make conformance-image builds the dnp3c
 # runner. Keep in step with interop/harness.go. Override to test
 # other builds, e.g.
 #   make interop DNP3_INTEROP_OPENDNP3_IMAGE=ghcr.io/otfabric/dnp3-interop-opendnp3:dev
-INTEROP_RELEASE := v0.13.2
-INTEROP_COMMIT  := 7c0739f937e7846434f4fd8f1a49d47b2c512548
-DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:f0536a43e5ea167ceacd19316bc3c986712399ee817aca296122b7b79b88b022
-DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:f9ea8ac1b1a590c3ccd471d7b4750fce538b68f81159060ba3cfbbdf645cb657
-DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:bd82b83a69945b094905bfa0fc7c0452dc9ac026aa91727f4c7281397fafe8d5
-DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:d0be72403bdbde44ba52e201801cfe70817b1dfe864aacc7c3cd89ed93eea4e8
-DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a1bf7d69301c01b20f12419e2933c83742d8515dcc4c8c13a4d5ae285e0b2f29
+INTEROP_RELEASE := v0.13.3
+INTEROP_COMMIT  := 1283369e8438a75cf1d0a60f0e9e8eef49310975
+DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:507239db407b77f783ccdfe54cce509102c7fa97ab1abc0f3be38b755e8dc81f
+DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:63eb07e0756964563bad8176ab9080e4b71cdb4a0a301733f764a661954f5703
+DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:e2825a1e3cec43994553877013047a5611f2e4093d42aaa635a838a6b89f25c8
+DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:253e5127a2c3bbbd42473d2f11e2fee1b378985f92edf437d40ae7cc80ac9e3e
+DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:507856ddc3dde410970d0fe36b55e36719332c6fdb6b3842773a60812250b7ce
 
 # The dnp3c runner for 'make conformance': dnp3-interop's image of Step
 # Function I/O's dnp3c (the DNP3 IED Certification Procedure), GPL-3.0-only

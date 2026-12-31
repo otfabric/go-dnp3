@@ -38,9 +38,10 @@ func eventually(t *testing.T, what string, cond func() bool) {
 func TestClientNoAck(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "directOperateNoAckServer", "freezeNoAckServer")
 			s := startServer(t, a)
+			uncleared := expectKnownBug(t, a, "freeze-clear-without-frozen")
 			c := dialRef(t, s)
 			ctx := tctx(t)
 			if _, err := c.Operate(ctx, client.DirectOperateNoAck, client.CROB(0, app.OpLatchOn, 0, 0)); err != nil {
@@ -60,7 +61,7 @@ func TestClientNoAck(t *testing.T) {
 					return false
 				}
 				for _, m := range res.Measurements() {
-					if m.Value.(app.Counter).Value != 0 && (m.Index != 2 || !knownBug(t, a, "freeze-clear-without-frozen")) {
+					if m.Value.(app.Counter).Value != 0 && (m.Index != 2 || !uncleared.shows()) {
 						return false
 					}
 				}
@@ -73,10 +74,10 @@ func TestClientNoAck(t *testing.T) {
 func TestServerNoAck(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t).Features
 			if !caps["directOperateNoAckClient"] && !caps["freezeNoAckClient"] {
-				t.Skipf("%s sends neither DIRECT OPERATE NO ACK nor the _NR freezes", a.name)
+				skipUnsupported(t, "%s sends neither DIRECT OPERATE NO ACK nor the _NR freezes", a.name)
 			}
 			st, port := serveFixture(t, a)
 			db := st.srv.Database()
@@ -105,19 +106,20 @@ func TestServerNoAck(t *testing.T) {
 func TestServerReadAllObjects(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "readAllObjectsClient")
-			skipKnownBug(t, a, "static-objects")
-			_, port := serveFixture(t, a)
-			for _, g := range []struct {
-				group string
-				want  int
-			}{{"1", len(a.fixture(t).BinaryInputs)}, {"30", len(a.fixture(t).AnalogInputs)}, {"110", len(a.fixture(t).OctetStrings)}} {
-				r := runClient(t, a, port, "read", "--group", g.group, "--variation", "0")
-				if !r.OK || len(r.Objects) != g.want {
-					t.Errorf("read of all objects of group %s: ok=%v %s, %d objects, fixture %d", g.group, r.OK, r.errorCode(), len(r.Objects), g.want)
+			knownDifference(t, a, "static-objects", func(t testing.TB) {
+				_, port := serveFixture(t, a)
+				for _, g := range []struct {
+					group string
+					want  int
+				}{{"1", len(a.fixture(t).BinaryInputs)}, {"30", len(a.fixture(t).AnalogInputs)}, {"110", len(a.fixture(t).OctetStrings)}} {
+					r := runClient(t, a, port, "read", "--group", g.group, "--variation", "0")
+					if !r.OK || len(r.Objects) != g.want {
+						t.Errorf("read of all objects of group %s: ok=%v %s, %d objects, fixture %d", g.group, r.OK, r.errorCode(), len(r.Objects), g.want)
+					}
 				}
-			}
+			})
 		})
 	}
 }

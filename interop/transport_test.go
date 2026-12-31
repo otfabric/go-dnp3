@@ -178,7 +178,7 @@ func TestClientTLS(t *testing.T) {
 	requireDocker(t)
 	p := testPKI(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "tls")
 			s := startServerSpec(t, a, serverSpec{docker: p.mount(t, a.image),
 				args: []string{"--tls-cert", "/pki/server.pem", "--tls-key", "/pki/server.key", "--tls-ca", "/pki/ca.pem"}})
@@ -210,7 +210,7 @@ func TestServerTLS(t *testing.T) {
 	requireDocker(t)
 	p := testPKI(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "tls")
 			st, err := newStation(a.fixture(t))
 			if err != nil {
@@ -245,7 +245,7 @@ func TestServerTLS(t *testing.T) {
 func TestClientUDP(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "udp")
 			if a.name == "opendnp3" {
 				// Its socket is connected to the --udp-peer endpoint: the
@@ -360,7 +360,7 @@ func buildUDPMaster() ([]byte, error) {
 func TestServerUDP(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "udp")
 			st, err := newStation(a.fixture(t))
 			if err != nil {
@@ -393,7 +393,7 @@ exec dnp3-interop server --transport serial --serial-device /tmp/ttyDNP3`
 func TestClientSerial(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "serial")
 			s := startServerSpec(t, a, serverSpec{port: "20001", script: serialBridge})
 			// The bridge carries the octets of the line: the master
@@ -411,7 +411,7 @@ func TestClientSerial(t *testing.T) {
 func TestServerSerial(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "serial")
 			_, port := serveFixture(t, a)
 			// The master's end of the line is a pseudo-terminal bridged

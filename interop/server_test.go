@@ -18,7 +18,7 @@ import (
 
 // serveFixture starts go-dnp3's outstation for a's baseline fixture on a
 // port the containers reach as host.docker.internal.
-func serveFixture(t *testing.T, a adapter) (*station, int) {
+func serveFixture(t testing.TB, a adapter) (*station, int) {
 	t.Helper()
 	st, err := newStation(a.fixture(t))
 	if err != nil {
@@ -38,37 +38,38 @@ func key(o resultObj) string { return fmt.Sprintf("g%dv%d/%d", o.Group, o.Variat
 func TestServerIntegrityPoll(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
-			skipKnownBug(t, a, "static-objects")
-			_, port := serveFixture(t, a)
-			r := runClient(t, a, port, "integrity-poll")
-			if !r.OK {
-				t.Fatalf("integrity poll failed: %s", r.errorCode())
-			}
-			want := a.fixture(t).expectedStatic()
-			got := map[string]any{}
-			for _, o := range r.Objects {
-				got[key(o)] = o.Value
-			}
-			for k, v := range want {
-				if g, ok := got[k]; !ok {
-					t.Errorf("%s missing", k)
-				} else if fmt.Sprint(g) != fmt.Sprint(v) {
-					t.Errorf("%s = %v, fixture %v", k, g, v)
+		runPeer(t, a, func(t *testing.T) {
+			knownDifference(t, a, "static-objects", func(t testing.TB) {
+				_, port := serveFixture(t, a)
+				r := runClient(t, a, port, "integrity-poll")
+				if !r.OK {
+					t.Fatalf("integrity poll failed: %s", r.errorCode())
 				}
-			}
-			if len(got) != len(want) {
-				t.Errorf("%d objects, fixture %d", len(got), len(want))
-			}
-			// Flags as the fixture gives them.
-			for _, o := range r.Objects {
-				if key(o) == "g1v2/2" && strings.Join(o.Flags, ",") != "ONLINE,LOCAL_FORCED" {
-					t.Errorf("binary input 2 flags %v", o.Flags)
+				want := a.fixture(t).expectedStatic()
+				got := map[string]any{}
+				for _, o := range r.Objects {
+					got[key(o)] = o.Value
 				}
-				if key(o) == "g30v1/3" && strings.Join(o.Flags, ",") != "OVER_RANGE" {
-					t.Errorf("analog input 3 flags %v", o.Flags)
+				for k, v := range want {
+					if g, ok := got[k]; !ok {
+						t.Errorf("%s missing", k)
+					} else if fmt.Sprint(g) != fmt.Sprint(v) {
+						t.Errorf("%s = %v, fixture %v", k, g, v)
+					}
 				}
-			}
+				if len(got) != len(want) {
+					t.Errorf("%d objects, fixture %d", len(got), len(want))
+				}
+				// Flags as the fixture gives them.
+				for _, o := range r.Objects {
+					if key(o) == "g1v2/2" && strings.Join(o.Flags, ",") != "ONLINE,LOCAL_FORCED" {
+						t.Errorf("binary input 2 flags %v", o.Flags)
+					}
+					if key(o) == "g30v1/3" && strings.Join(o.Flags, ",") != "OVER_RANGE" {
+						t.Errorf("analog input 3 flags %v", o.Flags)
+					}
+				}
+			})
 		})
 	}
 }
@@ -76,7 +77,7 @@ func TestServerIntegrityPoll(t *testing.T) {
 func TestServerRead(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			_, port := serveFixture(t, a)
 			r := runClient(t, a, port, "read", "--group", "30", "--variation", "0", "--start", "0", "--stop", "2")
 			if !r.OK || len(r.Objects) != 3 {
@@ -93,44 +94,45 @@ func TestServerRead(t *testing.T) {
 func TestServerControls(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
-			skipKnownBug(t, a, "controls")
-			_, port := serveFixture(t, a)
-			op := func(args ...string) *result { return runClient(t, a, port, "operate", args...) }
-			status := func(r *result) string {
-				if r.CommandStatus == nil {
-					return "<nil>"
+		runPeer(t, a, func(t *testing.T) {
+			knownDifference(t, a, "controls", func(t testing.TB) {
+				_, port := serveFixture(t, a)
+				op := func(args ...string) *result { return runClient(t, a, port, "operate", args...) }
+				status := func(r *result) string {
+					if r.CommandStatus == nil {
+						return "<nil>"
+					}
+					return *r.CommandStatus
 				}
-				return *r.CommandStatus
-			}
-			if r := op("--type", "g12v1", "--index", "0", "--code", "LATCH_ON"); !r.OK || status(r) != "SUCCESS" {
-				t.Errorf("direct LATCH_ON: %s %s", r.errorCode(), status(r))
-			}
-			if r := op("--type", "g12v1", "--index", "1", "--code", "LATCH_ON", "--mode", "sbo"); !r.OK {
-				t.Errorf("SBO on select-required output: %s %s", r.errorCode(), status(r))
-			}
-			if r := op("--type", "g12v1", "--index", "1", "--code", "LATCH_OFF"); r.OK || (r.errorCode() != "command-failed" && r.errorCode() != "rejected") {
-				t.Errorf("direct operate of a select-required output: %s %s", r.errorCode(), status(r))
-			}
-			if r := op("--type", "g41v1", "--index", "0", "--value", "1234"); !r.OK {
-				t.Errorf("set-point: %s %s", r.errorCode(), status(r))
-			}
-			if r := op("--type", "g41v3", "--index", "1", "--value", "500", "--mode", "sbo"); r.OK || status(r) != "OUT_OF_RANGE" && r.errorCode() != "rejected" {
-				t.Errorf("out of range: %s %s", r.errorCode(), status(r))
-			}
-			if r := op("--type", "g12v1", "--index", "0", "--code", "PULSE_OFF"); r.OK {
-				t.Errorf("unsupported code accepted: %s", status(r))
-			}
-			// The control's effect: output 0 and its target binary input 1
-			// are on, analog input 4 follows analog output 0.
-			r := runClient(t, a, port, "integrity-poll")
-			got := map[string]any{}
-			for _, o := range r.Objects {
-				got[fmt.Sprintf("g%d/%d", o.Group, o.Index)] = o.Value
-			}
-			if got["g10/0"] != true || got["g1/1"] != true || fmt.Sprint(got["g30/4"]) != "1234" || fmt.Sprint(got["g40/0"]) != "1234" {
-				t.Errorf("after the controls: %v", got)
-			}
+				if r := op("--type", "g12v1", "--index", "0", "--code", "LATCH_ON"); !r.OK || status(r) != "SUCCESS" {
+					t.Errorf("direct LATCH_ON: %s %s", r.errorCode(), status(r))
+				}
+				if r := op("--type", "g12v1", "--index", "1", "--code", "LATCH_ON", "--mode", "sbo"); !r.OK {
+					t.Errorf("SBO on select-required output: %s %s", r.errorCode(), status(r))
+				}
+				if r := op("--type", "g12v1", "--index", "1", "--code", "LATCH_OFF"); r.OK || (r.errorCode() != "command-failed" && r.errorCode() != "rejected") {
+					t.Errorf("direct operate of a select-required output: %s %s", r.errorCode(), status(r))
+				}
+				if r := op("--type", "g41v1", "--index", "0", "--value", "1234"); !r.OK {
+					t.Errorf("set-point: %s %s", r.errorCode(), status(r))
+				}
+				if r := op("--type", "g41v3", "--index", "1", "--value", "500", "--mode", "sbo"); r.OK || status(r) != "OUT_OF_RANGE" && r.errorCode() != "rejected" {
+					t.Errorf("out of range: %s %s", r.errorCode(), status(r))
+				}
+				if r := op("--type", "g12v1", "--index", "0", "--code", "PULSE_OFF"); r.OK {
+					t.Errorf("unsupported code accepted: %s", status(r))
+				}
+				// The control's effect: output 0 and its target binary input 1
+				// are on, analog input 4 follows analog output 0.
+				r := runClient(t, a, port, "integrity-poll")
+				got := map[string]any{}
+				for _, o := range r.Objects {
+					got[fmt.Sprintf("g%d/%d", o.Group, o.Index)] = o.Value
+				}
+				if got["g10/0"] != true || got["g1/1"] != true || fmt.Sprint(got["g30/4"]) != "1234" || fmt.Sprint(got["g40/0"]) != "1234" {
+					t.Errorf("after the controls: %v", got)
+				}
+			})
 		})
 	}
 }
@@ -138,25 +140,26 @@ func TestServerControls(t *testing.T) {
 func TestServerEvents(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
-			skipKnownBug(t, a, "prefixed-events")
-			_, port := serveFixture(t, a)
-			_ = runClient(t, a, port, "integrity-poll")
-			if r := runClient(t, a, port, "operate", "--type", "g12v1", "--index", "0", "--code", "LATCH_ON"); !r.OK {
-				t.Fatal(r.errorCode())
-			}
-			r := runClient(t, a, port, "event-poll", "--classes", "1")
-			groups := map[int]bool{}
-			for _, o := range r.Objects {
-				groups[o.Group] = true
-			}
-			if !r.OK || !groups[11] || !groups[2] {
-				t.Fatalf("event poll: %s %v", r.errorCode(), groups)
-			}
-			// Confirmed by the master: gone.
-			if r := runClient(t, a, port, "event-poll", "--classes", "1"); len(r.Objects) != 0 {
-				t.Fatalf("events reported twice: %d", len(r.Objects))
-			}
+		runPeer(t, a, func(t *testing.T) {
+			knownDifference(t, a, "prefixed-events", func(t testing.TB) {
+				_, port := serveFixture(t, a)
+				_ = runClient(t, a, port, "integrity-poll")
+				if r := runClient(t, a, port, "operate", "--type", "g12v1", "--index", "0", "--code", "LATCH_ON"); !r.OK {
+					t.Fatal(r.errorCode())
+				}
+				r := runClient(t, a, port, "event-poll", "--classes", "1")
+				groups := map[int]bool{}
+				for _, o := range r.Objects {
+					groups[o.Group] = true
+				}
+				if !r.OK || !groups[11] || !groups[2] {
+					t.Fatalf("event poll: %s %v", r.errorCode(), groups)
+				}
+				// Confirmed by the master: gone.
+				if r := runClient(t, a, port, "event-poll", "--classes", "1"); len(r.Objects) != 0 {
+					t.Fatalf("events reported twice: %d", len(r.Objects))
+				}
+			})
 		})
 	}
 }
@@ -164,7 +167,7 @@ func TestServerEvents(t *testing.T) {
 func TestServerTimeSyncRestartFreeze(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			// A fresh outstation per procedure: it sets NEED_TIME again, and
 			// a master without timeSyncOnDemand synchronizes only then.
 			for _, p := range []string{"lan", "non-lan"} {
@@ -214,9 +217,9 @@ func TestServerTimeSyncRestartFreeze(t *testing.T) {
 func TestServerUnsolicited(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			if withoutUnsolicited[a.name] {
-				t.Skipf("%s is served without unsolicited responses", a.name)
+				skipNotTested(t, "%s is served without unsolicited responses (dnp3-interop known bug nfmdnp3-confirm-link-service)", a.name)
 			}
 			_, port := serveFixture(t, a)
 			if r := runClient(t, a, port, "enable-unsolicited"); !r.OK {
@@ -244,7 +247,7 @@ func TestServerUnsolicited(t *testing.T) {
 func TestServerAssignClass(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "assignClassClient")
 			_, port := serveFixture(t, a)
 			if r := runClient(t, a, port, "assign-class", "--class", "3", "--group", "40", "--start", "0", "--stop", "0"); !r.OK {

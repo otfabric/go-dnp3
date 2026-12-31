@@ -1,5 +1,22 @@
 # go-dnp3 Releases
 
+## v1.27.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.27.0
+
+### Fixed
+
+- The interop suite's waivers of known bugs of a reference are versioned: each names the reference, the role that has the bug, its upstream version as the image's `print-capabilities` reports it, and an upstream issue. Against another version the behaviour is checked as for every reference, and a waiver whose bug no longer shows fails the test as stale, as dnp3-interop's own runs do. Before, a waiver applied to every version and either logged the deviation or skipped the scenario without running it, so a fixed bug stayed hidden. The three nfm-dnp3 1.0.1 waivers now run their scenarios and count the deviation as a known difference.
+- A scenario skipped because the reference lacks a role or feature is reported as unsupported, with the reason its image gives, apart from a known difference and from a scenario not run for another reason.
+
+### Notes
+
+- Interop and conformance move to [otfabric/dnp3-interop v0.13.3](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.3), with DSC go-dnp3 v0.11.0 (from v0.9.1); the contract (1.6) and the other references are unchanged. `CONFORMANCE_COMMIT` is `1283369e`; the digests are in `interop/harness.go`, the Makefile and `.github/workflows/interop.yml`. DSC go-dnp3 v0.11.0 fixes the two bugs the suite waived for v0.9.1, FREEZE AND CLEAR of a counter without a frozen counter (dscsystems/go-dnp3#12) and the name in the GET_FILE_INFO answer (IEEE 1815-2012 4.4.18, dscsystems/go-dnp3#24): both waivers failed as stale against it and are removed, so go-dnp3's master checks both against it.
+- The interop suite writes its results as interop-result-v1 (otfabric/engineering `templates/interop`) to the file `DNP3_INTEROP_RESULTS` names: one result per scenario and reference with a stable id (`client.integrity-poll.opendnp3`), its outcome (pass, fail, unsupported, not-tested, known-difference with its waiver, infra-error), the images by digest and the waivers applied. The interop workflow uploads it as the artifact `interop-results` and shows a table per reference in the job summary.
+
+---
+
 ## v1.27.0
 
 **Date:** 2026-12-31

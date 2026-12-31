@@ -56,7 +56,7 @@ func frozenEventsOf(res *client.Result) []string {
 func TestClientCountersChange(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "counterIncrementServer", "frozenCounterEventsServer")
 			policies := a.capabilities(t).FrozenEventPolicies
 			for _, policy := range policies {
@@ -179,7 +179,7 @@ func objectsOf(r *result, group int) string {
 func TestServerFrozenEventsAtEveryFreeze(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "frozenCounterEventTimeClient")
 			st, port := serveCounters(t, a)
 			freeze := func() time.Time {

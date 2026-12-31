@@ -73,7 +73,7 @@ func status(s *string) string {
 func TestClientAttributes(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "deviceAttributesServer")
 			f := a.fixtureNamed(t, "attributes")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", fixturePath("attributes")}})
@@ -106,7 +106,7 @@ func TestClientAttributes(t *testing.T) {
 func TestServerAttributes(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "deviceAttributesClient")
 			f := a.fixtureNamed(t, "attributes")
 			_, port := serveNamed(t, a, "attributes")
@@ -142,7 +142,7 @@ func TestServerAttributes(t *testing.T) {
 func TestClientMultipleControls(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "maxControlsServer")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", fixturePath("controls")}})
 			c := dialRef(t, s)
@@ -173,7 +173,7 @@ func TestClientMultipleControls(t *testing.T) {
 func TestServerMultipleControls(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "multipleControlsClient")
 			st, port := serveNamed(t, a, "controls")
 			r := runClient(t, a, port, "operate-multi", "--controls", "g12v1:0:LATCH_ON,g41v1:0:5")
@@ -203,7 +203,7 @@ func TestServerMultipleControls(t *testing.T) {
 func TestClientFreezeAtTime(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "freezeAtTimeServer")
 			s := startServer(t, a)
 			c := dialRef(t, s)
@@ -217,7 +217,7 @@ func TestClientFreezeAtTime(t *testing.T) {
 			}
 			want := a.fixture(t).Counters[1].number()
 			if fmt.Sprint(valueOf(before.Measurements()[0].Value)) == fmt.Sprint(want) {
-				t.Skip("frozen counter 1 already holds the counter's value")
+				skipNotTested(t, "frozen counter 1 already holds the counter's value")
 			}
 			eventually(t, "the freeze at its time", func() bool {
 				res, err := c.Read(ctx, app.IndexRange(app.G21V0, 1, 1))
@@ -230,7 +230,7 @@ func TestClientFreezeAtTime(t *testing.T) {
 func TestClientAnalogFreeze(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "analogFreezeServer")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", extendedFixture}})
 			c := dialRef(t, s)
@@ -252,10 +252,10 @@ func TestClientAnalogFreeze(t *testing.T) {
 func TestServerFreezeAtTimeAndAnalogFreeze(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t).Features
 			if !caps["freezeAtTimeClient"] && !caps["analogFreezeClient"] {
-				t.Skipf("%s sends neither", a.name)
+				skipUnsupported(t, "%s sends neither", a.name)
 			}
 			if caps["freezeAtTimeClient"] {
 				st, port := serveFixture(t, a)
@@ -288,7 +288,7 @@ func TestServerFreezeAtTimeAndAnalogFreeze(t *testing.T) {
 func TestClientDeadbands(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "deadbandWriteServer")
 			s := startServer(t, a)
 			c := dialRef(t, s)
@@ -313,7 +313,7 @@ func TestClientDeadbands(t *testing.T) {
 func TestServerDeadbands(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "deadbandWriteClient")
 			_, port := serveFixture(t, a)
 			if r := runClient(t, a, port, "deadband-write", "--deadbands", "0:2.5,1:40"); !r.OK {
@@ -337,7 +337,7 @@ func TestServerDeadbands(t *testing.T) {
 func TestClientFileAppendAndAuth(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "fileAuthServer", "fileAppendServer")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", filesFixture, "--file-user", "operator", "--file-password", "secret"}})
 			c := dialRef(t, s)
@@ -370,10 +370,10 @@ func TestClientFileAppendAndAuth(t *testing.T) {
 func TestServerFileAppendAndAuth(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t).Features
 			if !caps["fileAppendClient"] && !caps["fileAuthClient"] {
-				t.Skipf("%s has neither", a.name)
+				skipUnsupported(t, "%s has neither", a.name)
 			}
 			st, port := serveNamed(t, a, "files")
 			want := fixtureFiles(a.fixtureNamed(t, "files"))["/readme.txt"]
@@ -409,7 +409,7 @@ func TestServerFileAppendAndAuth(t *testing.T) {
 func TestClientEventBufferOverflow(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "eventBufferServer")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", fixturePath("events")}})
 			c := dialRef(t, s)
@@ -436,7 +436,7 @@ func TestClientEventBufferOverflow(t *testing.T) {
 func TestServerEventBufferOverflow(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			st, port := serveNamed(t, a, "events")
 			for i := range 6 {
 				_ = st.srv.Database().UpdateAnalogInput(0, app.Analog{Value: float64(10 * (i + 1)), Flags: app.FlagOnline})
@@ -465,12 +465,12 @@ func (m *linkStatusCounter) OnFrameReceived(_ net.Addr, f *link.Frame, _ int) {
 func TestClientLinkLayer(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t)
 			confirms := caps.Features["linkConfirmsServer"]
 			status := caps.Features["linkStatusEventServer"]
 			if !confirms && !status {
-				t.Skipf("%s's outstation has neither", a.name)
+				skipUnsupported(t, "%s's outstation has neither", a.name)
 			}
 			var args []string
 			if confirms {
@@ -493,10 +493,10 @@ func TestClientLinkLayer(t *testing.T) {
 func TestServerLinkLayer(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t).Features
 			if !caps["linkConfirmsClient"] && !caps["keepAliveClient"] {
-				t.Skipf("%s's master has neither", a.name)
+				skipUnsupported(t, "%s's master has neither", a.name)
 			}
 			m := &linkStatusCounter{}
 			opts := []server.Option{server.WithMetrics(m)}
@@ -533,7 +533,7 @@ func TestServerLinkLayer(t *testing.T) {
 func TestClientBroadcast(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "broadcastServer")
 			s := startServer(t, a)
 			c := dialRef(t, s)
@@ -558,7 +558,7 @@ func TestClientBroadcast(t *testing.T) {
 func TestServerBroadcast(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "broadcastClient")
 			st, port := serveFixture(t, a)
 			if r := runClient(t, a, port, "operate", "--type", "g12v1", "--index", "0", "--code", "LATCH_ON", "--mode", "direct-no-ack", "--broadcast"); !r.OK {
@@ -584,7 +584,7 @@ var managed = []struct {
 func TestClientManagement(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "manageServer")
 			s := startServer(t, a)
 			c := dialRef(t, s)
@@ -606,7 +606,7 @@ func TestClientManagement(t *testing.T) {
 func TestServerManagement(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "manageClient")
 			st, port := serveFixture(t, a)
 			for _, m := range managed {
@@ -639,7 +639,7 @@ func TestServerManagement(t *testing.T) {
 func TestClientSeveralOutstations(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "multipleOutstationsServer")
 			s := startServer(t, a, "--outstations", "3")
 			base := a.fixture(t).Outstation.Address
@@ -687,7 +687,7 @@ func TestClientSeveralOutstations(t *testing.T) {
 func TestServerSeveralOutstations(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			f := a.fixture(t)
 			base := f.Outstation.Address
 			var servers []*server.Server

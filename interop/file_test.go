@@ -40,11 +40,12 @@ func fileStatus(err error) app.FileStatus {
 func TestClientFiles(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "fileServer")
 			f := a.fixtureNamed(t, "files")
 			want := fixtureFiles(f)
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", filesFixture}})
+			baseName := expectKnownBug(t, a, "file-info-base-name")
 			c := dialRef(t, s)
 			ctx := tctx(t)
 
@@ -66,7 +67,7 @@ func TestClientFiles(t *testing.T) {
 			}
 			// The answer carries the name of the request (IEEE 1815-2012
 			// 4.4.18, p. 75).
-			if d.Name != "/readme.txt" && !knownBug(t, a, "file-info-base-name") {
+			if d.Name != "/readme.txt" && !baseName.shows() {
 				t.Errorf("info of /readme.txt names %q", d.Name)
 			}
 			entries, err := c.ListDirectory(ctx, "/", client.FileOptions{})
@@ -116,7 +117,7 @@ func TestClientFiles(t *testing.T) {
 func TestServerFiles(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "fileClient")
 			f := a.fixtureNamed(t, "files")
 			want := fixtureFiles(f)
