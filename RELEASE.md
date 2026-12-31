@@ -9,7 +9,6 @@
 
 - The interop suite's waivers of known bugs of a reference are versioned: each names the reference, the role that has the bug, its upstream version as the image's `print-capabilities` reports it, and an upstream issue. Against another version the behaviour is checked as for every reference, and a waiver whose bug no longer shows fails the test as stale, as dnp3-interop's own runs do. Before, a waiver applied to every version and either logged the deviation or skipped the scenario without running it, so a fixed bug stayed hidden. The three nfm-dnp3 1.0.1 waivers now run their scenarios and count the deviation as a known difference.
 - A scenario skipped because the reference lacks a role or feature is reported as unsupported, with the reason its image gives, apart from a known difference and from a scenario not run for another reason.
-
 - `Client.Close`, `Server.Close` and `Group.Close` called while another `Close` of the same client, server or group is in progress return once that one has returned, so the connections are closed by then. Before, the later call saw it closed and returned at once, while the first one could still be closing the stream (`TestCloseDuringCloseWaitsForTheFirst` in `client` and `server`). Called from a `Handler`, a decision hook, the state handler, the logger, metrics or `WithSecurityEvents`, a later `Close` still returns at once.
 
 ### Notes
