@@ -17,7 +17,7 @@ change is in [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 | Fuzzing | `make fuzz` | Go | `CI`, 10 s per target |
 | Benchmarks of the codecs (`link`, `transport`, `app`), of the outstation's READ of its whole database (`server`) and of the master's `Measurements` (`client`) | `make bench`; `make bench-smoke` runs each benchmark once | Go | no; `make bench-smoke` is part of `make check` |
 | Tests on a 32-bit platform (linux/386) and `make fuzz` for 10 minutes per target | `GOARCH=386 go test ./...`, `make fuzz FUZZTIME=10m` | Go, linux/amd64 for 386 | `Extended`, weekly |
-| Examples: each self-contained one must exit successfully | `make examples` | Go | `CI` |
+| Examples: each self-contained one checks its own results and must exit successfully; the client example runs against the server example | `make examples` | Go | `CI` |
 | Generated files against `app/catalog.json` | `make generate-check` | Go | `CI` |
 | Cross-compilation without cgo: linux/amd64, arm64, arm; darwin/arm64; windows/amd64 | `make cross` | Go | no |
 | Interop with independent stacks, both roles | `make interop` | Go, Docker | `Interop`, on every pull request |

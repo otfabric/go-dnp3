@@ -112,20 +112,35 @@ func main() {
 
 	// A point the handler refuses.
 	_, err = c.Operate(ctx, client.SelectBeforeOperate, client.CROB(7, app.OpLatchOn, 0, 0))
-	if ce, ok := errors.AsType[*dnp3.CommandError](err); ok {
-		fmt.Printf("master: refused: index %d status %s\n", ce.Index, ce.Status)
+	ce, ok := errors.AsType[*dnp3.CommandError](err)
+	if !ok || ce.Status != app.StatusNotSupported {
+		log.Fatalf("index 7: want a refusal, got %v", err)
 	}
+	fmt.Printf("master: refused: index %d status %s\n", ce.Index, ce.Status)
 
 	res, err := c.Read(ctx, app.AllObjects(app.G10V0), app.AllObjects(app.G40V0))
 	if err != nil {
 		log.Fatal(err)
 	}
+	// The example checks what it read back, so that make examples (and
+	// CI) notices when it stops working: the last control latched the
+	// breaker off, the set-point is 42.5.
+	checked := 0
 	for _, m := range res.Measurements() {
 		switch v := m.Value.(type) {
 		case app.Binary:
 			fmt.Printf("master: %s index %d breaker closed=%v\n", m.GV, m.Index, v.Value)
+			if !v.Value {
+				checked++
+			}
 		case app.Analog:
 			fmt.Printf("master: %s index %d set-point %.1f\n", m.GV, m.Index, v.Value)
+			if v.Value == 42.5 {
+				checked++
+			}
 		}
+	}
+	if checked != 2 {
+		log.Fatalf("unexpected outputs: %v", res.Measurements())
 	}
 }

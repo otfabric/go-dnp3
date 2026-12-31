@@ -297,11 +297,12 @@ outstation did report is not lost. See [ERRORS.md](ERRORS.md).
 
 ## Examples
 
-Runnable programs under [examples/](examples/): seven self-contained ones
-(`quickstart`, `commands`, `events`, `files`, `secure`, `observability`,
-`dialout`)
-that start both sides in one process, and a standalone `server` and
-`client` for trying the library against other implementations. See
+Runnable programs under [examples/](examples/): thirteen self-contained
+ones (`quickstart`, `commands`, `events`, `files`, `secure`,
+`observability`, `dialout`, `dualendpoint`, `tls`, `udp`, `stream`,
+`group`, `sync`) that start both sides in one process on loopback and
+check their own results, and a standalone `server` and `client` for trying
+the library against other implementations. See
 [examples/README.md](examples/README.md).
 
 ```sh

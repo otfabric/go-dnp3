@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"net"
 
 	"github.com/otfabric/go-dnp3/app"
@@ -50,15 +51,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// The example checks what it read, so that make examples (and CI)
+	// notices when it stops working.
+	var ok [3]bool
 	for _, m := range res.Measurements() {
 		switch v := m.Value.(type) {
 		case app.Binary:
 			fmt.Printf("%-6s index %d  %v\n", m.GV, m.Index, v.Value)
+			ok[0] = v.Value
 		case app.Analog:
 			fmt.Printf("%-6s index %d  %.2f\n", m.GV, m.Index, v.Value)
+			ok[1] = math.Abs(v.Value-49.98) < 0.001 // g30v5 is single precision
 		case app.Counter:
 			fmt.Printf("%-6s index %d  %d\n", m.GV, m.Index, v.Value)
+			ok[2] = v.Value == 1234
 		}
 	}
 	fmt.Println("IIN:", res.IIN)
+	if ok != [3]bool{true, true, true} {
+		log.Fatalf("unexpected measurements: %v", res.Measurements())
+	}
 }

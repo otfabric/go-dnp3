@@ -68,6 +68,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	shown := 0
 	for _, h := range res.Headers() {
 		for _, o := range h.Objects {
 			idx := o.Index
@@ -75,16 +76,26 @@ func main() {
 				continue
 			}
 			if s := secauth.Statistic(idx); s == secauth.StatSuccessfulAuthentications || s == secauth.StatSessionKeyChanges {
-				fmt.Printf("outstation statistic %s: %d\n", s, o.Value.(app.SecurityStatistic).Value)
+				v := o.Value.(app.SecurityStatistic).Value
+				fmt.Printf("outstation statistic %s: %d\n", s, v)
+				if v == 0 {
+					log.Fatalf("statistic %s is 0", s)
+				}
+				shown++
 			}
 		}
+	}
+	if shown != 2 {
+		log.Fatalf("%d of the 2 statistics read", shown)
 	}
 
 	// The wrong update key: the session key change is refused, so the
 	// master cannot connect.
 	_, err = client.Dial(ctx, ln.Addr().String(), client.WithAddresses(2, 10),
 		client.WithSecureAuthentication(secauth.User{Number: 1, UpdateKey: []byte("not the update key, 32 octets!!!")}))
-	if ae, ok := errors.AsType[*dnp3.AuthError](err); ok {
-		fmt.Printf("master with the wrong update key: refused with %s\n", ae.Code)
+	ae, ok := errors.AsType[*dnp3.AuthError](err)
+	if !ok {
+		log.Fatalf("master with the wrong update key: want an authentication error, got %v", err)
 	}
+	fmt.Printf("master with the wrong update key: refused with %s\n", ae.Code)
 }

@@ -73,14 +73,29 @@ build: ## Build the examples into ./bin
 		go build -o "$(BIN_DIR)/example-$$name" "./$$dir"; \
 	done
 
-# The self-contained examples: each starts both sides and exits by itself.
-RUN_EXAMPLES := quickstart commands events files secure observability dialout
+# The self-contained examples: each starts both sides, checks what it got
+# and exits by itself, non-zero when the check fails.
+RUN_EXAMPLES := quickstart commands events files secure observability dialout dualendpoint tls udp stream group sync
+# The port of the server example while the client example runs against it.
+EXAMPLES_PORT ?= 20999
 
-examples: ## Run the self-contained examples (each must exit successfully)
+examples: ## Run the self-contained examples, then the client example against the server example; each checks its own results
+	@mkdir -p $(BIN_DIR)
 	@for e in $(RUN_EXAMPLES); do \
 		echo "Running example $$e"; \
-		go run ./examples/$$e >/dev/null || { echo "example $$e failed"; exit 1; }; \
+		go run ./examples/$$e >$(BIN_DIR)/example-$$e.out 2>&1 || { cat $(BIN_DIR)/example-$$e.out; echo "example $$e failed"; exit 1; }; \
 	done
+	@echo "Running example client against example server"
+	@go build -o $(BIN_DIR)/example-server ./examples/server
+	@go build -o $(BIN_DIR)/example-client ./examples/client
+	@$(BIN_DIR)/example-server -addr 127.0.0.1:$(EXAMPLES_PORT) >$(BIN_DIR)/example-server.out 2>&1 & pid=$$!; \
+	for i in $$(seq 50); do grep -q 'msg=listening' $(BIN_DIR)/example-server.out && break; sleep 0.1; done; \
+	$(BIN_DIR)/example-client -addr 127.0.0.1:$(EXAMPLES_PORT) -for 3s -operate 0 >$(BIN_DIR)/example-client.out 2>&1; rc=$$?; \
+	kill -INT $$pid; wait $$pid; src=$$?; \
+	if [ $$rc -ne 0 ] || [ $$src -ne 0 ]; then \
+		cat $(BIN_DIR)/example-server.out $(BIN_DIR)/example-client.out; \
+		echo "example client (exit $$rc) or server (exit $$src) failed"; exit 1; \
+	fi
 
 fmt: ## Format Go code with the gofmt of the Go version in go.mod (what CI uses)
 	@echo "Running gofmt (go$(GO_MOD_VERSION))"

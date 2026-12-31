@@ -50,7 +50,11 @@ func main() {
 		for {
 			res, err := c.Read(ctx, app.AllObjects(app.G30V0))
 			if err == nil {
-				fmt.Printf("master: analog input 0 = %v, %s\n", res.Measurements()[0].Value.(app.Analog).Value, c.State())
+				ms := res.Measurements()
+				if len(ms) != 1 || ms[0].Value.(app.Analog).Value != 21 {
+					log.Fatalf("unexpected measurements: %v", ms)
+				}
+				fmt.Printf("master: analog input 0 = %v, %s\n", ms[0].Value.(app.Analog).Value, c.State())
 				return
 			}
 			if ctx.Err() != nil {

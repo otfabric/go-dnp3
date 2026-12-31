@@ -38,15 +38,15 @@ func main() {
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Close() }()
 
-	got := make(chan struct{}, 8)
+	got := make(chan int, 8)
 	h := client.HandlerFunc(func(info client.ResponseInfo, ms []client.Measurement) {
-		if !info.Unsolicited {
+		if !info.Unsolicited || len(ms) == 0 {
 			return
 		}
 		for _, m := range ms {
 			fmt.Printf("unsolicited %-6s index %d  %+v\n", m.GV, m.Index, m.Value)
 		}
-		got <- struct{}{}
+		got <- len(ms)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -65,12 +65,14 @@ func main() {
 		}
 		return b.Update(server.AnalogInput, 0, app.Analog{Value: 21.5, Flags: app.FlagOnline}, server.EventOnChange)
 	})
-	<-got
+	if n := <-got; n != 2 {
+		log.Fatalf("the batch came in a response of %d events, want 2", n)
+	}
 	// Within the deadband: no event.
 	_ = db.UpdateAnalogInput(0, app.Analog{Value: 21.7, Flags: app.FlagOnline})
 	select {
 	case <-got:
-		fmt.Println("unexpected event inside the deadband")
+		log.Fatal("unexpected event inside the deadband")
 	case <-time.After(300 * time.Millisecond):
 		fmt.Println("21.7 is within the deadband of 21.5: no event")
 	}

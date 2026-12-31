@@ -13,6 +13,11 @@
 - LIMITATIONS.md: an outstation with user roles refuses a master's restart clear (WRITE of g80v1) unless `SecureAuth.Classify` classifies it.
 - SECURITY.md's supported versions name 1.27.x and 1.26.x.
 
+### Examples
+
+- Every example checks its own results and exits non-zero when they are not what it expects; `make examples` (CI) also runs the client example against the server example (the client's new `-for` flag).
+- New self-contained examples, on loopback: `tls` (mutual authentication), `udp`, `stream` (a byte stream, as serial would be used), `group` (`server.NewGroup`), `dualendpoint` (`client.WithDualEndpoint`) and `sync` (`Client.Sync`).
+
 ---
 
 ## v1.27.0
