@@ -4,7 +4,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all build examples fmt fmt-check lint lint-ci vet cross vuln test e2e coverage coverage-check coverage-pkg-check cover bench bench-smoke fuzz check clean interop test-interop generate generate-check coverpkg-check upstream-watch conformance conformance-image print-conformance-image docs-check captures-verify captures-oracle captures-report captures-seeds
+.PHONY: help all build examples fmt fmt-check lint lint-ci vet cross vuln test test-cpu1 test-386 soak e2e coverage coverage-check coverage-pkg-check cover bench bench-smoke fuzz check clean interop test-interop generate generate-check coverpkg-check upstream-watch conformance conformance-image print-conformance-image docs-check captures-verify captures-oracle captures-report captures-seeds
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
@@ -137,6 +137,22 @@ vuln: ## Run govulncheck
 test: ## Run the tests with the race detector
 	@echo "Running tests"
 	@go test -count=1 -race $(TEST_PKGS)
+
+test-cpu1: ## Run the tests on one processor: GOMAXPROCS=1, -cpu 1, one package at a time (CI runs it under a quarter of a processor)
+	@echo "Running tests on one processor"
+	@GOMAXPROCS=1 go test -count=1 -p 1 -cpu 1 -timeout 30m $(TEST_PKGS)
+
+test-386: ## Run the tests as linux/386, where an int is 32 bits (needs a linux/amd64 host; no race detector there)
+	@echo "Running tests on linux/386"
+	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 $(TEST_PKGS)
+
+# Duration of the soak run (TestSoak in e2e/soak_test.go: the method is in
+# its comment). Override with SOAK_DURATION=..., e.g. SOAK_DURATION=2h.
+SOAK_DURATION ?= 10m
+
+soak: ## Run a client and an outstation under load for SOAK_DURATION and check that memory, goroutines and file descriptors stay flat
+	@echo "Soak test (SOAK_DURATION=$(SOAK_DURATION))"
+	@DNP3_SOAK_DURATION=$(SOAK_DURATION) go test -count=1 -run '^TestSoak$$' -v -timeout 0 ./e2e/
 
 e2e: ## Run the end-to-end suite (master against outstation over loopback) with the race detector
 	@echo "Running the e2e suite"

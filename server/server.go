@@ -94,6 +94,9 @@ type Server struct {
 	userGen uint64
 
 	closeCh chan struct{}
+	// closeDone is closed when the first Close returns: a Close called
+	// meanwhile waits for it.
+	closeDone chan struct{}
 	// closeCtx is canceled by Close: it ends the TLS handshakes of accepted
 	// connections.
 	closeCtx    context.Context
@@ -166,6 +169,7 @@ func New(opts ...Option) (*Server, error) {
 		channels:     make(map[*channel.Channel]struct{}),
 		listeners:    make(map[net.Listener]struct{}),
 		closeCh:      make(chan struct{}),
+		closeDone:    make(chan struct{}),
 		maxAssocs:    maxAssocs,
 		connShare:    connShare,
 		assocShare:   assocShare,
@@ -838,6 +842,12 @@ func (s *Server) CloseConnections() {
 // (since v1.25.0, when WithSecurityEvents has a goroutine of its own) for a
 // call in progress on the other of the two, and counts each as abandoned
 // likewise.
+//
+// A Close called while another one is in progress, the Close of a
+// [Group] of the server's included, returns once that one has returned,
+// so that the connections are closed by then (since v1.27.1); called from
+// a Handler method, a decision hook, the logger, metrics or
+// WithSecurityEvents, it returns at once.
 func (s *Server) Close() error {
 	return s.close(appframe.InServe(), appframe.InObserve())
 }
@@ -850,8 +860,16 @@ func (s *Server) close(serving, observing bool) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		// Another Close is in progress or done: wait until it has
+		// returned, so that the connections are closed when this one
+		// returns, except on a goroutine that the first one may be
+		// waiting for.
+		if !serving && !observing {
+			<-s.closeDone
+		}
 		return nil
 	}
+	defer close(s.closeDone)
 	deadline := time.Now().Add(s.opts.closeTimeout)
 	s.closed = true
 	close(s.closeCh)

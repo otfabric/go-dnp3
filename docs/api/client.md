@@ -87,6 +87,9 @@ type Client struct {
 	// turn admits one transaction at a time; waiting counts the requests
 	// queued for it.
 
+	// closeDone is closed when the first Close returns: a Close called
+	// meanwhile waits for it.
+
 	// lane delivers the calls of the application's logger and metrics,
 	// off the client's goroutines; sec those of the metrics that report
 	// security-relevant facts (framing and decode errors, late responses),
@@ -228,6 +231,8 @@ Close closes the channel, stops reconnecting and the automatic tasks, and fails 
 The last state change, to dnp3.StateDisconnected, is delivered by the goroutine that delivers every notice, after the earlier ones and within the same bound; no state change follows it.
 
 Called from the Handler or the state handler, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the client is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another client); that goroutine delivers the notices still waiting, the last state change included, once the caller returns. Called from the logger or metrics, it does not wait for the goroutine that calls them while one is in progress, and counts it as abandoned likewise.
+
+A Close called while another one is in progress returns once that one has returned, so that the channel is closed by then (since v1.27.1); called from the Handler, the state handler, the logger or metrics, it returns at once.
 
 #### func (Client) ColdRestart
 

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"math/bits"
 	"testing"
 	"testing/iotest"
 )
@@ -48,21 +47,37 @@ func TestSpecAnnexE_LookupTable(t *testing.T) {
 	}
 }
 
+// reverse16 returns v with its 16 bits in the reverse order.
+func reverse16(v uint16) uint16 {
+	var r uint16
+	for range 16 {
+		r = r<<1 | v&1
+		v >>= 1
+	}
+	return r
+}
+
 // TestSpecAnnexE_BitShiftMethod checks CRC against the bit-shifting method
 // of Annex E (p. 775) and the polynomial of clause 9.2.4.3 (p. 281):
 // x^16+x^13+x^12+x^11+x^10+x^8+x^6+x^5+x^2+1, processed least significant
 // bit first (the reversed polynomial), initial value 0, inverted.
+//
+// The polynomial is reversed bit by bit, not with bits.Reverse16: Go 1.26
+// on arm64 compares the result of the math/bits Reverse functions wrongly
+// (go1.26.12 darwin/arm64 and linux/arm64: bits.Reverse16(x) != 0x8000
+// holds for x = 1; Go 1.27 does not), and the test failed there.
 func TestSpecAnnexE_BitShiftMethod(t *testing.T) {
 	const poly = 1<<13 | 1<<12 | 1<<11 | 1<<10 | 1<<8 | 1<<6 | 1<<5 | 1<<2 | 1
-	if bits.Reverse16(poly) != crcPolyReflected {
-		t.Fatalf("reversed polynomial %#04x, want %#04x", bits.Reverse16(poly), crcPolyReflected)
+	reflected := reverse16(poly)
+	if reflected != crcPolyReflected {
+		t.Fatalf("reversed polynomial %#04x, want %#04x", reflected, crcPolyReflected)
 	}
 	bitwise := func(b []byte) uint16 {
 		var crc uint16
 		for _, octet := range b {
 			for range 8 {
 				if (crc^uint16(octet))&1 != 0 {
-					crc = crc>>1 ^ bits.Reverse16(poly)
+					crc = crc>>1 ^ reflected
 				} else {
 					crc >>= 1
 				}
