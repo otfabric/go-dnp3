@@ -68,6 +68,7 @@ func TestListDirectoryMemory(t *testing.T) {
 					ft := r.Headers[0].Objects[0].Value.(app.FileTransport)
 					data, last := tc.content(ft.Block)
 					return 0, []app.Header{app.FreeFormat(app.G70V5, app.FileTransport{Handle: 7, Block: ft.Block, Last: last, Data: data})}
+				default:
 				}
 				return 0, []app.Header{app.FreeFormat(app.G70V4, app.FileCommandStatus{Handle: 7, RequestID: 1})}
 			})
