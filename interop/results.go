@@ -174,10 +174,11 @@ func scenarioOf(testName, peer string) scenarioResult {
 			break
 		}
 	}
-	id := suite + "." + kebab(scenario)
+	var id strings.Builder
+	id.WriteString(suite + "." + kebab(scenario))
 	for p := range strings.SplitSeq(sub, "/") {
 		if p != "" {
-			id += "." + idPart(p)
+			id.WriteString("." + idPart(p))
 		}
 	}
 	roles := map[string]string{"client": self, "server": peer}
@@ -188,7 +189,7 @@ func scenarioOf(testName, peer string) scenarioResult {
 	if peer == "otfabric" {
 		class = "internal"
 	}
-	return scenarioResult{ID: id, Title: testName, Suite: suite, Roles: roles, EvidenceClass: class, ProtocolVersion: "IEEE 1815-2012"}
+	return scenarioResult{ID: id.String(), Title: testName, Suite: suite, Roles: roles, EvidenceClass: class, ProtocolVersion: "IEEE 1815-2012"}
 }
 
 // kebab turns CamelCase into camel-case, keeping runs of capitals together
