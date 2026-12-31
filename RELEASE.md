@@ -1,5 +1,19 @@
 # go-dnp3 Releases
 
+## v1.27.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.27.0
+
+### Docs
+
+- README.md counts the five implementations of the interop suite; it said three.
+- INTEROPERABILITY.md has a section on the four kinds of evidence. It, LIMITATIONS.md and FEATURE-STATUS state that Secure Authentication and file transfer rest on two independent peers, both in Go, and that aggressive mode, a master against an outstation with user roles, and reading deadbands back have none.
+- LIMITATIONS.md: an outstation with user roles refuses a master's restart clear (WRITE of g80v1) unless `SecureAuth.Classify` classifies it.
+- SECURITY.md's supported versions name 1.27.x and 1.26.x.
+
+---
+
 ## v1.27.0
 
 **Date:** 2026-12-31

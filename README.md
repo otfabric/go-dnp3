@@ -77,8 +77,9 @@ The library provides:
 
 ## go-dnp3 vs opendnp3 and DSC go-dnp3
 
-go-dnp3 is tested against three other implementations, two of which this
-table compares (see [Interop tests](#interop-tests)). Each suits different
+go-dnp3 is tested against five other implementations (see
+[Interop tests](#interop-tests)); this table compares it with two of them,
+opendnp3 and DSC go-dnp3. Each suits different
 needs; the table shows where they differ, from their public sources, so
 you can pick the right one for your project.
 
@@ -94,7 +95,7 @@ you can pick the right one for your project.
 | LAN and non-LAN time synchronization | ✅ | ✅ | ✅ |
 | Assign class, as outstation | ✅ | ✅ | ✅ |
 | File transfer (g70) | ✅ both roles | — (codec only) | ✅ both roles |
-| Secure Authentication v5 | ✅ session key change, challenges, aggressive mode, statistics | — | symmetric subset with statistics, no aggressive mode |
+| Secure Authentication v5 | ✅ session key change, challenges, aggressive mode, statistics (interop evidence from two Go stacks only; aggressive mode from none, see [INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)) | — | symmetric subset with statistics, no aggressive mode |
 | Outstation that dials the master | ✅ dual end point (`DialAndServe`) | ✅ on a TCP or TLS client channel | ✅ over a TCP client channel |
 | Several outstations behind one port or line | ✅ by link address (`server.Group`) | ✅ several stacks per channel | ✅ `multidrop` package |
 | Device attributes (g0) | ✅ both roles, any set | — | ✅ |
