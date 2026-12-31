@@ -45,8 +45,11 @@ func TestIINOrderedByReception(t *testing.T) {
 			[]app.FunctionCode{app.FuncWrite, app.FuncEnableUnsolicited}},
 		{"restart after the ENABLE_UNSOLICITED answer, with integrity polls", app.FuncEnableUnsolicited, app.IINDeviceRestart, restart, true,
 			[]app.FunctionCode{app.FuncWrite, app.FuncRead, app.FuncEnableUnsolicited}},
+		// The integrity poll is the last startup request here (no
+		// ENABLE_UNSOLICITED after it), so only the poll's stamp decides
+		// whether the restart procedure polls again.
 		{"restart after the integrity poll's answer", app.FuncRead, app.IINDeviceRestart, restart, true,
-			[]app.FunctionCode{app.FuncWrite, app.FuncRead, app.FuncEnableUnsolicited}},
+			[]app.FunctionCode{app.FuncWrite, app.FuncRead}},
 		{"NEED_TIME after the ENABLE_UNSOLICITED answer", app.FuncEnableUnsolicited, app.IINNeedTime, needTime, true,
 			[]app.FunctionCode{app.FuncRecordCurrentTime}},
 	} {
@@ -67,8 +70,12 @@ func TestIINOrderedByReception(t *testing.T) {
 				uns := frag(app.Control{FIR: true, FIN: true, CON: true, UNS: true}, app.FuncUnsolicitedResponse, tc.iin)
 				return [][]byte{resp, uns}
 			})
+			startup := Startup{EnableUnsolicited: []int{1, 2, 3}}
+			if tc.after == app.FuncRead {
+				startup = Startup{DisableUnsolicited: true, Integrity: true}
+			}
 			c, err := New(o.addr, append([]Option{WithResponseTimeout(500 * time.Millisecond)}, append(specQuiet,
-				WithStartup(Startup{EnableUnsolicited: []int{1, 2, 3}}), WithAutoClearRestart(true), WithAutoIntegrity(tc.integrity),
+				WithStartup(startup), WithAutoClearRestart(true), WithAutoIntegrity(tc.integrity),
 				WithTimeSync(TimeSyncLAN))...)...)
 			if err != nil {
 				t.Fatal(err)
