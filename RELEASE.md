@@ -1,5 +1,16 @@
 # go-dnp3 Releases
 
+## v1.28.1
+
+**Date:** 2026-12-31
+**Previous release:** v1.28.0
+
+### Fixed
+
+- The master orders what an outstation's responses report by when the fragments were received, not by when they were handled. A solicited response is handled on its request's goroutine, an unsolicited one on the session's goroutine as it arrives, so an answer could be handled after an unsolicited response that arrived later. An outstation that restarted right after answering the startup ENABLE_UNSOLICITED then had its restart (IIN1.7, reported unsolicited) overwritten by the older answer, and the ENABLE_UNSOLICITED counted as done after the restart: IIN1.7 was not cleared and unsolicited responses were not enabled again, against the restart procedure of IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 (the restart disables them, clause 5.1.1.1.1 Rule 3). The same held for NEED_TIME (IIN1.4), whose time synchronization was skipped, and for the integrity poll and ENABLE_UNSOLICITED that the restart procedure skips when one completed after the restart: each now counts from when its response was received. Who notices: an application whose outstation restarts, or asks for the time, just as the master's startup sequence ends.
+
+---
+
 ## v1.28.0
 
 **Date:** 2026-12-31

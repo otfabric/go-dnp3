@@ -33,6 +33,8 @@ type Result struct {
 	// and when that returned; arrived is when the first fragment of the
 	// response reached the client.
 	sending, sent, arrived time.Time
+	// rx is the receive number (Client.rx) of the last fragment.
+	rx uint64
 }
 
 // Measurements returns the measurements of all fragments.
@@ -60,12 +62,13 @@ type transaction struct {
 }
 
 // received is a response fragment with its encoding, which secure
-// authentication needs exactly as it was sent, and the time it reached the
-// client.
+// authentication needs exactly as it was sent, the time it reached the
+// client and its receive number (Client.rx).
 type received struct {
 	f   *app.Fragment
 	raw []byte
 	at  time.Time
+	rx  uint64
 }
 
 func newTransaction() *transaction {
@@ -88,9 +91,9 @@ func (c *Client) discardUnread(ctx context.Context, t *transaction) {
 }
 
 // accept takes a response fragment, on the session's goroutine.
-func (t *transaction) accept(f *app.Fragment, raw []byte, at time.Time) bool {
+func (t *transaction) accept(f *app.Fragment, raw []byte, at time.Time, rx uint64) bool {
 	select {
-	case t.frags <- received{f, raw, at}:
+	case t.frags <- received{f, raw, at, rx}:
 		return true
 	default:
 		return false
@@ -317,6 +320,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 					dnp3.ErrProtocol, f.Control.Seq, fc, c.opts.maxResponse)
 			}
 			held += cost
+			var beforeIIN func(app.FunctionCode)
 			if f.Control.FIN {
 				// What follows the last fragment, such as a challenge of
 				// its CONFIRM (IEEE 1815-2012 clause 7.5.2.3.2 j), is no
@@ -325,6 +329,7 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 				if c.pending == t {
 					c.pending = nil
 				}
+				beforeIIN = c.beforeIIN
 				c.mu.Unlock()
 			}
 			c.confirmSolicited(ctx, sess, f, rf.raw)
@@ -332,10 +337,14 @@ func (c *Client) exchange(ctx context.Context, fc app.FunctionCode, hs []app.Hea
 			res.Fragments = append(res.Fragments, f)
 			res.raw = append(res.raw, rf.raw)
 			res.IIN = f.IIN
+			res.rx = rf.rx
 			errIIN |= f.IIN & dnp3.IINErrorBits
 			c.events.response(f, cost, false, isAutomatic(ctx))
 			if f.Control.FIN {
-				c.onIIN(ctx, f.IIN)
+				if beforeIIN != nil {
+					beforeIIN(fc) // a test's
+				}
+				c.onIIN(ctx, f.IIN, rf.rx)
 				if errIIN != 0 {
 					return res, &dnp3.IINError{Function: fc, IIN: f.IIN | errIIN}
 				}

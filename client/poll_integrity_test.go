@@ -23,7 +23,7 @@ func TestAnIntegrityPollOfWithPoll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		begun := time.Now()
+		begun := c.rx.Load()
 		deadline := time.Now().Add(time.Second)
 		for !c.integritySince(begun) && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)

@@ -62,9 +62,10 @@ type Client struct {
 	pending  *transaction
 	// proc is the state of the master procedures of the current channel.
 	proc procState
-	// integrity is when the last integrity poll completed, so that an
-	// automatic one queued before it is not run as well.
-	integrity time.Time
+	// integrity is the receive number (rx) of the last fragment of the
+	// latest integrity poll's response, so that an automatic one queued
+	// before that response arrived is not run as well.
+	integrity uint64
 	// started is closed when the startup sequence of the current channel
 	// has ended: automatic tasks wait for it.
 	started chan struct{}
@@ -105,10 +106,20 @@ type Client struct {
 	// afterAccept, when a test sets it (under mu), runs after a response
 	// fragment was handed to its request, before receive returns.
 	afterAccept func()
+	// beforeIIN, when a test sets it (under mu), runs on a request's
+	// goroutine before the internal indications of the last fragment of its
+	// response are reported (onIIN), with the request's function code.
+	beforeIIN func(app.FunctionCode)
 
 	// needTime is the NEED_TIME indication of the outstation's latest
-	// response.
+	// response: the one received last (rx), whichever goroutine handles
+	// it. Set under proc.reportMu.
 	needTime atomic.Bool
+	// rx numbers the fragments the client receives, on the session's
+	// goroutine in the order they arrive: what a response reports is
+	// ordered by when it was received, not by when its request's
+	// goroutine handles it.
+	rx atomic.Uint64
 	// lastSync is when the last successful automatic time synchronization
 	// ended (UnixNano), 0 before the first; syncTimer, guarded by taskMu,
 	// queues a time synchronization put off until the response timeout
@@ -795,6 +806,7 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 		return
 	}
 	c.count(secauth.StatTotalMessagesReceived)
+	rx := c.rx.Add(1)
 	// Reported before the fragment is handed to its request: the response
 	// of a request is reported after the request's OnFragmentSent (made
 	// while sendMu was held) and before its OnRequestDone.
@@ -819,7 +831,7 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 		// it was given (discardUnread).
 		c.mu.Lock()
 		p := c.pending
-		taken := p != nil && p.accept(f, data, at)
+		taken := p != nil && p.accept(f, data, at, rx)
 		hook := c.afterAccept
 		c.mu.Unlock()
 		if hook != nil {
@@ -833,7 +845,7 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 			c.onStrayAuth(ctx, sess, f, data)
 		}
 	case app.FuncUnsolicitedResponse:
-		c.receiveUnsolicited(ctx, sess, f, data)
+		c.receiveUnsolicited(ctx, sess, f, data, rx)
 	default:
 		c.log.Debug("request function sent to a master ignored", "function", f.Function.String())
 	}

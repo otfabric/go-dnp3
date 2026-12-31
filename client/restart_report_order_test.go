@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+
+package client
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/otfabric/go-dnp3/app"
+)
+
+// TestIINOrderedByReception: what the master records of the internal
+// indications is ordered by when the fragments were received, not by when
+// their goroutines handled them. An outstation reports a restart (IIN1.7)
+// or NEED_TIME (IIN1.4) in an unsolicited response received right after
+// its answer to a startup request; the request's goroutine handles that
+// answer only after the session's goroutine handled the unsolicited
+// response. The older answer does not replace what the unsolicited
+// response reported, and the startup step it answers does not count as
+// done after it:
+//
+//   - a restart is answered by the restart procedure of IEEE 1815-2012
+//     clause 5.1.1.1.2 Rule 2: IIN1.7 cleared (WRITE), an integrity poll
+//     (READ) and, since the restart disabled unsolicited responses (clause
+//     5.1.1.1.1 Rule 3), ENABLE_UNSOLICITED again;
+//   - NEED_TIME is answered by a time synchronization (clause 4.5.5; LAN
+//     procedure: RECORD_CURRENT_TIME).
+func TestIINOrderedByReception(t *testing.T) {
+	restart := func(c *Client) bool {
+		c.proc.mu.Lock()
+		defer c.proc.mu.Unlock()
+		return c.proc.restartAt != 0
+	}
+	needTime := func(c *Client) bool { return c.needTime.Load() }
+	for _, tc := range []struct {
+		name      string
+		after     app.FunctionCode // the request whose answer the report follows
+		iin       app.IIN
+		reported  func(*Client) bool
+		integrity bool               // WithAutoIntegrity
+		want      []app.FunctionCode // sent after the unsolicited response's CONFIRM
+	}{
+		{"restart after the ENABLE_UNSOLICITED answer", app.FuncEnableUnsolicited, app.IINDeviceRestart, restart, false,
+			[]app.FunctionCode{app.FuncWrite, app.FuncEnableUnsolicited}},
+		{"restart after the ENABLE_UNSOLICITED answer, with integrity polls", app.FuncEnableUnsolicited, app.IINDeviceRestart, restart, true,
+			[]app.FunctionCode{app.FuncWrite, app.FuncRead, app.FuncEnableUnsolicited}},
+		{"restart after the integrity poll's answer", app.FuncRead, app.IINDeviceRestart, restart, true,
+			[]app.FunctionCode{app.FuncWrite, app.FuncRead, app.FuncEnableUnsolicited}},
+		{"NEED_TIME after the ENABLE_UNSOLICITED answer", app.FuncEnableUnsolicited, app.IINNeedTime, needTime, true,
+			[]app.FunctionCode{app.FuncRecordCurrentTime}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The outstation goes on reporting the indication in every
+			// response until a WRITE clears it (IIN1.7 by g80v1, NEED_TIME
+			// by the time).
+			reported, set := false, app.IIN(0)
+			o := newSpecOutstation(t, func(req specFrag) [][]byte {
+				if req.f.Function == app.FuncWrite {
+					set = 0
+				}
+				resp := frag(ctl(true, true, false, req.f.Control.Seq), app.FuncResponse, set)
+				if req.f.Function != tc.after || reported {
+					return [][]byte{resp}
+				}
+				reported, set = true, tc.iin
+				uns := frag(app.Control{FIR: true, FIN: true, CON: true, UNS: true}, app.FuncUnsolicitedResponse, tc.iin)
+				return [][]byte{resp, uns}
+			})
+			c, err := New(o.addr, append([]Option{WithResponseTimeout(500 * time.Millisecond)}, append(specQuiet,
+				WithStartup(Startup{EnableUnsolicited: []int{1, 2, 3}}), WithAutoClearRestart(true), WithAutoIntegrity(tc.integrity),
+				WithTimeSync(TimeSyncLAN))...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			// The answer is reported once the session's goroutine has
+			// reported the unsolicited response that arrived after it.
+			c.mu.Lock()
+			c.beforeIIN = func(fc app.FunctionCode) {
+				if fc != tc.after {
+					return
+				}
+				for deadline := time.Now().Add(3 * time.Second); !tc.reported(c) && time.Now().Before(deadline); {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			c.mu.Unlock()
+			if err := c.Connect(testCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+			o.waitLog(t, "the requests the report calls for", func(sent []specFrag) bool {
+				var after []app.FunctionCode
+				confirmed := false
+				for _, f := range sent {
+					switch {
+					case f.f.Function == app.FuncConfirm && f.f.Control.UNS:
+						confirmed = true
+					case confirmed && f.f.Function != app.FuncConfirm:
+						after = append(after, f.f.Function)
+					}
+				}
+				for _, fc := range tc.want {
+					if !slices.Contains(after, fc) {
+						return false
+					}
+				}
+				return true
+			})
+		})
+	}
+}

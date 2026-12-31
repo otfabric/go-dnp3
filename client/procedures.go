@@ -34,8 +34,10 @@ type procState struct {
 	reportMu sync.Mutex
 
 	mu sync.Mutex
-	// iin are the internal indications of the outstation's latest response.
-	iin app.IIN
+	// iin are the internal indications of the outstation's latest response,
+	// the one received last: iinRx is its receive number (Client.rx).
+	iin   app.IIN
+	iinRx uint64
 	// unsSeen, unsSeq and unsObjects describe the last accepted unsolicited
 	// response: its sequence number and the octets after its IIN, to
 	// recognise a repeat (clause 4.6.6 Rule 7).
@@ -47,14 +49,14 @@ type procState struct {
 	// back to the non-LAN procedure.
 	sync TimeSync
 	auto bool
-	// enabled is when ENABLE_UNSOLICITED of the startup or restart
-	// procedure last completed.
-	enabled time.Time
-	// restartAt is when the latest report of a restart (IIN1.7) was
-	// received. rekey is set while a restart that calls for a session key
+	// enabled is the receive number (Client.rx) of the response to the
+	// latest ENABLE_UNSOLICITED of the startup or restart procedure.
+	enabled uint64
+	// restartAt is the receive number of the latest report of a restart
+	// (IIN1.7). rekey is set while a restart that calls for a session key
 	// change waits for the restart procedure, and rekeyKey is the session
 	// key in use when it was reported.
-	restartAt time.Time
+	restartAt uint64
 	rekey     bool
 	rekeyKey  []byte
 
@@ -69,11 +71,11 @@ type procState struct {
 func (p *procState) reset(sync TimeSync, auto bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.iin = 0
+	p.iin, p.iinRx = 0, 0
 	p.unsSeen, p.unsSeq, p.unsObjects = false, 0, nil
 	p.sync, p.auto = sync, auto
-	p.enabled = time.Time{}
-	p.restartAt, p.rekey, p.rekeyKey = time.Time{}, false, nil
+	p.enabled = 0
+	p.restartAt, p.rekey, p.rekeyKey = 0, false, nil
 }
 
 func (p *procState) timeSync() (TimeSync, bool) {
@@ -88,41 +90,53 @@ func (p *procState) setTimeSync(s TimeSync) {
 	p.mu.Unlock()
 }
 
-func (p *procState) enabledSince(t time.Time) bool {
+// enabledSince reports whether the response to an ENABLE_UNSOLICITED of
+// the startup or restart procedure was received after the fragment of
+// receive number rx (Client.rx).
+func (p *procState) enabledSince(rx uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.enabled.After(t)
+	return p.enabled > rx
 }
 
-func (p *procState) setEnabled() {
+// setEnabled records that the response to an ENABLE_UNSOLICITED was
+// received as fragment rx: when it was received, not when its request
+// returned, so that a restart reported in between is not taken as
+// answered by it.
+func (p *procState) setEnabled(rx uint64) {
 	p.mu.Lock()
-	p.enabled = time.Now()
+	p.enabled = max(p.enabled, rx)
 	p.mu.Unlock()
 }
 
-// report records the internal indications of a response and, when they
-// report a restart that the restart procedure answers, the restart: with
-// rekey, the session key change it calls for and the session key in use.
-// Both under one lock, so that a reader that sees IIN1.7 of a report also
-// sees the session key change it calls for (IEEE 1815-2012 clause
-// 5.1.1.1.2 Rule 2 step 1).
-func (p *procState) report(iin app.IIN, restart, rekey bool, key []byte) {
+// report records the internal indications of a response received as
+// fragment rx (Client.rx) and, when they report a restart that the
+// restart procedure answers, the restart: with rekey, the session key
+// change it calls for and the session key in use. Both under one lock, so
+// that a reader that sees IIN1.7 of a report also sees the session key
+// change it calls for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 step 1).
+// The indications become the outstation's latest only when no fragment
+// received after rx was reported before: latest says so.
+func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.iin = iin
-	if !restart {
-		return
+	if latest = rx > p.iinRx; latest {
+		p.iin, p.iinRx = iin, rx
 	}
-	p.restartAt = time.Now()
+	if !restart {
+		return latest
+	}
+	p.restartAt = max(p.restartAt, rx)
 	if rekey {
 		p.rekey, p.rekeyKey = true, key
 	}
+	return latest
 }
 
-// lastRestart returns when the latest report of a restart was received,
-// and takes the session key change it calls for: whether one is due, and
-// the session key in use when it was reported.
-func (p *procState) lastRestart() (at time.Time, rekey bool, key []byte) {
+// lastRestart returns the receive number of the latest report of a
+// restart, and takes the session key change it calls for: whether one is
+// due, and the session key in use when it was reported.
+func (p *procState) lastRestart() (at uint64, rekey bool, key []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	at, rekey, key = p.restartAt, p.rekey, p.rekeyKey
@@ -186,7 +200,7 @@ func unsContradicts(f *app.Fragment) bool {
 // While the handler's queue is full (maxNotices), an unsolicited response
 // is neither processed nor confirmed, as one lost on the line: the
 // outstation keeps its events and repeats it.
-func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, f *app.Fragment, data []byte) {
+func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, f *app.Fragment, data []byte, rx uint64) {
 	if c.opts.handler != nil && c.events.full() {
 		err := fmt.Errorf("%w: handler queue full (%d fragments), unsolicited response seq %d not taken", dnp3.ErrProtocol, maxNotices, f.Control.Seq)
 		c.log.Warn("unsolicited response dropped", "error", err)
@@ -214,17 +228,18 @@ func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, 
 		return
 	}
 	c.events.response(f, fragmentCost(f, data), true, false)
-	c.onIIN(ctx, f.IIN)
+	c.onIIN(ctx, f.IIN, rx)
 	if sameSeq && !repeat && c.opts.autoIntegrity {
 		c.log.Debug("new unsolicited response with the previous sequence number: integrity poll", "seq", f.Control.Seq)
-		c.enqueueIntegrity(ctx)
+		c.enqueueIntegrity(ctx, rx)
 	}
 }
 
-// enqueueIntegrity queues an integrity poll, skipped when one completes
-// before it runs.
-func (c *Client) enqueueIntegrity(ctx context.Context) {
-	queued := time.Now()
+// enqueueIntegrity queues the integrity poll that the fragment of receive
+// number rx (Client.rx) calls for, skipped when the response of one
+// completed since was received after that fragment.
+func (c *Client) enqueueIntegrity(ctx context.Context, rx uint64) {
+	queued := rx
 	c.enqueue(ctx, task{name: "integrity", run: func(ctx context.Context) error {
 		// An integrity poll that completed since, by the startup sequence,
 		// the restart procedure or the application, already did what this
@@ -309,10 +324,9 @@ func (c *Client) restartProcedure(ctx context.Context) error {
 		}
 	}
 	if cl := o.startup.EnableUnsolicited; len(cl) > 0 && !c.proc.enabledSince(detected) {
-		if err := c.procedureStep("restart", "enable unsolicited", c.EnableUnsolicited(ctx, cl...)); err != nil {
+		if err := c.procedureStep("restart", "enable unsolicited", c.enableUnsolicited(ctx, cl)); err != nil {
 			return err
 		}
-		c.proc.setEnabled()
 	}
 	return nil
 }
