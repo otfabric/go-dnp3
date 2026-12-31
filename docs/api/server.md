@@ -708,7 +708,7 @@ func (g *Group) Close() error
 
 Close stops the listeners and closes every server of the group, and with them the connections, at once: it takes no longer than the longest WithCloseTimeout of its servers. The listeners' Close runs on a goroutine of its own, which the first server's Close waits for and counts as its own, and the members' Close each on one, so that one that blocks holds neither the caller nor the rest. The goroutines of the group's accepted connections (their TLS handshakes, with the callbacks of the application's tls.Config) are waited for until the same deadline; one still running then is abandoned and counted (Group.Abandoned, Group.AbandonedRunning). Called from a member's Handler, decision hook or observations, Close closes each member as that member's Close does when called there.
 
-A Close called while another one is in progress returns once that one has returned (since v1.27.1); called from a member's Handler, decision hook or observations, it returns at once.
+A Close called while another one is in progress returns once that one has returned (since v1.27.1); called from a member's Handler, decision hook or observations, it returns at once. A Close called on a goroutine the application starts from such code, and that code waits for, waits until WithCloseTimeout, as Server.Close does.
 
 #### func (Group) LimitStats
 
@@ -1795,6 +1795,8 @@ Close stops the listeners, closes every connection, ends the TLS handshakes in p
 Called from a Handler method or a decision hook, Close does not wait for the goroutine it is called on: it waits until at most one goroutine of the server is left, and counts that one as abandoned (it is its caller's, or one it left because the caller is a Handler of another server). Called from the logger, metrics or WithSecurityEvents, it does not wait for the goroutine that calls them while one is in progress, nor (since v1.25.0, when WithSecurityEvents has a goroutine of its own) for a call in progress on the other of the two, and counts each as abandoned likewise.
 
 A Close called while another one is in progress, the Close of a [Group](#type-group) of the server's included, returns once that one has returned, so that the connections are closed by then (since v1.27.1); called from a Handler method, a decision hook, the logger, metrics or WithSecurityEvents, it returns at once.
+
+The library knows its own goroutines only: a goroutine the application starts from a Handler method or a decision hook, and that code then waits for, is not one of them. A Close called there, the first or one while another is in progress, waits for that code, which waits for it, until WithCloseTimeout: the code's goroutine is then abandoned and both return. Call Close from that code itself, or do not wait for the goroutine that calls it.
 
 #### func (Server) CloseConnections
 

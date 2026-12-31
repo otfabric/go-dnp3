@@ -232,6 +232,10 @@ func (a *acceptor) accept(log *logx.Logger, closed <-chan struct{}) (net.Conn, e
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), a.handshake)
 		stop := make(chan struct{})
+		// The watcher is not counted among the client's goroutines: its
+		// caller, the opener's Accept, is detached and abandoned at
+		// Close, and the watcher ends as soon as Close begins (closed)
+		// or the handshake ends (stop), whichever comes first.
 		go func() {
 			select {
 			case <-closed:

@@ -221,14 +221,16 @@ defines no coding for it.
   most 8 connections at once, one per source (an IPv4 address, or an IPv6
   /64 prefix), the last place kept for the outstation's address (the IP
   address given to `New`, or that of the last connection the client
-  dialled). Until the client has dialled once, or when the outstation
-  connects from another address, 7 sources with stalled decisions can
-  fill the places, and a connection beyond them is closed without a
-  decision. Over TLS each connection also completes its handshake in its
+  dialled). That place is kept only once the outstation's address is
+  known: until the client has dialled once when `New` was given a host
+  name, or when the outstation connects from another address, 7 sources
+  with stalled decisions can fill the places, and a connection beyond
+  them is closed without a decision. Over TLS each connection also completes its handshake in its
   place, within 10 s, before it is offered (since v1.27.1, also with
   `allow` nil): one whose handshake stalls holds that place, not the end
   point or the client's own dial. `client.Accept` over a TLS listener
-  takes one connection at a time: a connection whose handshake stalls
+  takes one connection at a time and completes its handshake before the
+  next: a connection that stays silent, or whose handshake stalls,
   delays the next by up to 10 s, then is closed.
 
 - **Dialers**: `client.WithDialer` covers the client's TCP and TLS
@@ -274,11 +276,14 @@ defines no coding for it.
   them. File blocks are read once the database is no longer locked (since
   v1.27.1): a slow `Read` of a `File` holds its own master's association only.
 - **Freezes and ASSIGN_CLASS have the budget of a READ** (since v1.27.1):
-  the points the headers of IMMED_FREEZE, FREEZE_CLEAR, FREEZE_AT_TIME
-  (the headers of all its schedules together) and ASSIGN_CLASS name are
-  counted, each header with the points it selects, against four times the
-  points of the database plus 1024. A request beyond it is answered with
-  IIN2.2 and nothing is frozen, scheduled or assigned. A freeze visits the
+  the points the headers of IMMED_FREEZE, FREEZE_CLEAR and ASSIGN_CLASS
+  name are counted, each header with the points it selects, against four
+  times the points of the database plus 1024. A FREEZE_AT_TIME is charged
+  per schedule, as each run freezes its own points, and its freezes at
+  once together; a cancellation is not charged. A request beyond it is
+  answered with IIN2.2 and nothing is frozen, scheduled or assigned. Up
+  to `WithMaxScheduledFreezesPerAssociation` schedules of an association
+  (2 by default) can each name that many points. A freeze visits the
   points its headers name, not every point of the type.
 - **Pattern controls count per point**: `server.WithMaxControls` counts
   every point a pattern control block (g12v2 with its g12v3 mask) operates.
@@ -379,7 +384,13 @@ defines no coding for it.
   that code then is abandoned: `Close` returns without it, `Abandoned`
   counts it, `AbandonedRunning` until it ends, and it ends when the code
   returns. `Close` called from such code does not wait for its own
-  goroutine, and counts it.
+  goroutine, and counts it. The library knows its own goroutines only: a
+  `Close` called on a goroutine that the application starts from such
+  code and that code then waits for, the first `Close` or one while
+  another is in progress, waits for that code, which waits for it, until
+  `WithCloseTimeout`; the code's goroutine is then abandoned and both
+  return. Call `Close` from that code itself, or do not wait for the
+  goroutine that calls it.
 - **Decision hooks are bounded**: `WithAuthorizer`, `SecureAuth.Classify`
   and the client's dual end point `allow` run on a goroutine of their own
   for at most `WithDecisionTimeout` (5 s by default, at most 1 min). A call

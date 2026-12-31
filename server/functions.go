@@ -478,7 +478,11 @@ func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 	}
 	now := s.clock.time()
 	added, touched := map[string]bool{}, map[string]bool{}
-	points := make([][]app.Header, 0, len(scheds))
+	// The freezes at once of the request run now, one after the other:
+	// they are charged together. A schedule runs on its own, each run
+	// freezing its points only: it is charged alone. A cancellation
+	// freezes nothing and is not charged.
+	var now0 [][]app.Header
 	for _, sc := range scheds {
 		if len(sc.points) == 0 {
 			return app.IINParameterError
@@ -486,19 +490,21 @@ func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 		if iin := freezeHeadersValid(sc.points, false); iin != 0 {
 			return iin
 		}
-		points = append(points, sc.points)
 		touched[freezeKey(sc.points)] = true
 		switch {
-		case sc.at.Time == app.MaxTimestamp, sc.at.Time == 0 && sc.at.Interval == 0:
+		case sc.at.Time == app.MaxTimestamp:
+		case sc.at.Time == 0 && sc.at.Interval == 0:
+			now0 = append(now0, sc.points)
 		case sc.at.Interval == 0 && !sc.at.Time.Time().After(now):
 			return app.IINParameterError // a time that has passed cannot be met
 		default:
+			if !s.freezesWithinBudget(sc.points) {
+				return app.IINParameterError
+			}
 			added[freezeKey(sc.points)] = true
 		}
 	}
-	// The points of all the schedules are charged against the request
-	// budget: each run of a schedule freezes them.
-	if !s.freezesWithinBudget(points...) {
+	if !s.freezesWithinBudget(now0...) {
 		return app.IINParameterError
 	}
 	// The count and the changes are made under one lock: two requests on

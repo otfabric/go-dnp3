@@ -871,25 +871,17 @@ func (a *association) handle(in inbound) {
 		return
 	}
 	aggressiveMode := err == nil && a.srv.opts.auth != nil && len(req.Headers) > 0 && req.Headers[0].GV == app.G120V3
-	var (
-		verified *app.Fragment // the request of an aggressive mode request verified in Wait for Reply
-		user     uint16
-	)
-	if aggressiveMode && a.pendingAuth != nil {
-		// In Wait for Reply an aggressive mode request is verified first:
-		// one that is discarded there and leaves the state Wait for Reply
-		// (IEEE 1815-2012 Table 7-8 rows 20, 22 and 23, columns E and F)
-		// is discarded like the other requests that come while a
-		// challenge waits (waitDiscards): it neither ends a selection nor
-		// abandons a response awaiting its confirmation.
-		if verified, user = a.aggressive(req, in); verified == nil && a.pendingAuth != nil {
-			return
-		}
-		if verified == nil {
-			// Row 21: the challenged request was discarded and the error
-			// sent; the state is Security Idle.
-			a.selection = nil
-			a.abandonSolicited()
+	var user uint16
+	if aggressiveMode {
+		// An aggressive mode request is verified first. One that Table 7-8
+		// discards (rows 20 to 23: aggressive mode disabled, or a request
+		// that does not authenticate), in Security Idle or in Wait for
+		// Reply, does not reach the application layer: like the requests
+		// discarded while a challenge waits (waitDiscards), it neither
+		// ends a selection (Table 4-9 applies to the next request
+		// processed) nor abandons a response awaiting its confirmation.
+		// Only a verified request (rows 17 to 19) does.
+		if req, user = a.aggressive(req, in); req == nil {
 			return
 		}
 	}
@@ -910,11 +902,6 @@ func (a *association) handle(in inbound) {
 		return
 	}
 	if aggressiveMode {
-		if verified != nil {
-			req = verified
-		} else if req, user = a.aggressive(req, in); req == nil {
-			return
-		}
 		in.auth = &authenticated{seq: req.Control.Seq, csq: a.csq, user: user}
 	} else if err == nil && a.critical(req.Function) {
 		if broadcast {

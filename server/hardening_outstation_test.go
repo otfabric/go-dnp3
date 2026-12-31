@@ -337,8 +337,7 @@ func freezeDB(t *testing.T, srv *Server, n uint32) {
 // TestHardeningFreezeBudget: the points a freeze request names are charged
 // against the budget of a READ, four complete reads of the database and
 // 1024; a request beyond it is refused with IIN2.2 (IEEE 1815-2012 4.5.11,
-// p. 85) before anything is frozen or scheduled. A FREEZE_AT_TIME is
-// charged with the points of all its schedules.
+// p. 85) before anything is frozen or scheduled.
 func TestHardeningFreezeBudget(t *testing.T) {
 	m := newMaster(t)
 	// 4+9+10 points: a budget of 4*23+1024 = 1116 points, 10 counters.
@@ -349,12 +348,6 @@ func TestHardeningFreezeBudget(t *testing.T) {
 		v, _ := db.Get(FrozenCounter, 1)
 		return v.(app.Counter).Value
 	}
-	schedules := func() int {
-		m.srv.mu.Lock()
-		defer m.srv.mu.Unlock()
-		return len(m.srv.freezes)
-	}
-
 	for _, fc := range []app.FunctionCode{app.FuncImmediateFreeze, app.FuncFreezeClear} {
 		m.send(req(1, fc, repeatHdr(all, 112)...)) // 1120 points
 		if f := m.recvFunc(app.FuncResponse); !f.IIN.Has(app.IINParameterError) {
@@ -372,23 +365,7 @@ func TestHardeningFreezeBudget(t *testing.T) {
 		t.Fatalf("IMMED_FREEZE within the budget: %v, frozen %d", f.IIN, frozen())
 	}
 
-	// Two schedules of 60 headers each: each alone fits, together they
-	// do not.
-	sched := func(seq uint8, n int) *app.Fragment {
-		at := app.Counted(app.G50V2, app.AbsoluteTime{Time: app.TimestampOf(time.Now().Add(time.Hour)), Interval: 1000})
-		hs := append([]app.Header{at}, repeatHdr(all, n)...)
-		hs = append(hs, at)
-		hs = append(hs, repeatHdr(app.IndexRange(app.G20V0, 0, 9), n)...)
-		return req(seq, app.FuncFreezeAtTime, hs...)
-	}
-	m.send(sched(3, 60))
-	if f := m.recvFunc(app.FuncResponse); !f.IIN.Has(app.IINParameterError) || schedules() != 0 {
-		t.Fatalf("FREEZE_AT_TIME of 1200 points: %v, %d schedules", f.IIN, schedules())
-	}
-	m.send(sched(4, 50))
-	if f := m.recvFunc(app.FuncResponse); f.IIN.Has(app.IINParameterError) || schedules() != 2 {
-		t.Fatalf("FREEZE_AT_TIME of 1000 points: %v, %d schedules", f.IIN, schedules())
-	}
+	// FREEZE_AT_TIME: TestHardeningFreezeCancelsAndSchedulesCharged.
 }
 
 // TestHardeningAssignClassBudget: the points an ASSIGN_CLASS names are

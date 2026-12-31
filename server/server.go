@@ -857,6 +857,14 @@ func (s *Server) CloseConnections() {
 // so that the connections are closed by then (since v1.27.1); called from
 // a Handler method, a decision hook, the logger, metrics or
 // WithSecurityEvents, it returns at once.
+//
+// The library knows its own goroutines only: a goroutine the application
+// starts from a Handler method or a decision hook, and that code then
+// waits for, is not one of them. A Close called there, the first or one
+// while another is in progress, waits for that code, which waits for it,
+// until WithCloseTimeout: the code's goroutine is then abandoned and both
+// return. Call Close from that code itself, or do not wait for the
+// goroutine that calls it.
 func (s *Server) Close() error {
 	return s.close(appframe.InServe(), appframe.InObserve())
 }

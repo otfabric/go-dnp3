@@ -796,10 +796,18 @@ func (a *association) checkAuthFailures() {
 		return
 	}
 	a.resetMax(secauth.StatAuthenticationFailures)
+	// In Wait for Reply the outstation returns to Security Idle (Table 7-8
+	// rows 11 and 12, columns E and F): the challenged request is
+	// discarded, and counted as such in row 12.
+	waiting := a.pendingAuth != nil
+	a.pendingAuth = nil
 	if a.stats[secauth.StatRekeysDueToAuthFailure] <= a.max[secauth.StatRekeysDueToAuthFailure] {
 		a.log.Warn("max authentication failures exceeded: session keys invalid", "failures", a.stats[secauth.StatAuthenticationFailures])
 		a.eachKeys(func(u *userEntry, k *sessionKeys) { a.invalidateKeys(u, k, app.KeyStatusAuthFail) })
 		a.count(secauth.StatRekeysDueToAuthFailure)
+		if waiting {
+			a.count(secauth.StatDiscardedMessages)
+		}
 		return
 	}
 	a.log.Error("max authentication failures exceeded again after max authentication rekeys: possible attack",
@@ -816,8 +824,58 @@ func (a *association) sendAuth(seq uint8, h app.Header) {
 	a.send(&app.Fragment{Control: app.SingleControl(seq), Function: app.FuncAuthResponse, IIN: a.iin(), Headers: []app.Header{h}})
 }
 
+// aggressiveCheck is the outcome of verifyAggressive.
+type aggressiveCheck struct {
+	am app.AuthAggressiveMode
+	// counted is the session keys the request was counted for
+	// (countMessage), nil when it was not counted.
+	counted *sessionKeys
+	ok      bool
+}
+
+// verifyAggressive verifies an aggressive mode request: its form, a valid
+// reply since the last key change (7.5.2.3.4, 7.5.3.3), the next CSQ
+// (7.5.2.3.3 d) and the MAC value over the last challenge and the request
+// (Table A-9). With count the request counts for the session key change
+// (countMessage).
+func (a *association) verifyAggressive(req *app.Fragment, in inbound, count bool) aggressiveCheck {
+	var v aggressiveCheck
+	hs := req.Headers
+	var mac app.AuthMAC
+	last := len(hs) - 1
+	ok := len(hs) >= 2 && len(hs[0].Objects) == 1 && hs[last].GV == app.G120V9 &&
+		hs[last].Qualifier == app.Qual2ByteSizeFreeFormat && len(hs[last].Objects) == 1
+	if ok {
+		v.am, ok = hs[0].Objects[0].Value.(app.AuthAggressiveMode)
+	}
+	if ok {
+		mac, ok = hs[last].Objects[0].Value.(app.AuthMAC)
+	}
+	var u *userEntry
+	var k *sessionKeys
+	var key []byte
+	if ok {
+		u, k = a.userKeys(v.am.User)
+	}
+	if count {
+		v.counted = a.countMessage(k)
+	}
+	if k != nil {
+		key = a.controlKey(u, k)
+	}
+	n := len(mac.MAC)
+	ok = ok && key != nil && v.am.CSQ == a.csq+1 && a.lastChallenge != nil && k.validReply &&
+		n > 0 && len(in.frag) > n && bytes.Equal(in.frag[len(in.frag)-n:], mac.MAC)
+	if ok {
+		want, err := secauth.MAC(a.srv.opts.auth.User.Algorithm(), key, secauth.AuthData(a.lastChallenge, in.frag[:len(in.frag)-n]))
+		ok = err == nil && secauth.Equal(want, mac.MAC)
+	}
+	v.ok = ok
+	return v
+}
+
 // aggressive handles a request in aggressive mode (IEEE 1815-2012 clause
-// 7.5.3.3, A.45.3 and A.45.9; Table 7-8 rows 17..22): a g120v3 object
+// 7.5.3.3, A.45.3 and A.45.9; Table 7-8 rows 17..23): a g120v3 object
 // first and a g120v9 MAC last, computed over the outstation's last
 // challenge and every octet of the request up to the MAC value (Table
 // A-9). It returns the request without those objects and the user it was
@@ -829,7 +887,21 @@ func (a *association) aggressive(req *app.Fragment, in inbound) (*app.Fragment, 
 	a.count(secauth.StatCriticalMessagesReceived)
 	waiting := a.pendingAuth != nil
 	if sa.NoAggressiveMode {
-		// Rows 20 and 21.
+		if waiting {
+			if v := a.verifyAggressive(req, in, false); !v.ok {
+				// Row 23, Wait for Reply: a request that does not
+				// authenticate is discarded, without an error, and the
+				// outstation goes on waiting for the reply.
+				a.log.Warn("aggressive mode request discarded: aggressive mode is disabled", "seq", req.Control.Seq)
+				a.count(secauth.StatUnexpectedMessages)
+				a.count(secauth.StatDiscardedMessages)
+				return nil, 0
+			}
+		}
+		// Rows 20 and 21, and row 23 in Security Idle: discarded, with an
+		// error while Error Messages Sent <= Max Error Messages Sent; in
+		// Wait for Reply (row 21) that also discards the challenged
+		// request.
 		a.log.Warn("aggressive mode request discarded: aggressive mode is disabled", "seq", req.Control.Seq)
 		a.count(secauth.StatUnexpectedMessages)
 		a.count(secauth.StatDiscardedMessages)
@@ -848,37 +920,9 @@ func (a *association) aggressive(req *app.Fragment, in inbound) (*app.Fragment, 
 		a.authError(req.Control.Seq, am.CSQ, am.User, app.AuthErrAggressiveModeNotSupported)
 		return nil, 0
 	}
-	var am app.AuthAggressiveMode
-	var mac app.AuthMAC
+	v := a.verifyAggressive(req, in, true)
+	am, counted, ok := v.am, v.counted, v.ok
 	last := len(hs) - 1
-	ok := len(hs) >= 2 && len(hs[0].Objects) == 1 && hs[last].GV == app.G120V9 &&
-		hs[last].Qualifier == app.Qual2ByteSizeFreeFormat && len(hs[last].Objects) == 1
-	if ok {
-		am, ok = hs[0].Objects[0].Value.(app.AuthAggressiveMode)
-	}
-	if ok {
-		mac, ok = hs[last].Objects[0].Value.(app.AuthMAC)
-	}
-	var u *userEntry
-	var k *sessionKeys
-	var key []byte
-	if ok {
-		u, k = a.userKeys(am.User)
-	}
-	counted := a.countMessage(k)
-	if k != nil {
-		key = a.controlKey(u, k)
-	}
-	// The request must follow a valid reply since the last key change
-	// (7.5.2.3.4, 7.5.3.3), take the next CSQ (7.5.2.3.3 d) and end with
-	// the MAC value.
-	n := len(mac.MAC)
-	ok = ok && key != nil && am.CSQ == a.csq+1 && a.lastChallenge != nil && k.validReply &&
-		n > 0 && len(in.frag) > n && bytes.Equal(in.frag[len(in.frag)-n:], mac.MAC)
-	if ok {
-		want, err := secauth.MAC(sa.User.Algorithm(), key, secauth.AuthData(a.lastChallenge, in.frag[:len(in.frag)-n]))
-		ok = err == nil && secauth.Equal(want, mac.MAC)
-	}
 	if !ok && broadcast && in.sess != a.sess {
 		// A broadcast that came on another session than the master's
 		// current one, e.g. its datagram socket while it is connected

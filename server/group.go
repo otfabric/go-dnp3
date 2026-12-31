@@ -375,7 +375,9 @@ func (g *Group) isClosed() bool {
 //
 // A Close called while another one is in progress returns once that one
 // has returned (since v1.27.1); called from a member's Handler, decision
-// hook or observations, it returns at once.
+// hook or observations, it returns at once. A Close called on a goroutine
+// the application starts from such code, and that code waits for, waits
+// until WithCloseTimeout, as Server.Close does.
 func (g *Group) Close() error {
 	serving, observing := appframe.InServe(), appframe.InObserve()
 	g.mu.Lock()

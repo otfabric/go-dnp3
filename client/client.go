@@ -597,6 +597,14 @@ func (c *Client) isClosed() bool {
 // has returned, so that the channel is closed by then (since v1.27.1);
 // called from the Handler, the state handler, the logger or metrics, it
 // returns at once.
+//
+// The library knows its own goroutines only: a goroutine the application
+// starts from the Handler or the state handler, and that code then waits
+// for, is not one of them. A Close called there, the first or one while
+// another is in progress, waits for the Handler, which waits for it,
+// until WithCloseTimeout: the Handler's goroutine is then abandoned and
+// both return. Call Close from the Handler itself, or do not wait for
+// the goroutine that calls it.
 func (c *Client) Close() error {
 	serving, observing := appframe.InServe(), appframe.InObserve()
 	c.mu.Lock()

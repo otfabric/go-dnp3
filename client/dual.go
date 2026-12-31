@@ -221,13 +221,16 @@ func (d *dualEndpoint) handshake(conn net.Conn, remote net.Addr) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	go func() {
+	// Close ends the handshake. The watcher counts among the client's
+	// goroutines, as its caller does (decide), and ends with the
+	// handshake at the latest.
+	d.c.wg.Go(func() {
 		select {
 		case <-d.c.closeCh:
 			cancel()
 		case <-ctx.Done():
 		}
-	}()
+	})
 	// The handshake runs the callbacks of the application's tls.Config:
 	// meanwhile this goroutine counts as inside the application's code,
 	// as during allow.
@@ -527,13 +530,15 @@ func (c *Client) takeIncoming() {
 	c.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 		defer cancel()
-		go func() {
+		// Close ends the dial; the watcher counts among the client's
+		// goroutines and ends with the dial at the latest.
+		c.wg.Go(func() {
 			select {
 			case <-c.closeCh:
 				cancel()
 			case <-ctx.Done():
 			}
-		}()
+		})
 		if err := c.establish(ctx); err != nil {
 			c.log.Warn("connection of the outstation failed", "error", err)
 		}
