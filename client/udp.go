@@ -182,7 +182,7 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 		detached.Start()
 		go func() {
 			defer detached.Done()
-			conn, err := a.accept(log, closed, p.gone)
+			conn, err := a.accept(log, closed)
 			// An attempt of a client that is closing may still take the
 			// connection; the client closes it then.
 			select {
@@ -217,10 +217,10 @@ func (a *acceptor) open(ctx context.Context) (io.ReadWriteCloser, net.Addr, erro
 
 // accept accepts the next connection on l whose TLS handshake, when it has
 // one (tls.NewListener), completes: within a.handshake, and until the
-// client is closed (closed) or no attempt takes the outcome (gone). A
-// connection whose handshake fails is closed and the next one accepted, so
-// that it never becomes the client's connection.
-func (a *acceptor) accept(log *logx.Logger, closed, gone <-chan struct{}) (net.Conn, error) {
+// client is closed (closed). A connection whose handshake fails is closed
+// and the next one accepted, so that it never becomes the client's
+// connection.
+func (a *acceptor) accept(log *logx.Logger, closed <-chan struct{}) (net.Conn, error) {
 	for {
 		conn, err := logx.Call(log, "net.Listener.Accept", a.l.Accept)
 		if err != nil {
@@ -236,8 +236,6 @@ func (a *acceptor) accept(log *logx.Logger, closed, gone <-chan struct{}) (net.C
 			select {
 			case <-closed:
 				cancel()
-			case <-gone:
-				cancel()
 			case <-stop:
 			}
 		}()
@@ -252,8 +250,6 @@ func (a *acceptor) accept(log *logx.Logger, closed, gone <-chan struct{}) (net.C
 		log.Warn("outstation connection refused: TLS handshake failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
 		select {
 		case <-closed:
-			return nil, dnp3.ErrClosed
-		case <-gone:
 			return nil, dnp3.ErrClosed
 		default:
 		}

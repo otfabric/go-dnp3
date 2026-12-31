@@ -3,6 +3,7 @@
 package client
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -74,4 +75,37 @@ func TestHardeningAcceptHandshakeFirst(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	readOne(t, c)
 	expectEOF(t, silent)
+}
+
+// TestHardeningAcceptCloseDuringHandshake: Close ends the TLS handshake of
+// a connection that Accept holds: the connection is closed at once, not
+// after the handshake timeout, and never becomes the client's.
+func TestHardeningAcceptCloseDuringHandshake(t *testing.T) {
+	cert := selfSigned(t)
+	l := listenTCP(t)
+	tl := tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	c, err := New("outstation", WithStream(Accept(tl)), WithAutoIntegrity(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	connected := make(chan error, 1)
+	go func() { connected <- c.Connect(ctx) }()
+	silent, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	time.Sleep(100 * time.Millisecond) // accepted, its handshake pending
+	start := time.Now()
+	_ = c.Close()
+	expectEOF(t, silent)
+	if d := time.Since(start); d >= handshakeTimeout {
+		t.Fatalf("connection closed after %v", d)
+	}
+	cancel() // Close does not end a Connect waiting in the opener
+	if err := <-connected; err == nil {
+		t.Fatal("Connect succeeded over a connection without a TLS handshake")
+	}
 }
