@@ -110,3 +110,31 @@ func TestIINOrderedByReception(t *testing.T) {
 		})
 	}
 }
+
+// TestIINReportOlderFragment: the indications of a fragment received
+// before the latest one reported do not replace them: neither IIN1.7 nor
+// NEED_TIME of the later fragment is undone by the earlier one.
+func TestIINReportOlderFragment(t *testing.T) {
+	c, err := New("127.0.0.1", WithAutoIntegrity(false), WithTimeSync(TimeSyncNone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	older, newer := c.rx.Add(1), c.rx.Add(1)
+	ctx := t.Context()
+	c.onIIN(ctx, app.IINDeviceRestart|app.IINNeedTime, newer)
+	c.onIIN(ctx, 0, older)
+	if !c.needTime.Load() {
+		t.Error("NEED_TIME of the later fragment undone by the earlier one")
+	}
+	if restart, _, _ := c.proc.restartToClear(); !restart {
+		t.Error("IIN1.7 of the later fragment undone by the earlier one")
+	}
+	c.onIIN(ctx, 0, c.rx.Add(1))
+	if c.needTime.Load() {
+		t.Error("NEED_TIME kept after a later fragment without it")
+	}
+	if restart, _, _ := c.proc.restartToClear(); restart {
+		t.Error("IIN1.7 kept after a later fragment without it")
+	}
+}
