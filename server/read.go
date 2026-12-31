@@ -124,10 +124,53 @@ func (q *selectorQueue) take(e *bufEvent) *eventSelector {
 type readPlan struct {
 	items []item
 	iin   app.IIN
+	// files are the headers of file blocks, read once the database lock
+	// is released (readFiles): the application's File.Read does not run
+	// with the database locked.
+	files []fileRead
 }
 
-// planRead builds the response to a READ. The caller holds the database
-// lock for reading.
+// fileRead is a header of file blocks of a READ, whose blocks go into
+// the items at position at.
+type fileRead struct {
+	h  *app.Header
+	at int
+}
+
+// readFiles reads the file blocks the plan holds places for, in the
+// order of the request's headers. The caller does not hold the database
+// lock.
+func (a *association) readFiles(p *readPlan) {
+	if len(p.files) == 0 {
+		return
+	}
+	items := make([]item, 0, len(p.items)+len(p.files))
+	prev := 0
+	for _, fr := range p.files {
+		items = append(items, p.items[prev:fr.at]...)
+		var blocks readPlan
+		a.readFile(fr.h, &blocks)
+		items = append(items, blocks.items...)
+		p.iin |= blocks.iin
+		prev = fr.at
+	}
+	p.items, p.files = append(items, p.items[prev:]...), nil
+}
+
+// fileBlocks returns the objects of a header of file blocks that are
+// blocks: readFile answers each with one object, a block or a status.
+func fileBlocks(h *app.Header) int {
+	n := 0
+	for _, o := range h.Objects {
+		if _, ok := o.Value.(app.FileTransport); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// planRead builds the response to a READ, but for the file blocks it
+// names (readFiles). The caller holds the database lock for reading.
 func (a *association) planRead(req *app.Fragment) readPlan {
 	var p readPlan
 	var sels []*eventSelector
@@ -143,7 +186,7 @@ func (a *association) planRead(req *app.Fragment) readPlan {
 	// bits) are charged with the objects they produce. Event headers are
 	// not: each buffered event is reported at most once per response, so
 	// the event buffer limits bound them.
-	budget := 4*db.size() + 1024
+	budget := db.requestBudget()
 	spend := func(n int) bool {
 		budget -= n
 		if budget < 0 {
@@ -220,16 +263,26 @@ func (a *association) planRead(req *app.Fragment) readPlan {
 			if !ok {
 				// A READ of file blocks reads the file: it is charged with
 				// one object per block before, as a block read and then
-				// dropped could not be sent again. Other headers have no
-				// effect beyond the plan and are charged after with the
-				// objects they produced; once the budget is spent they are
-				// not planned at all.
-				if (h.GV == app.G70V5 && a.srv.opts.files != nil && budget < len(h.Objects)) || (g == 0 && budget < 0) {
+				// dropped could not be sent again, and read once the
+				// database lock is released. Other headers have no effect
+				// beyond the plan and are charged after with the objects
+				// they produced; once the budget is spent they are not
+				// planned at all.
+				if h.GV == app.G70V5 && a.srv.opts.files != nil {
+					if budget < len(h.Objects) {
+						p.iin |= app.IINParameterError
+						continue
+					}
+					budget -= fileBlocks(h)
+					p.files = append(p.files, fileRead{h: h, at: len(p.items)})
+					continue
+				}
+				if g == 0 && budget < 0 {
 					p.iin |= app.IINParameterError
 					continue
 				}
 				before := len(p.items)
-				if a.srv.readOther(a, h, &p) {
+				if a.srv.readOther(h, &p) {
 					if !spend(objectCount(p.items[before:])) {
 						clear(p.items[before:])
 						p.items = p.items[:before]

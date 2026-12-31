@@ -15,6 +15,7 @@ of a device profile, and how it has been verified.
 - [Secure Authentication](#secure-authentication)
 - [Subset levels](#subset-levels)
 - [Deviations and choices](#deviations-and-choices)
+- [Evidence](#evidence)
 - [Verification status](#verification-status)
 - [Frozen counter events](#frozen-counter-events)
 - [Interop coverage](#interop-coverage)
@@ -67,7 +68,7 @@ of a device profile, and how it has been verified.
 | Item | Master | Outstation |
 |------|--------|------------|
 | Requests of one fragment | ✅ | ✅ |
-| Responses of several fragments with confirmation | ✅ receives, confirms each fragment that asks for it (CON) once it has parsed the whole fragment: one whose parse stopped early is dropped unconfirmed, so that the outstation keeps its events; `WithSolicitedConfirm(false)` confirms none, for tests and diagnostics only (such a response stalls after its first fragment); a repeat of the last fragment is confirmed again; any other unexpected fragment abandons the response (Table 6-2) | ✅ sends, waits for each confirmation |
+| Responses of several fragments with confirmation | ✅ receives, confirms each fragment that asks for it (CON) once it has parsed the whole fragment: one whose parse stopped early is dropped unconfirmed, so that the outstation keeps its events; `WithSolicitedConfirm(false)` confirms none, for tests and diagnostics only (such a response stalls after its first fragment); a repeat of the last fragment is confirmed again and restarts the fragment timer, at most 3 times (4.3 Rule 17: outstations do not retry solicited responses); any other unexpected fragment abandons the response (Table 6-2); the IIN2 error bits of every fragment reject the request | ✅ sends, waits for each confirmation |
 | Application confirmation of events | ✅ | ✅ events removed on confirmation, reported again otherwise |
 | Unsolicited responses, UNS confirmation | ✅ confirms those that ask for it and parsed whole, at once and before the next request; a repeat (same SEQ and octets after the IIN) is confirmed again, not processed, unless it reports a restart; same SEQ with new content is processed and followed by an integrity poll (4.6.6 Rule 7); a fragment whose UNS bit contradicts its function code is ignored; `WithUnsolicitedConfirm(false)` confirms none, for tests and diagnostics only | ✅ |
 | Sequence numbers: solicited and unsolicited spaces | ✅ | ✅ |
@@ -161,7 +162,7 @@ flags as ONLINE (11.6.5).
 | Event reporting in time order across types | ✅ | ✅ per-master buffers, limits per type, oldest discarded with overflow |
 | Event deadbands | ✅ writes and reads g34 | ✅ per point (`PointConfig.Deadband`) for analog and counter points; analog input deadbands written and read by the master (g34) |
 | Unsolicited: null response at connection, enable/disable per class, hold time and count, retries, retry delay | ✅ ENABLE_UNSOLICITED again after an outstation restart (5.1.1.1.2 Rule 2) | ✅ classes survive connections; the null response is retried until confirmed; DISABLE_UNSOLICITED ends a pending series; a READ received while a confirmation is awaited is answered after it (4.6.6 Rule 16) |
-| Select-before-operate: same objects, next sequence number, select timeout | ✅ OPERATE only after an echo equal to the request octet for octet (4.4.4.3 Rule 8), next sequence number, not retried | ✅ NO_SELECT, or TIMEOUT once the select timeout has passed; any other request, or a failed SELECT, ends the selection; a SELECT with the sequence number of the selection and other objects is discarded; NOT_SUPPORTED with IIN2.2; NON_PARTICIPATING (126) in a request echoed (Table 11-7 note a); FORMAT_ERROR for another request status (TB2014-002); NOT_SUPPORTED for a CROB with the queue bit (A.8.1.2.2) |
+| Select-before-operate: same objects, next sequence number, select timeout | ✅ OPERATE only after an echo equal to the request octet for octet, with no status other than 0 and none of IIN2.0, 2.1, 2.2 and 2.4 in any fragment (4.4.4.3 Rule 8), next sequence number, not retried | ✅ NO_SELECT, or TIMEOUT once the select timeout has passed; any other request, or a failed SELECT, ends the selection; a SELECT with the sequence number of the selection and other objects is discarded; NOT_SUPPORTED with IIN2.2; NON_PARTICIPATING (126) in a request echoed (Table 11-7 note a); FORMAT_ERROR for another request status (TB2014-002); NOT_SUPPORTED for a CROB with the queue bit (A.8.1.2.2) |
 | Direct operate, no-ack, pattern control | ✅ | ✅ |
 | Time synchronization, LAN and non-LAN procedures | ✅ automatic on NEED_TIME by default: LAN over TCP/TLS/UDP, non-LAN over other streams, non-LAN when the outstation refuses LAN; or clears IIN1.4 (`TimeSyncClearNeedTime`); always UNCONFIRMED_USER_DATA (10.3.4.1) | ✅ NEED_TIME at start and after an interval, of the device clock: a time written by one master clears it for all; a master may clear it with WRITE g80v1 index 4 |
 | Restart, delay announced | ✅ | ✅ |
@@ -306,6 +307,48 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
   events defined at the device's subset level. go-dnp3 declares no
   subset level.
 
+## Evidence
+
+Four kinds of evidence stand behind the statements of this document. They
+are kept apart, and none of them is a certification:
+
+| Kind | What it is | Where |
+|------|------------|-------|
+| Internal tests | go-dnp3's own master against its own outstation, scripted peers, known vectors, fuzzing, chaos | `make test`, `make e2e`, `make fuzz` ([TESTING.md](TESTING.md)) |
+| dnp3c conformance | The DNP Users Group's IED certification procedures, as dnp3c 0.3.0 implements them, against the [test outstation](internal/cmd/conformance); outstation role only. Not a certification | `make conformance` |
+| Independent interop | go-dnp3 against implementations it shares no code with, both roles where the peer has them | `make interop`, [Interop coverage](#interop-coverage) |
+| Recorded captures | Traffic of other software, decoded, encoded back and replayed; no identified hardware | [testdata/captures](testdata/captures/README.md) |
+
+How far the independent interop goes differs by feature:
+
+- **Independent engines per role** (recorded in dnp3-interop v0.13.4,
+  `docs/COMPATIBILITY.md`, *Independent engines*, and the `engines` of
+  each reference in its `versions.yaml`): five as master (opendnp3, DSC
+  go-dnp3, cB-Sigma dnp3, dnp3py, nfm-dnp3) and four as outstation (the
+  same without nfm-dnp3, which has no outstation). dnp3py and nfm-dnp3 are
+  separate code bases, by different authors, that have only tables of the
+  standard in common; dnp3-interop checked this by reading the source
+  distributions of the pinned versions. That is not evidence that either
+  is correct.
+- **Secure Authentication v5 and file transfer** rest on two independent
+  implementations only, DSC go-dnp3 and cB-Sigma dnp3, both written in Go.
+  opendnp3, dnp3py and nfm-dnp3 implement neither ([Interop
+  coverage](#interop-coverage)).
+- **No independent implementation** has exchanged these with go-dnp3:
+  - SAv5 aggressive mode. cB-Sigma dnp3's image declares it (dnp3-interop
+    contract 1.6) and DSC go-dnp3 does not implement it; go-dnp3's interop
+    suite does not exercise it yet. Evidence: internal tests only.
+  - SAv5 user roles as seen by a master: no reference outstation exposes
+    roles through the container contract. go-dnp3's outstation is checked
+    against DSC go-dnp3's and cB-Sigma dnp3's masters acting for one user
+    each; which request a role permits is compared with the role table in
+    go-dnp3's own tests only
+    ([LIMITATIONS.md](LIMITATIONS.md#secure-authentication-user-roles)).
+  - Reading deadbands back (READ of g34): no reference in the pinned
+    dnp3-interop release serves or reads g34; the write is verified with
+    peers, the read back only in go-dnp3's own tests
+    (`server/commandevents_test.go`).
+
 ## Verification status
 
 | Level | Status |
@@ -319,8 +362,8 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 | DNP Users Group IED certification procedures (dnp3c 0.3.0): 3.1 rev 1 at subset levels 2 and 3, 2.7 at level 2 | ✅ `make conformance`, against the [test outstation](internal/cmd/conformance) with dnp3-interop's dnp3c runner; not a certification |
 | Master against outstation, every function | ✅ |
 | Concurrency, many masters, reconnects, cancellation, `-race` | ✅ |
-| As master against opendnp3 3.1.2, DSC go-dnp3 v0.9.1, dnp3py 0.6.0 and cB-Sigma dnp3 v0.3.2 outstations | ✅ `make interop`, dnp3-interop v0.13.2 |
-| As outstation against the same masters and nfm-dnp3 1.0.1 | ✅ `make interop`, dnp3-interop v0.13.2; nfm-dnp3 with the exceptions under [Interop coverage](#interop-coverage) |
+| As master against opendnp3 3.1.2, DSC go-dnp3 v0.11.0, dnp3py 0.6.0 and cB-Sigma dnp3 v0.3.2 outstations | ✅ `make interop`, dnp3-interop v0.13.4 |
+| As outstation against the same masters and nfm-dnp3 1.0.1 | ✅ `make interop`, dnp3-interop v0.13.4; nfm-dnp3 with the exceptions under [Interop coverage](#interop-coverage) |
 | TLS with mutual authentication, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3, including a refused certificate of another CA |
 | UDP, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3; the master against opendnp3's outstation from a container on its network, as that outstation answers one fixed peer |
 | Serial, both roles | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3 over a pseudo-terminal bridged to TCP |
@@ -332,7 +375,7 @@ request row of Tables 14-2 to 14-4 is answered without an error IIN:
 | Requests without a response | ✅ DIRECT OPERATE NO ACK and FREEZE AND CLEAR NO ACK as master against opendnp3 and DSC go-dnp3; as outstation from DSC go-dnp3's and dnp3py's masters |
 | Dual end point, both roles, TCP and TLS | ✅ against opendnp3, DSC go-dnp3 and cB-Sigma dnp3 |
 | Frozen analog inputs, command events, time and interval | ✅ as master against DSC go-dnp3's outstation; as outstation against the masters that decode them (opendnp3, DSC go-dnp3) |
-| Aggressive mode | ✅ between go-dnp3's own ends; no reference in dnp3-interop has it |
+| Aggressive mode | ✅ between go-dnp3's own ends only; not in `make interop` (see [Evidence](#evidence)) |
 | Recorded traffic of other software (182 captures: ITI ICS-Security-Tools, 140 conformance runs against the opendnp3 3.0 outstation, Zeek traces, the igbe attack data set; classes C and D, no identified hardware) | ✅ decoded and encoded back octet for octet, against Wireshark and the conformance runner's log; master and outstation replayed against the recorded peers ([testdata/captures](testdata/captures/README.md)); not a statement about any device |
 
 ## Frozen counter events
@@ -358,7 +401,7 @@ the reference does not have or its dnp3-interop adapter does not expose
 (its capability document says which): the suite covers everything the
 images offer.
 
-| Feature | opendnp3 3.1.2 | DSC go-dnp3 v0.9.1 | dnp3py 0.6.0 | cB-Sigma dnp3 v0.3.2 | nfm-dnp3 1.0.1 |
+| Feature | opendnp3 3.1.2 | DSC go-dnp3 v0.11.0 | dnp3py 0.6.0 | cB-Sigma dnp3 v0.3.2 | nfm-dnp3 1.0.1 |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Integrity poll: values and flags of every point type of the baseline fixture | M O | M O | O | M O |  |
 | Reads of ranges and variations | M O | M O | O | M O | O |
@@ -399,13 +442,21 @@ images offer.
 | The dnp3py fixture (integrity poll, a control and its target) | M | M | M | M |  |
 
 Known bugs of a reference that the fixture shows (dnp3-interop's
-`tests/known-bugs.tsv`) are logged, not failed: DSC go-dnp3 v0.9.1 leaves a
-counter without a frozen counter uncleared by FREEZE AND CLEAR; the
-outstation of DSC go-dnp3 v0.9.1 answers GET_FILE_INFO with the last path
-element of the file, where IEEE 1815-2012 4.4.18 (p. 75) has the answer
-carry the requested name, which go-dnp3's master checks and its outstation
-sends to every master. cB-Sigma dnp3 v0.3.2 answers with the requested name
-again (cB-Sigma/dnp3#10). One more
+`tests/known-bugs.tsv`) are waivers in `interop/harness.go` (`knownBugs`),
+each for one reference, one role and one upstream version, with the
+upstream issue or commit. A waiver applies only at the upstream version
+that the image's capability document reports: there the deviation is
+recorded as a known difference (`expectKnownBug`, or `knownDifference` for
+a scenario the bug breaks as a whole), and a waiver whose deviation no
+longer shows fails the test as stale. At any other version the behaviour is
+checked as for every reference. The waivers and whether they reproduced are
+in the results (interop-result-v1). DSC go-dnp3 v0.11.0 fixed the two bugs
+waived for v0.9.1, FREEZE AND CLEAR of a counter without a frozen counter
+(dscsystems/go-dnp3#12) and the name in the GET_FILE_INFO answer
+(dscsystems/go-dnp3#24, IEEE 1815-2012 4.4.18, p. 75): both waivers failed
+as stale against it and were removed, so go-dnp3's master checks both
+against it. cB-Sigma dnp3 v0.3.2 answers GET_FILE_INFO with the requested
+name (cB-Sigma/dnp3#10). One more
 known bug touches the contract 1.3 tests, which avoid it: DSC go-dnp3
 refuses FREEZE AT TIME with time 0 (the tests use a time to come). Four
 findings about the references that the suite works with: opendnp3's UDP
@@ -426,14 +477,22 @@ takes only a response without objects, so the operation reports a bad
 response although go-dnp3 executed the function; `TestServerManagement`
 checks both. The other masters accept the answer.
 
-nfm-dnp3 1.0.1 is a master only. go-dnp3's outstation serves it the
-baseline without unsolicited responses, since it sends the application
-confirm as CONFIRMED_USER_DATA and cannot confirm the null unsolicited
-response. Three of its defects, reported upstream and failing it against
-every outstation in dnp3-interop, skip the tests they break, with the
-record: integrity polls and all-objects reads (no decoder for g3v2 and g110,
-fxodell/dnp3py#10), controls (CROB codes swapped and a 1-octet 0x28 count,
-#7 and #5), and event polls (the 0x28 count, #5).
+nfm-dnp3 1.0.1 is a master only. Its waivers in `interop/harness.go` are
+for 1.0.1, reported upstream, and fail it against every outstation in
+dnp3-interop:
+
+- `nfmdnp3-confirm-link-service`: it sends the application confirm as
+  CONFIRMED_USER_DATA without a link reset, so it cannot confirm the null
+  unsolicited response of the baseline (fxodell/dnp3py commit a89228a).
+  go-dnp3's outstation serves it the baseline without unsolicited
+  responses; `TestServerUnsolicited` serves it the baseline as it is, a
+  known difference while the bug shows and a stale waiver once it does
+  not.
+- `nfmdnp3-static-objects`: integrity polls and all-objects reads (no
+  decoder for g3v2 and g110, fxodell/dnp3py#10).
+- `nfmdnp3-controls`: controls (CROB codes swapped and a 1-octet 0x28
+  count, #7 and #5).
+- `nfmdnp3-prefixed-events`: event polls (the 0x28 count, #5).
 
 cB-Sigma dnp3 (v0.3.0 to v0.3.2) answers AUTHENTICATE_FILE
 with an empty user name and password at offset 0. Since v1.7.0 go-dnp3's master accepts empty g70v2

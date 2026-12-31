@@ -55,14 +55,14 @@ permissions:
 env:
   # This job has Docker: a missing Docker fails the suite, it does not skip it.
   DNP3_REQUIRE_INTEROP: "1"
-  # otfabric/dnp3-interop v0.13.2: opendnp3 3.1.2, DSC go-dnp3 v0.9.1,
+  # otfabric/dnp3-interop v0.13.4: opendnp3 3.1.2, DSC go-dnp3 v0.11.0,
   # dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1.
   # Keep in step with the Makefile and interop/harness.go.
-  DNP3_INTEROP_OPENDNP3_IMAGE: ${{ inputs.opendnp3_image || 'ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:f0536a43e5ea167ceacd19316bc3c986712399ee817aca296122b7b79b88b022' }}
-  DNP3_INTEROP_DSCSYSTEMS_IMAGE: ${{ inputs.dscsystems_image || 'ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:f9ea8ac1b1a590c3ccd471d7b4750fce538b68f81159060ba3cfbbdf645cb657' }}
-  DNP3_INTEROP_DNP3PY_IMAGE: ${{ inputs.dnp3py_image || 'ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:bd82b83a69945b094905bfa0fc7c0452dc9ac026aa91727f4c7281397fafe8d5' }}
-  DNP3_INTEROP_CBSIGMA_IMAGE: ${{ inputs.cbsigma_image || 'ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:d0be72403bdbde44ba52e201801cfe70817b1dfe864aacc7c3cd89ed93eea4e8' }}
-  DNP3_INTEROP_NFMDNP3_IMAGE: ${{ inputs.nfmdnp3_image || 'ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a1bf7d69301c01b20f12419e2933c83742d8515dcc4c8c13a4d5ae285e0b2f29' }}
+  DNP3_INTEROP_OPENDNP3_IMAGE: ${{ inputs.opendnp3_image || 'ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:dc17840ee7aeb7cd621ee1b7aa217cd54e549c75b57e7b41b3e91d5317109bf8' }}
+  DNP3_INTEROP_DSCSYSTEMS_IMAGE: ${{ inputs.dscsystems_image || 'ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:a27e4b9aef18c98968ccebeae49db88ced52030332ed44ad70428e7c4be37e5f' }}
+  DNP3_INTEROP_DNP3PY_IMAGE: ${{ inputs.dnp3py_image || 'ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:6b4aab801cb7fbb2a5a2fc7c73b43070137c552f03ac351264399f50b6cf6726' }}
+  DNP3_INTEROP_CBSIGMA_IMAGE: ${{ inputs.cbsigma_image || 'ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:315082d7e8e6d5431b0fa69f466e0a515d33aa7ddfb586a6516995418525f3d2' }}
+  DNP3_INTEROP_NFMDNP3_IMAGE: ${{ inputs.nfmdnp3_image || 'ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:0cfb9058742f807286c1168bdc7b5e77467f3aaaef5fa48661524b3aab2f636e' }}
 
 jobs:
   interop:
@@ -86,5 +86,55 @@ jobs:
           docker pull "$DNP3_INTEROP_CBSIGMA_IMAGE"
           docker pull "$DNP3_INTEROP_NFMDNP3_IMAGE"
 
+      # The suite writes its results as interop-result-v1
+      # (otfabric/engineering templates/interop): one result per scenario
+      # and reference, with the waivers it applied.
       - name: Interop tests
+        env:
+          DNP3_INTEROP_RESULTS: ${{ runner.temp }}/interop-results.json
         run: make test-interop
+
+      - name: Results summary
+        if: ${{ !cancelled() }}
+        env:
+          RESULTS: ${{ runner.temp }}/interop-results.json
+        run: |
+          python3 -I - "$RESULTS" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, sys
+          path = sys.argv[1]
+          print("## Interop results (interop-result-v1)\n")
+          if not os.path.exists(path):
+              print("No results were written: the suite did not run to its end.")
+              sys.exit(0)
+          doc = json.load(open(path))
+          outcomes = ["pass", "fail", "unsupported", "not-tested", "known-difference", "infra-error"]
+          cell = lambda s: str(s).replace("|", "\\|").replace("\n", " ")[:300]
+          print(f"dnp3-interop {doc.get('interopVersion', '?')}, go-dnp3 {doc['gitSha'][:12]}\n")
+          print("| Reference | " + " | ".join(outcomes) + " |")
+          print("|---|" + "---:|" * len(outcomes))
+          peers = {}
+          for r in doc["results"]:
+              peer = next((v for v in r["roles"].values() if v != "go-dnp3"), "go-dnp3")
+              peers.setdefault(peer, dict.fromkeys(outcomes, 0))[r["outcome"]] += 1
+          for peer, n in sorted(peers.items()):
+              print(f"| {peer} | " + " | ".join(str(n[o]) for o in outcomes) + " |")
+          print("| **all** | " + " | ".join(f"**{doc['summary'][o]}**" for o in outcomes) + " |\n")
+          if doc.get("waivers"):
+              print("| Waiver | Scope | Reproduced | Evidence |\n|---|---|---|---|")
+              for w in doc["waivers"]:
+                  print(f"| {w['id']} | {w.get('scope', '')} | {'yes' if w['reproduced'] else '**no: stale**'} | {w['evidence']} |")
+              print()
+          shown = [r for r in doc["results"] if r["outcome"] in ("fail", "infra-error", "known-difference")]
+          if shown:
+              print("| Scenario | Outcome | Reason |\n|---|---|---|")
+              for r in shown:
+                  print(f"| `{r['id']}` | {r['outcome']} | {cell(r.get('reason', ''))} |")
+          EOF
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: interop-results
+          path: ${{ runner.temp }}/interop-results.json
+          if-no-files-found: warn

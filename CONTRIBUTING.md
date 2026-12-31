@@ -50,8 +50,9 @@ make upstream-watch
 # Run the interop tests against the dnp3-interop reference images (needs Docker)
 make interop
 
-# Against the latest published go-dnp3 (the Self-interop workflow, run by hand)
-DNP3_INTEROP_ADAPTERS=otfabric DNP3_INTEROP_OTFABRIC_IMAGE=ghcr.io/otfabric/dnp3-interop-otfabric:latest make interop
+# Against a published go-dnp3 release (the Self-interop workflow, run by hand
+# with the image input vX.Y.Z or @sha256:...; latest is refused)
+DNP3_INTEROP_ADAPTERS=otfabric DNP3_INTEROP_OTFABRIC_IMAGE=ghcr.io/otfabric/dnp3-interop-otfabric:v1.27.0 make interop
 
 # Run the IED certification procedures (dnp3c) against the conformance outstation (needs Docker)
 make conformance
@@ -107,8 +108,12 @@ The interop tests consume the images of
 [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop). This
 repository holds no reference code. A reference that deviates from the
 fixture's behaviour is recorded in dnp3-interop's `tests/known-bugs.tsv`
-and mirrored in `interop/harness.go`'s `knownBugs`, so that the test checks
-the behaviour and logs the deviation.
+and mirrored in `interop/harness.go`'s `knownBugs`: a waiver for one
+reference, role and upstream version, with the upstream issue or commit. At
+that version the test records the deviation as a known difference
+(`expectKnownBug`, `knownDifference`) and fails when it no longer shows (a
+stale waiver: remove it); at any other version the behaviour is checked as
+for every reference.
 
 The conformance run ([internal/cmd/conformance](internal/cmd/conformance)) uses dnp3-interop's dnp3c runner, whose
 image `make conformance-image` builds from dnp3-interop's source at

@@ -210,8 +210,14 @@ func TestSpec13_2_3_1_3_DualEndPoints(t *testing.T) {
 	}
 	cl := &countingListener{Listener: raw}
 	cx := ctx(t)
+	var connects atomic.Int32 // connections the client has taken, its own and the outstation's
 	c, err := client.New(ls.Addr().String(), client.WithDualEndpoint(cl, nil), client.WithAutoIntegrity(false),
-		client.WithReconnect(client.Reconnect{MinDelay: 10 * time.Millisecond, MaxDelay: 50 * time.Millisecond}))
+		client.WithReconnect(client.Reconnect{MinDelay: 10 * time.Millisecond, MaxDelay: 50 * time.Millisecond}),
+		client.WithStateHandler(func(s dnp3.State, _ error) {
+			if s == dnp3.StateConnected {
+				connects.Add(1)
+			}
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +251,17 @@ func TestSpec13_2_3_1_3_DualEndPoints(t *testing.T) {
 	read()
 
 	// The master's way in closes: the outstation's connection is used.
+	// The client may still report its own connection as connected after it
+	// was closed, until it notices; wait until it has taken another one.
+	if err := c.Sync(cx); err != nil {
+		t.Fatal(err)
+	}
+	before := connects.Load()
 	_ = ls.Close()
 	srv.CloseConnections()
-	until(t, "the outstation's connection", func() bool { return cl.n.Load() > 0 && c.State() == dnp3.StateConnected })
+	until(t, "the outstation's connection", func() bool {
+		return cl.n.Load() > 0 && connects.Load() > before && c.State() == dnp3.StateConnected
+	})
 	read()
 	met.mu.Lock()
 	top := met.top

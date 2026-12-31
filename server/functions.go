@@ -158,6 +158,7 @@ func (a *association) read(req *app.Fragment) *response {
 		defer db.mu.RUnlock()
 		return a.planRead(req)
 	}()
+	a.readFiles(&p)
 	plans, dropped := pack(p.items, a.srv.opts.maxTxFragment)
 	if dropped > 0 {
 		a.log.Warn("objects too large for a fragment left out", "count", dropped)
@@ -305,8 +306,48 @@ func (a *association) freeze(req *app.Fragment) *response {
 	if iin := freezeHeadersValid(req.Headers, clearAfter); iin != 0 {
 		return &response{iin: iin}
 	}
+	if !a.srv.freezesWithinBudget(req.Headers) {
+		return &response{iin: app.IINParameterError}
+	}
 	a.srv.freezeNow(req.Headers, clearAfter)
 	return &response{}
+}
+
+// requestBudget is how many points one request may name: four complete
+// reads of the database and 1024, the budget of a READ (planRead). A
+// request naming more, e.g. by repeating headers that name every point,
+// is refused with IIN2.2 (IEEE 1815-2012 4.5.11, p. 85) instead of holding
+// the database for its whole length. The caller holds db.mu.
+func (db *Database) requestBudget() int { return 4*db.size() + 1024 }
+
+// freezesWithinBudget reports whether the points the freeze headers name,
+// counted once per header, are within the request budget. The caller has
+// checked the headers (freezeHeadersValid).
+func (s *Server) freezesWithinBudget(hs ...[]app.Header) bool {
+	db := s.db
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	budget := db.requestBudget()
+	for _, h := range hs {
+		for i := range h {
+			src, _ := freezeTypes(&h[i])
+			sel, _ := selectorOf(&h[i])
+			if budget -= db.countSelected(src, sel); budget < 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// freezeTypes returns the type a freeze header names and the type its
+// points are frozen into: counters into frozen counters, analog inputs
+// into frozen analog inputs.
+func freezeTypes(h *app.Header) (src, dst PointType) {
+	if h.GV.Group() == 30 {
+		return AnalogInput, FrozenAnalogInput
+	}
+	return Counter, FrozenCounter
 }
 
 // freezeHeadersValid checks the headers of a freeze: counters (group 20)
@@ -343,15 +384,11 @@ func (s *Server) freezeNow(hs []app.Header, clear bool) {
 	db.update(func(b *Batch) {
 		for i := range hs {
 			h := &hs[i]
-			src, dst := Counter, FrozenCounter
-			if h.GV.Group() == 30 {
-				src, dst = AnalogInput, FrozenAnalogInput
-			}
+			src, dst := freezeTypes(h)
 			sel, _ := selectorOf(h)
-			for _, idx := range db.indexes(src) {
-				if !sel.has(idx) {
-					continue
-				}
+			// The points the header names, not every point of the type:
+			// the work is what the request budget charged.
+			for _, idx := range db.selected(src, sel) {
 				p := db.points[src][idx]
 				if _, ok := db.points[dst][idx]; ok {
 					_ = b.Update(dst, idx, withTime(p.value, now), EventForce)
@@ -441,6 +478,11 @@ func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 	}
 	now := s.clock.time()
 	added, touched := map[string]bool{}, map[string]bool{}
+	// The freezes at once of the request run now, one after the other:
+	// they are charged together. A schedule runs on its own, each run
+	// freezing its points only: it is charged alone. A cancellation
+	// freezes nothing and is not charged.
+	var now0 [][]app.Header
 	for _, sc := range scheds {
 		if len(sc.points) == 0 {
 			return app.IINParameterError
@@ -450,12 +492,20 @@ func (s *Server) freezeAtTime(a *association, hs []app.Header) app.IIN {
 		}
 		touched[freezeKey(sc.points)] = true
 		switch {
-		case sc.at.Time == app.MaxTimestamp, sc.at.Time == 0 && sc.at.Interval == 0:
+		case sc.at.Time == app.MaxTimestamp:
+		case sc.at.Time == 0 && sc.at.Interval == 0:
+			now0 = append(now0, sc.points)
 		case sc.at.Interval == 0 && !sc.at.Time.Time().After(now):
 			return app.IINParameterError // a time that has passed cannot be met
 		default:
+			if !s.freezesWithinBudget(sc.points) {
+				return app.IINParameterError
+			}
 			added[freezeKey(sc.points)] = true
 		}
+	}
+	if !s.freezesWithinBudget(now0...) {
+		return app.IINParameterError
 	}
 	// The count and the changes are made under one lock: two requests on
 	// two associations cannot both pass the limit check and then both add.
@@ -656,6 +706,9 @@ func (a *association) assignClass(req *app.Fragment) *response {
 	db := a.srv.db
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	if !db.assignWithinBudget(req.Headers) {
+		return &response{iin: app.IINParameterError}
+	}
 	class, have := Class(0), false
 	for i := range req.Headers {
 		h := &req.Headers[i]
@@ -667,14 +720,7 @@ func (a *association) assignClass(req *app.Fragment) *response {
 			class, have = Class(h.GV.Variation()-1), true
 			continue
 		}
-		t, isEvent, ok := pointTypeOfGroup(h.GV.Group())
-		switch h.GV.Group() {
-		case 12:
-			t, isEvent, ok = BinaryOutputCommand, false, true
-		case 41:
-			t, isEvent, ok = AnalogOutputCommand, false, true
-		default:
-		}
+		t, isEvent, ok := assignType(h)
 		switch {
 		case !ok:
 			// An object the outstation does not know (Table 4-14, p. 85).
@@ -706,16 +752,57 @@ func (a *association) assignClass(req *app.Fragment) *response {
 	return r
 }
 
+// assignType returns the type of points a header of ASSIGN_CLASS names:
+// the command events of outputs for g12 and g41 (Table 4-12, p. 63).
+func assignType(h *app.Header) (t PointType, isEvent, ok bool) {
+	switch h.GV.Group() {
+	case 12:
+		return BinaryOutputCommand, false, true
+	case 41:
+		return AnalogOutputCommand, false, true
+	default:
+		return pointTypeOfGroup(h.GV.Group())
+	}
+}
+
+// assignWithinBudget reports whether the points the headers of an
+// ASSIGN_CLASS name, counted once per header, are within the request
+// budget: each header is applied with the database locked for writing.
+// The caller holds db.mu.
+func (db *Database) assignWithinBudget(hs []app.Header) bool {
+	budget := db.requestBudget()
+	for i := range hs {
+		h := &hs[i]
+		t, _, ok := assignType(h)
+		if !ok || h.GV.Group() == 60 {
+			continue
+		}
+		switch t {
+		case BinaryOutputCommand:
+			t = BinaryOutput
+		case AnalogOutputCommand:
+			t = AnalogOutput
+		default:
+		}
+		n := len(h.Objects) // an index is looked up once per object
+		if !h.Qualifier.IsIndexed() {
+			if sel, ok := selectorOf(h); ok {
+				n = db.countSelected(t, sel)
+			}
+		}
+		if budget -= n; budget < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // readOther serves READ headers of objects that are not points: device
-// attributes and, when configured, file transfer. It reports whether it
+// attributes. File blocks are read by readFiles. It reports whether it
 // handled the header.
-func (s *Server) readOther(a *association, h *app.Header, p *readPlan) bool {
-	switch {
-	case h.GV.Group() == 0:
+func (s *Server) readOther(h *app.Header, p *readPlan) bool {
+	if h.GV.Group() == 0 {
 		p.items = append(p.items, s.attributeItems(h, p)...)
-		return true
-	case h.GV == app.G70V5 && s.opts.files != nil:
-		a.readFile(h, p)
 		return true
 	}
 	return false

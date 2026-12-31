@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,17 +33,17 @@ type adapter struct {
 }
 
 // The reference images this version of go-dnp3 is qualified against:
-// otfabric/dnp3-interop v0.13.2 (opendnp3 3.1.2, DSC go-dnp3 v0.9.1,
+// otfabric/dnp3-interop v0.13.4 (opendnp3 3.1.2, DSC go-dnp3 v0.11.0,
 // dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1). The images are pinned by multi-arch index digest so that
 // a run is reproducible. Moving to another release of dnp3-interop means changing these
 // constants; the Makefile and the interop workflow follow.
 const (
-	interopRelease         = "v0.13.2"
-	defaultOpendnp3Image   = "ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:f0536a43e5ea167ceacd19316bc3c986712399ee817aca296122b7b79b88b022"
-	defaultDscsystemsImage = "ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:f9ea8ac1b1a590c3ccd471d7b4750fce538b68f81159060ba3cfbbdf645cb657"
-	defaultDnp3pyImage     = "ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:bd82b83a69945b094905bfa0fc7c0452dc9ac026aa91727f4c7281397fafe8d5"
-	defaultCbsigmaImage    = "ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:d0be72403bdbde44ba52e201801cfe70817b1dfe864aacc7c3cd89ed93eea4e8"
-	defaultNfmdnp3Image    = "ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a1bf7d69301c01b20f12419e2933c83742d8515dcc4c8c13a4d5ae285e0b2f29"
+	interopRelease         = "v0.13.4"
+	defaultOpendnp3Image   = "ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:dc17840ee7aeb7cd621ee1b7aa217cd54e549c75b57e7b41b3e91d5317109bf8"
+	defaultDscsystemsImage = "ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:a27e4b9aef18c98968ccebeae49db88ced52030332ed44ad70428e7c4be37e5f"
+	defaultDnp3pyImage     = "ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:6b4aab801cb7fbb2a5a2fc7c73b43070137c552f03ac351264399f50b6cf6726"
+	defaultCbsigmaImage    = "ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:315082d7e8e6d5431b0fa69f466e0a515d33aa7ddfb586a6516995418525f3d2"
+	defaultNfmdnp3Image    = "ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:0cfb9058742f807286c1168bdc7b5e77467f3aaaef5fa48661524b3aab2f636e"
 )
 
 // adapters returns the reference implementations to test against. The image
@@ -80,6 +81,9 @@ func adapters(t testing.TB) []adapter {
 		}
 		switch {
 		case !selected:
+			if a.image != "" {
+				notTested(t, a, "not selected by DNP3_INTEROP_ADAPTERS="+only)
+			}
 		case a.image != "":
 			out = append(out, a)
 		case only != "":
@@ -106,7 +110,20 @@ func getenv(key, def string) string {
 // capabilities is the document "print-capabilities" prints.
 type capabilities struct {
 	Adapter string `json:"adapter"`
-	Roles   struct {
+	// AdapterVersion is the dnp3-interop release of the image.
+	AdapterVersion string `json:"adapterVersion"`
+	// Upstream is the stack the image wraps; its version is what a waiver
+	// names.
+	Upstream struct {
+		Name              string `json:"name"`
+		Version           string `json:"version"`
+		Revision          string `json:"revision"`
+		License           string `json:"license"`
+		IndependentEngine bool   `json:"independentEngine"`
+	} `json:"upstream"`
+	// UnsupportedReasons say why a feature is not declared.
+	UnsupportedReasons map[string]string `json:"unsupportedReasons"`
+	Roles              struct {
 		Server bool `json:"server"`
 		Client bool `json:"client"`
 	} `json:"roles"`
@@ -130,13 +147,14 @@ func (a adapter) capabilities(t testing.TB) *capabilities {
 	}
 	out, stderr, err := docker("run", "--rm", a.image, "print-capabilities")
 	if err != nil {
-		t.Fatalf("print-capabilities of %s: %v\n%s", a.image, err, stderr)
+		infraFatalf(t, "print-capabilities of %s: %v\n%s", a.image, err, stderr)
 	}
 	caps := &capabilities{}
 	if err := json.Unmarshal([]byte(out), caps); err != nil {
-		t.Fatalf("capabilities of %s are not JSON: %v", a.image, err)
+		infraFatalf(t, "capabilities of %s are not JSON: %v", a.image, err)
 	}
 	capabilitiesCache.Store(a.image, caps)
+	sawImage(a, caps)
 	return caps
 }
 
@@ -146,7 +164,7 @@ func (a adapter) needRole(t testing.TB, role string) {
 	t.Helper()
 	r := a.capabilities(t).Roles
 	if (role == "server" && !r.Server) || (role == "client" && !r.Client) {
-		t.Skipf("%s has no %s role", a.name, role)
+		skipUnsupported(t, "%s has no %s role", a.name, role)
 	}
 }
 
@@ -160,7 +178,7 @@ func (a adapter) needFixture(t testing.TB, name string) {
 	}
 	for _, pt := range a.fixtureNamed(t, name).pointTypes() {
 		if !have[pt] {
-			t.Skipf("%s's outstation does not serve %s (fixture %s)", a.name, pt, name)
+			skipUnsupported(t, "%s's outstation does not serve %s (fixture %s)", a.name, pt, name)
 		}
 	}
 }
@@ -176,7 +194,7 @@ func (a adapter) needServer(t testing.TB, features ...string) {
 			v = c.Features[f]
 		}
 		if !v {
-			t.Skipf("%s's outstation does not declare %s", a.name, f)
+			skipUnsupported(t, "%s's outstation does not declare %s%s", a.name, f, c.why(f))
 		}
 	}
 }
@@ -185,33 +203,42 @@ func (a adapter) needServer(t testing.TB, features ...string) {
 func (a adapter) need(t testing.TB, features ...string) {
 	t.Helper()
 	for _, f := range features {
-		if !a.capabilities(t).Features[f] {
-			t.Skipf("%s does not declare %s", a.name, f)
+		if c := a.capabilities(t); !c.Features[f] {
+			skipUnsupported(t, "%s does not declare %s%s", a.name, f, c.why(f))
 		}
 	}
 }
 
+// why is ": " and the reason the image gives for lacking feature, "" when
+// it gives none.
+func (c *capabilities) why(feature string) string {
+	if r := c.UnsupportedReasons[feature]; r != "" {
+		return ": " + r
+	}
+	return ""
+}
+
 var fixtureCache sync.Map // image and fixture name -> []byte
 
-// fixture returns the baseline fixture baked into the image.
+// fixture returns the baseline fixture baked into the image, without
+// unsolicited responses when a's master has the known bug
+// nfmdnp3-confirm-link-service at the upstream version its image reports.
+// At any other version the baseline is served as it is: a release that
+// still has the bug fails every test until the waiver is moved on, and
+// TestServerUnsolicited fails a waiver that no longer reproduces.
 func (a adapter) fixture(t testing.TB) *fixture {
 	t.Helper()
 	f := a.fixtureNamed(t, "baseline")
-	if withoutUnsolicited[a.name] {
+	if w, _ := findWaiver(knownBugs, a.name, a.capabilities(t).Upstream.Version, unsolicitedConfirm); w != nil {
 		f.Outstation.Unsolicited = false
 	}
 	return f
 }
 
-// withoutUnsolicited are the images whose master go-dnp3's outstation
-// serves the baseline without unsolicited responses.
-var withoutUnsolicited = map[string]bool{
-	// nfm-dnp3 1.0.1 has no outstation, and its master sends the
-	// application confirm as CONFIRMED_USER_DATA, so it cannot confirm the
-	// null unsolicited response of the baseline (dnp3-interop known bug
-	// nfmdnp3-confirm-link-service).
-	"nfmdnp3": true,
-}
+// unsolicitedConfirm is the behaviour of the waiver whose master cannot
+// confirm the null unsolicited response of the baseline: go-dnp3's
+// outstation serves it the baseline without unsolicited responses.
+const unsolicitedConfirm = "unsolicited-confirm"
 
 // fixtureNamed returns the named fixture baked into the image.
 func (a adapter) fixtureNamed(t testing.TB, name string) *fixture {
@@ -220,7 +247,7 @@ func (a adapter) fixtureNamed(t testing.TB, name string) *fixture {
 	if !ok {
 		out, stderr, err := docker("run", "--rm", a.image, "print-fixture", name)
 		if err != nil {
-			t.Fatalf("print-fixture of %s: %v\n%s", a.image, err, stderr)
+			infraFatalf(t, "print-fixture of %s: %v\n%s", a.image, err, stderr)
 		}
 		raw = []byte(out)
 		fixtureCache.Store(a.image+" "+name, raw)
@@ -267,7 +294,7 @@ func dockerVolume(t testing.TB, image string, files []volumeFile) string {
 	t.Helper()
 	name := fmt.Sprintf("go-dnp3-interop-%d-%d", os.Getpid(), containerSeq.Add(1))
 	if _, stderr, err := docker("volume", "create", name); err != nil {
-		t.Fatalf("create volume: %v\n%s", err, stderr)
+		infraFatalf(t, "create volume: %v\n%s", err, stderr)
 	}
 	t.Cleanup(func() { _, _, _ = docker("volume", "rm", "-f", name) })
 	var buf bytes.Buffer
@@ -284,11 +311,11 @@ func dockerVolume(t testing.TB, image string, files []volumeFile) string {
 		t.Fatal(err)
 	}
 	if _, stderr, err := docker("container", "create", "--name", name, "-v", name+":/v", "--entrypoint", "/bin/true", image); err != nil {
-		t.Fatalf("create the volume's container: %v\n%s", err, stderr)
+		infraFatalf(t, "create the volume's container: %v\n%s", err, stderr)
 	}
 	defer func() { _, _, _ = docker("rm", "-f", name) }()
 	if _, stderr, err := dockerIn(&buf, "cp", "-", name+":/v"); err != nil {
-		t.Fatalf("fill volume: %v\n%s", err, stderr)
+		infraFatalf(t, "fill volume: %v\n%s", err, stderr)
 	}
 	return name
 }
@@ -359,7 +386,7 @@ func startServerSpec(t testing.TB, a adapter, spec serverSpec) *refServer {
 		args = append(append(args, a.image, "server"), spec.args...)
 	}
 	if _, stderr, err := docker(args...); err != nil {
-		t.Fatalf("start %s server: %v\n%s", a.name, err, stderr)
+		infraFatalf(t, "start %s server: %v\n%s", a.name, err, stderr)
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -385,7 +412,7 @@ func (s *refServer) waitReady(t testing.TB) {
 			t.Fatalf("%s server is %q, not running", s.adapter.name, strings.TrimSpace(state))
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s server not ready after 60s", s.adapter.name)
+			infraFatalf(t, "%s server not ready after 60s", s.adapter.name)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -398,7 +425,7 @@ func (s *refServer) events(t testing.TB) []event {
 	t.Helper()
 	out, _, err := docker("logs", s.name)
 	if err != nil {
-		t.Fatalf("logs of %s server: %v", s.adapter.name, err)
+		infraFatalf(t, "logs of %s server: %v", s.adapter.name, err)
 	}
 	var evs []event
 	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
@@ -541,7 +568,7 @@ func runClientCmd(t testing.TB, a adapter, op string, cmd []string) *result {
 	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		r.exit = ee.ExitCode()
 	} else if err != nil {
-		t.Fatalf("run %s client: %v\n%s", a.name, err, stderr)
+		infraFatalf(t, "run %s client: %v\n%s", a.name, err, stderr)
 	}
 	line := strings.TrimSpace(out)
 	if i := strings.LastIndexByte(line, '\n'); i >= 0 {
@@ -575,7 +602,7 @@ func dockerNetwork(t testing.TB) string {
 	t.Helper()
 	name := fmt.Sprintf("go-dnp3-interop-%d-%d", os.Getpid(), containerSeq.Add(1))
 	if _, stderr, err := docker("network", "create", name); err != nil {
-		t.Fatalf("create network: %v\n%s", err, stderr)
+		infraFatalf(t, "create network: %v\n%s", err, stderr)
 	}
 	t.Cleanup(func() { _, _, _ = docker("network", "rm", name) })
 	return name
@@ -599,7 +626,7 @@ func hostIP(t testing.TB) string {
 	t.Helper()
 	hostIPOnce.Do(func() { hostIPVal, hostIPErr = findHostIP() })
 	if hostIPErr != nil {
-		t.Fatalf("the host address the containers reach: %v", hostIPErr)
+		infraFatalf(t, "the host address the containers reach: %v", hostIPErr)
 	}
 	return hostIPVal
 }
@@ -660,41 +687,299 @@ func requireDocker(t testing.TB) {
 	}
 }
 
-// knownBugs are deviations of a reference from the fixture behaviour that
-// dnp3-interop records in tests/known-bugs.tsv. A test checks the
-// behaviour and, for an adapter listed here, logs the deviation instead of
-// failing. The key names the behaviour; the value is the record.
-var knownBugs = map[string]map[string]string{
-	"dscsystems": {
-		"freeze-clear-without-frozen": "v0.9.1: FREEZE AND CLEAR leaves a counter that has no frozen counter of the same index uncleared",
-		"file-info-base-name":         "v0.9.1: GET_FILE_INFO is answered with the last path element, not the requested name of IEEE 1815-2012 4.4.18 (outstation/file.go, onGetFileInfo)",
-	},
+// waiver is a known bug of one version of a reference: a deviation from the
+// fixture behaviour that dnp3-interop records in tests/known-bugs.tsv, or
+// that this suite found, reported upstream. It applies only to the upstream
+// version it names, as the image's print-capabilities reports it: against
+// any other version the behaviour is checked as for every reference, so a
+// new release that still has the bug fails until the waiver is moved on,
+// and one that fixed it passes.
+type waiver struct {
+	// id is stable: the waiver id of the results (interop-result-v1).
+	id string
+	// adapter and role are the reference and the role of it that has the
+	// bug: "server" (its outstation) or "client" (its master).
+	adapter, role string
+	// version is the upstream version that has the bug.
+	version string
+	// behaviour is the name the tests give the behaviour.
+	behaviour string
+	// what is wrong, and the upstream issue or commit that shows it.
+	what, evidence string
+}
+
+// scope is the waiver's scope in the results: role@adapter.
+func (w *waiver) scope() string { return w.role + "@" + w.adapter }
+
+// knownBugs are the waivers of the pinned references. A waiver that no
+// longer reproduces fails the test that expected it: the entry is stale and
+// is removed (dnp3-interop's scripts/interop.sh does the same with its
+// tests/known-bugs.tsv).
+//
+// DSC go-dnp3 v0.11.0 (dnp3-interop v0.13.3) fixed FREEZE AND CLEAR of a
+// counter without a frozen counter (dscsystems/go-dnp3#12) and the name of
+// the GET_FILE_INFO answer (dscsystems/go-dnp3#24); their waivers for
+// v0.9.1 failed as stale against it and were removed.
+var knownBugs = []waiver{
 	// nfm-dnp3's defects are reported upstream (fxodell/dnp3py#5, #7, #10)
 	// and fail its master against every outstation in dnp3-interop.
-	"nfmdnp3": {
-		"static-objects":  "1.0.1: no decoder for g3v2 and g110, so an integrity poll or all-objects read loses them (fxodell/dnp3py#10)",
-		"controls":        "1.0.1: the CROB trip and close codes are swapped and qualifier 0x28 is written with a 1-octet count (fxodell/dnp3py#7, #5)",
-		"prefixed-events": "1.0.1: qualifier 0x28 is read with a 1-octet count, so the objects after the first prefixed event header are lost (fxodell/dnp3py#5)",
+	{
+		id: "nfmdnp3-static-objects", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: "static-objects",
+		what:     "no decoder for g3v2 and g110, so an integrity poll or all-objects read loses them",
+		evidence: "https://github.com/fxodell/dnp3py/issues/10",
+	},
+	{
+		id: "nfmdnp3-controls", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: "controls",
+		what:     "the CROB trip and close codes are swapped and qualifier 0x28 is written with a 1-octet count",
+		evidence: "https://github.com/fxodell/dnp3py/issues/7",
+	},
+	{
+		id: "nfmdnp3-prefixed-events", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: "prefixed-events",
+		what:     "qualifier 0x28 is read with a 1-octet count, so the objects after the first prefixed event header are lost",
+		evidence: "https://github.com/fxodell/dnp3py/issues/5",
+	},
+	{
+		// nfm-dnp3 1.0.1 has no outstation. dnp3-interop known bug
+		// nfmdnp3-confirm-link-service.
+		id: "nfmdnp3-confirm-link-service", adapter: "nfmdnp3", role: "client", version: "1.0.1", behaviour: unsolicitedConfirm,
+		what:     "the application confirm is sent as CONFIRMED_USER_DATA without a link reset (IEEE 1815-2012 clause 9), so the null unsolicited response of the baseline is never confirmed",
+		evidence: "https://github.com/fxodell/dnp3py/commit/a89228af3ebc2354cac1e5029ee9f3c44fbeef24",
 	},
 }
 
-// skipKnownBug skips the test when behaviour is a recorded bug of a, so the
-// run reports it with the record instead of failing.
-func skipKnownBug(t testing.TB, a adapter, behaviour string) {
+// findWaiver returns the waiver of table for behaviour of adapter at
+// version, nil when none applies. other is a waiver of the same behaviour
+// for another version of adapter, nil when there is none.
+func findWaiver(table []waiver, adapter, version, behaviour string) (w, other *waiver) {
+	for i := range table {
+		c := &table[i]
+		if c.adapter != adapter || c.behaviour != behaviour {
+			continue
+		}
+		if c.version == version {
+			return c, nil
+		}
+		other = c
+	}
+	return nil, other
+}
+
+// activeWaiver returns the waiver of behaviour that applies to a at the
+// upstream version its image reports, nil when none does.
+func activeWaiver(t testing.TB, a adapter, behaviour string) *waiver {
 	t.Helper()
-	if why, ok := knownBugs[a.name][behaviour]; ok {
-		t.Skipf("known bug of %s: %s", a.name, why)
+	version := a.capabilities(t).Upstream.Version
+	w, other := findWaiver(knownBugs, a.name, version, behaviour)
+	if w == nil && other != nil {
+		t.Logf("the waiver %s is for %s %s, not %s: checked as for every reference", other.id, a.name, other.version, version)
+	}
+	if w != nil {
+		waivers.used(w)
+	}
+	return w
+}
+
+// waiverLedger records which waivers a run applied and which of them
+// reproduced, for the results.
+type waiverLedger struct {
+	mu   sync.Mutex
+	seen map[string]*waiverUse
+}
+
+type waiverUse struct {
+	w          *waiver
+	reproduced bool
+}
+
+var waivers waiverLedger
+
+func (l *waiverLedger) used(w *waiver) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen == nil {
+		l.seen = map[string]*waiverUse{}
+	}
+	if l.seen[w.id] == nil {
+		l.seen[w.id] = &waiverUse{w: w}
 	}
 }
 
-// knownBug reports whether behaviour is a recorded bug of a, logging it.
-func knownBug(t testing.TB, a adapter, behaviour string) bool {
-	t.Helper()
-	if why, ok := knownBugs[a.name][behaviour]; ok {
-		t.Logf("known bug of %s: %s", a.name, why)
-		return true
+func (l *waiverLedger) reproduced(w *waiver) {
+	l.used(w)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.seen[w.id].reproduced = true
+}
+
+// list returns the waivers applied, sorted by id.
+func (l *waiverLedger) list() []waiverUse {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]waiverUse, 0, len(l.seen))
+	for _, u := range l.seen {
+		out = append(out, *u)
 	}
-	return false
+	slices.SortFunc(out, func(x, y waiverUse) int { return strings.Compare(x.w.id, y.w.id) })
+	return out
+}
+
+// knownBugCheck is a waiver that a test expects at one check: the check
+// asks [knownBugCheck.shows] where the deviation shows.
+type knownBugCheck struct {
+	t    testing.TB
+	w    *waiver
+	seen atomic.Bool
+}
+
+// expectKnownBug returns the check of behaviour for a. When a waiver
+// applies, the test fails at its end unless the deviation showed: the
+// waiver is stale.
+func expectKnownBug(t testing.TB, a adapter, behaviour string) *knownBugCheck {
+	t.Helper()
+	return newKnownBugCheck(t, activeWaiver(t, a, behaviour))
+}
+
+// newKnownBugCheck returns the check of the waiver w, nil for none.
+func newKnownBugCheck(t testing.TB, w *waiver) *knownBugCheck {
+	k := &knownBugCheck{t: t, w: w}
+	if w != nil {
+		t.Cleanup(func() { k.checkStale(t) })
+	}
+	return k
+}
+
+// checkStale fails t when the waiver applied, t passed and the deviation
+// never showed.
+func (k *knownBugCheck) checkStale(t testing.TB) {
+	if k.w == nil || k.seen.Load() || t.Failed() || t.Skipped() {
+		return
+	}
+	staleWaiver(t, k.w)
+}
+
+// shows reports whether the deviation at hand is the known bug, logging it.
+// Call it only where the check found the deviation.
+func (k *knownBugCheck) shows() bool {
+	if k.w == nil {
+		return false
+	}
+	if !k.seen.Swap(true) {
+		k.t.Logf("known bug %s of %s %s: %s (%s)", k.w.id, k.w.adapter, k.w.version, k.w.what, k.w.evidence)
+	}
+	waivers.reproduced(k.w)
+	note(k.t, outcomeKnownDifference, k.w.what, k.w.id)
+	return true
+}
+
+// staleWaiver fails t for a waiver that did not reproduce.
+func staleWaiver(t testing.TB, w *waiver) {
+	t.Helper()
+	msg := fmt.Sprintf("stale waiver %s: %s %s no longer shows %q (%s); remove the waiver", w.id, w.adapter, w.version, w.what, w.evidence)
+	note(t, outcomeFail, msg, w.id)
+	t.Error(msg)
+}
+
+// knownDifference runs body, a scenario that a known bug of a breaks as a
+// whole. Without a waiver for a's version, body runs as it is. With one,
+// body runs against a recorder: its failures are the known bug, logged,
+// and the test is skipped as a known difference; a body that passes makes
+// the waiver stale and fails the test. A skip of body (an unsupported
+// feature) and a failure of the harness itself (infra) count as they are.
+func knownDifference(t *testing.T, a adapter, behaviour string, body func(t testing.TB)) {
+	t.Helper()
+	knownDifferenceOf(t, activeWaiver(t, a, behaviour), body)
+}
+
+// knownDifferenceOf is knownDifference with the waiver w, nil for none.
+func knownDifferenceOf(t testing.TB, w *waiver, body func(t testing.TB)) {
+	t.Helper()
+	if w == nil {
+		body(t)
+		return
+	}
+	r := runRecorded(t, body)
+	switch {
+	case r.skipped:
+		t.Skip(r.skipReason)
+	case hasNote(t.Name(), outcomeInfraError):
+		for _, f := range r.failures {
+			t.Error(f)
+		}
+		t.FailNow()
+	case len(r.failures) == 0:
+		staleWaiver(t, w)
+	default:
+		for _, f := range r.failures {
+			t.Logf("known bug %s: %s", w.id, f)
+		}
+		waivers.reproduced(w)
+		note(t, outcomeKnownDifference, w.what, w.id)
+		t.Skipf("known bug %s of %s %s: %s (%s)", w.id, w.adapter, w.version, w.what, w.evidence)
+	}
+}
+
+// recorder is a testing.TB whose failures and skips are recorded instead
+// of ending the test; everything else goes to the test. A Fatal or Skip
+// ends the goroutine of body, which [runRecorded] runs apart.
+type recorder struct {
+	testing.TB
+	mu         sync.Mutex
+	failures   []string
+	skipped    bool
+	skipReason string
+}
+
+// runRecorded runs body against a recorder of t on a goroutine of its own
+// and returns the recorder once body has returned or stopped.
+func runRecorded(t testing.TB, body func(t testing.TB)) *recorder {
+	r := &recorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				r.fail(fmt.Sprintf("panic: %v", p))
+			}
+		}()
+		body(r)
+	}()
+	<-done
+	return r
+}
+
+func (r *recorder) fail(msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, msg)
+}
+
+func (r *recorder) skip(msg string) {
+	r.mu.Lock()
+	r.skipped, r.skipReason = true, msg
+	r.mu.Unlock()
+	runtime.Goexit()
+}
+
+func (r *recorder) Fail()                     { r.fail("failed") }
+func (r *recorder) Error(args ...any)         { r.fail(fmt.Sprint(args...)) }
+func (r *recorder) Errorf(f string, a ...any) { r.fail(fmt.Sprintf(f, a...)) }
+func (r *recorder) FailNow()                  { r.fail("failed"); runtime.Goexit() }
+func (r *recorder) Fatal(args ...any)         { r.fail(fmt.Sprint(args...)); runtime.Goexit() }
+func (r *recorder) Fatalf(f string, a ...any) { r.fail(fmt.Sprintf(f, a...)); runtime.Goexit() }
+func (r *recorder) SkipNow()                  { r.skip("skipped") }
+func (r *recorder) Skip(args ...any)          { r.skip(fmt.Sprint(args...)) }
+func (r *recorder) Skipf(f string, a ...any)  { r.skip(fmt.Sprintf(f, a...)) }
+
+func (r *recorder) Failed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.failures) > 0
+}
+
+func (r *recorder) Skipped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.skipped
 }
 
 // len32 is the length n as a uint32 field, at most math.MaxUint32.

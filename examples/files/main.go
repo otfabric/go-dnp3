@@ -64,4 +64,10 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("info: %s %d octets, created %s\n", info.Name, info.Size, info.Created)
+
+	// The example checks what it got, so that make examples (and CI)
+	// notices when it stops working.
+	if len(entries) != 2 || n != 3400 || buf.String() != string(fsys["logs/events.csv"].Data) || info.Size != 8 {
+		log.Fatalf("unexpected results: %d entries, %d octets read, info %+v", len(entries), n, info)
+	}
 }

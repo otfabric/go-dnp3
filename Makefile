@@ -4,7 +4,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all build examples fmt fmt-check lint lint-ci vet cross vuln test e2e coverage coverage-check coverage-pkg-check cover bench bench-smoke fuzz check clean interop test-interop generate generate-check coverpkg-check upstream-watch conformance conformance-image print-conformance-image docs-check captures-verify captures-oracle captures-report captures-seeds
+.PHONY: help all build examples fmt fmt-check lint lint-ci vet cross vuln test test-cpu1 test-386 soak e2e coverage coverage-check coverage-pkg-check cover bench bench-smoke fuzz check clean interop test-interop generate generate-check coverpkg-check upstream-watch conformance conformance-image print-conformance-image docs-check captures-verify captures-oracle captures-report captures-seeds
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
@@ -38,20 +38,20 @@ COVER_MIN := 90
 COVER_PKG_MIN := 90
 
 # Reference implementations for 'make interop': otfabric/dnp3-interop
-# INTEROP_RELEASE (opendnp3 3.1.2, DSC go-dnp3 v0.9.1, dnp3py 0.6.0,
+# INTEROP_RELEASE (opendnp3 3.1.2, DSC go-dnp3 v0.11.0, dnp3py 0.6.0,
 # cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1). The
 # images are pinned by multi-arch index digest; INTEROP_COMMIT is the
 # release's commit, from which make conformance-image builds the dnp3c
 # runner. Keep in step with interop/harness.go. Override to test
 # other builds, e.g.
 #   make interop DNP3_INTEROP_OPENDNP3_IMAGE=ghcr.io/otfabric/dnp3-interop-opendnp3:dev
-INTEROP_RELEASE := v0.13.2
-INTEROP_COMMIT  := 7c0739f937e7846434f4fd8f1a49d47b2c512548
-DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:f0536a43e5ea167ceacd19316bc3c986712399ee817aca296122b7b79b88b022
-DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:f9ea8ac1b1a590c3ccd471d7b4750fce538b68f81159060ba3cfbbdf645cb657
-DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:bd82b83a69945b094905bfa0fc7c0452dc9ac026aa91727f4c7281397fafe8d5
-DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:d0be72403bdbde44ba52e201801cfe70817b1dfe864aacc7c3cd89ed93eea4e8
-DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:a1bf7d69301c01b20f12419e2933c83742d8515dcc4c8c13a4d5ae285e0b2f29
+INTEROP_RELEASE := v0.13.4
+INTEROP_COMMIT  := cbbe13a65ea0c3c2e0bd5df862107b450d915a7f
+DNP3_INTEROP_OPENDNP3_IMAGE   ?= ghcr.io/otfabric/dnp3-interop-opendnp3@sha256:dc17840ee7aeb7cd621ee1b7aa217cd54e549c75b57e7b41b3e91d5317109bf8
+DNP3_INTEROP_DSCSYSTEMS_IMAGE ?= ghcr.io/otfabric/dnp3-interop-dscsystems@sha256:a27e4b9aef18c98968ccebeae49db88ced52030332ed44ad70428e7c4be37e5f
+DNP3_INTEROP_DNP3PY_IMAGE     ?= ghcr.io/otfabric/dnp3-interop-dnp3py@sha256:6b4aab801cb7fbb2a5a2fc7c73b43070137c552f03ac351264399f50b6cf6726
+DNP3_INTEROP_CBSIGMA_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-cbsigma@sha256:315082d7e8e6d5431b0fa69f466e0a515d33aa7ddfb586a6516995418525f3d2
+DNP3_INTEROP_NFMDNP3_IMAGE    ?= ghcr.io/otfabric/dnp3-interop-nfmdnp3@sha256:0cfb9058742f807286c1168bdc7b5e77467f3aaaef5fa48661524b3aab2f636e
 
 # The dnp3c runner for 'make conformance': dnp3-interop's image of Step
 # Function I/O's dnp3c (the DNP3 IED Certification Procedure), GPL-3.0-only
@@ -73,14 +73,29 @@ build: ## Build the examples into ./bin
 		go build -o "$(BIN_DIR)/example-$$name" "./$$dir"; \
 	done
 
-# The self-contained examples: each starts both sides and exits by itself.
-RUN_EXAMPLES := quickstart commands events files secure observability dialout
+# The self-contained examples: each starts both sides, checks what it got
+# and exits by itself, non-zero when the check fails.
+RUN_EXAMPLES := quickstart commands events files secure observability dialout dualendpoint tls udp stream group sync
+# The port of the server example while the client example runs against it.
+EXAMPLES_PORT ?= 20999
 
-examples: ## Run the self-contained examples (each must exit successfully)
+examples: ## Run the self-contained examples, then the client example against the server example; each checks its own results
+	@mkdir -p $(BIN_DIR)
 	@for e in $(RUN_EXAMPLES); do \
 		echo "Running example $$e"; \
-		go run ./examples/$$e >/dev/null || { echo "example $$e failed"; exit 1; }; \
+		go run ./examples/$$e >$(BIN_DIR)/example-$$e.out 2>&1 || { cat $(BIN_DIR)/example-$$e.out; echo "example $$e failed"; exit 1; }; \
 	done
+	@echo "Running example client against example server"
+	@go build -o $(BIN_DIR)/example-server ./examples/server
+	@go build -o $(BIN_DIR)/example-client ./examples/client
+	@$(BIN_DIR)/example-server -addr 127.0.0.1:$(EXAMPLES_PORT) >$(BIN_DIR)/example-server.out 2>&1 & pid=$$!; \
+	for i in $$(seq 50); do grep -q 'msg=listening' $(BIN_DIR)/example-server.out && break; sleep 0.1; done; \
+	$(BIN_DIR)/example-client -addr 127.0.0.1:$(EXAMPLES_PORT) -for 3s -operate 0 >$(BIN_DIR)/example-client.out 2>&1; rc=$$?; \
+	kill -INT $$pid; wait $$pid; src=$$?; \
+	if [ $$rc -ne 0 ] || [ $$src -ne 0 ]; then \
+		cat $(BIN_DIR)/example-server.out $(BIN_DIR)/example-client.out; \
+		echo "example client (exit $$rc) or server (exit $$src) failed"; exit 1; \
+	fi
 
 fmt: ## Format Go code with the gofmt of the Go version in go.mod (what CI uses)
 	@echo "Running gofmt (go$(GO_MOD_VERSION))"
@@ -122,6 +137,22 @@ vuln: ## Run govulncheck
 test: ## Run the tests with the race detector
 	@echo "Running tests"
 	@go test -count=1 -race $(TEST_PKGS)
+
+test-cpu1: ## Run the tests on one processor: GOMAXPROCS=1, -cpu 1, one package at a time (CI runs it under a quarter of a processor)
+	@echo "Running tests on one processor"
+	@GOMAXPROCS=1 go test -count=1 -p 1 -cpu 1 -timeout 30m $(TEST_PKGS)
+
+test-386: ## Run the tests as linux/386, where an int is 32 bits (needs a linux/amd64 host; no race detector there)
+	@echo "Running tests on linux/386"
+	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 $(TEST_PKGS)
+
+# Duration of the soak run (TestSoak in e2e/soak_test.go: the method is in
+# its comment). Override with SOAK_DURATION=..., e.g. SOAK_DURATION=2h.
+SOAK_DURATION ?= 10m
+
+soak: ## Run a client and an outstation under load for SOAK_DURATION and check that memory, goroutines and file descriptors stay flat
+	@echo "Soak test (SOAK_DURATION=$(SOAK_DURATION))"
+	@DNP3_SOAK_DURATION=$(SOAK_DURATION) go test -count=1 -run '^TestSoak$$' -v -timeout 0 ./e2e/
 
 e2e: ## Run the end-to-end suite (master against outstation over loopback) with the race detector
 	@echo "Running the e2e suite"

@@ -16,10 +16,14 @@ change is in [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 | Per-package coverage floor | `make coverage-pkg-check` | Go | `CI` (`Per-package coverage`) |
 | Fuzzing | `make fuzz` | Go | `CI`, 10 s per target |
 | Benchmarks of the codecs (`link`, `transport`, `app`), of the outstation's READ of its whole database (`server`) and of the master's `Measurements` (`client`) | `make bench`; `make bench-smoke` runs each benchmark once | Go | no; `make bench-smoke` is part of `make check` |
-| Tests on a 32-bit platform (linux/386) and `make fuzz` for 10 minutes per target | `GOARCH=386 go test ./...`, `make fuzz FUZZTIME=10m` | Go, linux/amd64 for 386 | `Extended`, weekly |
-| Examples: each self-contained one must exit successfully | `make examples` | Go | `CI` |
+| Tests on a 32-bit platform, linux/386, where an int is 32 bits (no race detector there) | `make test-386` | Go, linux/amd64 | `CI` (`Tests on linux/386`), on every pull request |
+| Tests on linux/arm64, with the race detector | `make test` on an arm64 host | Go | `CI` (`Tests on linux/arm64 (race)`, GitHub's `ubuntu-24.04-arm` runner), on every pull request |
+| Tests on one processor: `GOMAXPROCS=1`, `-cpu 1`, one package at a time | `make test-cpu1` | Go | `CI` (`Tests on a quarter of a processor`: `make test-cpu1` in a systemd scope with `CPUQuota=25%`, the tests compiled before, outside the quota), on every pull request |
+| Soak: a client and an outstation under load, memory, goroutines and file descriptors flat ([Soak](#soak)) | `make soak` (`SOAK_DURATION`, default 10m) | Go | `Extended`, weekly, for an hour (`soak` input) |
+| `make fuzz` for 10 minutes per target | `make fuzz FUZZTIME=10m` | Go | `Extended`, weekly |
+| Examples: each self-contained one checks its own results and must exit successfully; the client example runs against the server example | `make examples` | Go | `CI` |
 | Generated files against `app/catalog.json` | `make generate-check` | Go | `CI` |
-| Cross-compilation without cgo: linux/amd64, arm64, arm; darwin/arm64; windows/amd64 | `make cross` | Go | no |
+| Cross-compilation without cgo, and the tests type-checked: linux/amd64, arm64, arm, 386; darwin/arm64; windows/amd64 | `make cross` | Go | `CI` (`Cross-compile`) |
 | Interop with independent stacks, both roles | `make interop` | Go, Docker | `Interop`, on every pull request |
 | DNP Users Group IED certification procedures with dnp3c | `make conformance` | Go, Docker | `Conformance`, on every pull request |
 | Catalog against the upstream object definitions | `make upstream-watch` | network | `Upstream watch`, weekly |
@@ -28,9 +32,9 @@ change is in [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 `make check` is the local gate. It runs `make coverage-pkg-check`, which fails
 when a package is below `COVER_PKG_MIN`; run `make coverage-check` for the
 gate on the total. It does not run `make fuzz`, `make e2e` on its own (`make test` includes the
-suite), `make interop` or `make conformance`.
+suite), `make test-386`, `make test-cpu1`, `make soak`, `make interop` or `make conformance`.
 
-All tests run on Linux in CI. No tier uses DNP3 hardware or a real serial
+All tests run on Linux in CI: amd64, arm64 and 386. No tier uses DNP3 hardware or a real serial
 line, and the recorded traffic is not from identified hardware: serial is tested over byte streams, and in the interop suite over a
 pseudo-terminal bridged to TCP.
 
@@ -95,6 +99,57 @@ it was sent, and the same client recovers once the faults stop. `go test
 -short` shortens both from 3 s to 1 s per run. `e2e/stress_test.go` covers
 concurrent requests, many masters, reconnects, rapid open and close, and
 cancellation.
+
+## No resend
+
+`TestNoResendOfNonIdempotentRequests` (`e2e/noresend_test.go`) puts a proxy
+that reads whole link frames between a master with `WithRetry` and
+`WithReconnect` and an outstation, and loses the first response to one
+request: by the response timeout, or by closing the connection after the
+outstation carried the request out. For a direct operate, a
+select-before-operate, a restart, a WRITE and a file write, the outstation
+counts that its application carried each out once: the master never sends
+them again (IEEE 1815-2012 4.4.4.3 Rule 9, 4.4.5 Rule 2; `client.Retry`). A
+READ that lost its response is sent again, with the next sequence number,
+which shows that the faults reached the master and that `WithRetry` is in
+force.
+
+## Resource budgets
+
+Allocation and retained-memory bounds for hostile input, measured with
+`runtime.MemStats` in this process (the scripted peer included). Each test
+runs several times after a warm-up, logs the median and the highest run and
+asserts the bound on the highest; run one alone (`-run '^<Test>$'
+-count=1`), since MemStats counts the whole process.
+
+| Test | Asserts |
+|---|---|
+| `TestOutstationRequestBudget` (`server/budget_test.go`) | A hostile request of the largest fragment the outstation accepts (many headers, the widest ranges, many controls, long octet strings, unknown objects, failing Secure Authentication exchanges) allocates at most 64 octets per octet of the fragment limit (`requestBudget`), a READ at most 512 octets per object reported (`readObjectBudget`), and 60 more exchanges retain at most 64 KiB (`retainedBudget`) |
+| `TestEventFloodBudget` (`server/budget_test.go`) | An event flood far beyond the event buffer keeps the memory of a full buffer (a bound per buffered event, times `DefaultEventLimit`) and no more: the updates beyond it retain at most 64 KiB, and each update allocates at most its bound |
+| `TestListDirectoryMemory` (`client/budget_test.go`) | The longest directory listing accepted keeps at most twice the 16 MiB bound with its decoded entries, and reading it allocates at most six times the bound; a listing that goes on for ever is refused at the bound ([LIMITATIONS.md](LIMITATIONS.md)) |
+
+## Soak
+
+`TestSoak` (`e2e/soak_test.go`) runs a client and an outstation over
+loopback TCP for `DNP3_SOAK_DURATION` (`make soak`, `SOAK_DURATION`, default
+10m; weekly for an hour in `Extended`); without it the test is skipped.
+Load, all at once: points that change every millisecond (events of three
+classes, polled by the automatic event poll and sent unsolicited),
+integrity polls, direct and select-before-operate controls, octet string
+writes, LAN time synchronizations and a file read in a loop, and a dropped
+connection every 5 seconds, which the master reconnects (`WithReconnect`)
+and repeats what is safe to repeat (`WithRetry`).
+
+Method: ten windows of at least 5 s. At the end of each the load pauses, a
+READ is answered, two collections run, and a checkpoint records the live
+heap (`HeapAlloc`), the goroutines and the open file descriptors; a sampler
+records the peak `HeapInuse` of each window every 100 ms. The first window
+is the warm-up and its checkpoint the baseline. Goroutines and file
+descriptors must equal the baseline at every checkpoint (waited for up to
+10 s); the retained heap at the last checkpoint at most the baseline plus
+1 MiB and 25 %; the peak of the last window at most that of the first load
+window plus 4 MiB and 50 %. Every checkpoint is logged, so a failure shows
+the trend.
 
 ## Leaks
 
@@ -186,9 +241,19 @@ containers in a Docker volume made for the test, never as files on the host.
 
 Run with plain `go test -tags=interop` and without Docker, a test skips and
 says so. An image that cannot be run fails the test in either case. Otherwise a subtest skips
-only when a peer's image declares that it lacks the role or feature, or (one
-frozen counter case in `interop/v13_test.go`) when the test's precondition
-does not hold.
+only when a peer's image declares that it lacks the role or feature, when
+(one frozen counter case in `interop/v13_test.go`) the test's precondition
+does not hold, or when a scenario that a known bug breaks as a whole shows
+it. Known bugs are waivers in `interop/harness.go` (`knownBugs`) for one
+peer, role and upstream version: at that version the deviation is a known
+difference, and a waiver whose bug no longer shows fails the test as stale;
+at any other version the behaviour is checked as for every peer
+([INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)).
+
+The `Self-interop` workflow, dispatched by hand, runs the suite against a
+published go-dnp3 image (`dnp3-interop-otfabric`); its `image` input must be
+an exact `vX.Y.Z` tag or a `@sha256:` digest, and the job summary records the
+digest tested.
 
 ## Conformance
 
@@ -251,7 +316,7 @@ package. To keep it as a regression test, fix the cause and commit that file;
 | Pull request | `pr.yml` | `docs.yml` (docsync, otfabric-policy) always; `ci.yml`, `conformance.yml`, `interop.yml` unless every changed file is documentation; then `OT Fabric Required Checks` |
 | Push to a branch | none | nothing; dispatch `ci.yml`, `conformance.yml`, `interop.yml` to test a branch without a pull request |
 | Push to `main` | `docs.yml` | the light checks; the merged commit was tested as the pull request's merge commit |
-| Schedule | `codeql.yml`, `upstream-watch.yml`, `extended.yml` | the scheduled runs, on `main`; `extended.yml` runs the tests on linux/386 and `make fuzz` for 10 minutes per target |
+| Schedule | `codeql.yml`, `upstream-watch.yml`, `extended.yml` | the scheduled runs, on `main`; `extended.yml` runs `make fuzz` for 10 minutes per target and `make soak` for an hour |
 | Release | `release.yml` | the release workflow tests the release commit again |
 
 Documentation means an added or modified `*.md` file outside `.github/`, `testdata/` and `vendor/`, other than `AGENTS.md` and `CLAUDE.md`. A deleted or renamed document, or any other file, runs everything. `OT Fabric Required Checks` fails unless every job that applies succeeded; its summary lists them.

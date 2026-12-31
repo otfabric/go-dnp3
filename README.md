@@ -51,7 +51,7 @@ The library provides:
 - **Verified against third-party stacks**: as master and as outstation
   against opendnp3, DSC go-dnp3, dnp3py and cB-Sigma dnp3, and as
   outstation against nfm-dnp3, in the containers of
-  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.13.2,
+  [otfabric/dnp3-interop](https://github.com/otfabric/dnp3-interop) v0.13.4,
   over TCP, TLS, UDP and serial, with file transfer and Secure
   Authentication
 
@@ -77,8 +77,9 @@ The library provides:
 
 ## go-dnp3 vs opendnp3 and DSC go-dnp3
 
-go-dnp3 is tested against three other implementations, two of which this
-table compares (see [Interop tests](#interop-tests)). Each suits different
+go-dnp3 is tested against five other implementations (see
+[Interop tests](#interop-tests)); this table compares it with two of them,
+opendnp3 and DSC go-dnp3. Each suits different
 needs; the table shows where they differ, from their public sources, so
 you can pick the right one for your project.
 
@@ -94,7 +95,7 @@ you can pick the right one for your project.
 | LAN and non-LAN time synchronization | ✅ | ✅ | ✅ |
 | Assign class, as outstation | ✅ | ✅ | ✅ |
 | File transfer (g70) | ✅ both roles | — (codec only) | ✅ both roles |
-| Secure Authentication v5 | ✅ session key change, challenges, aggressive mode, statistics | — | symmetric subset with statistics, no aggressive mode |
+| Secure Authentication v5 | ✅ session key change, challenges, aggressive mode, statistics (interop evidence from two Go stacks only; aggressive mode from none, see [INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)) | — | symmetric subset with statistics, no aggressive mode |
 | Outstation that dials the master | ✅ dual end point (`DialAndServe`) | ✅ on a TCP or TLS client channel | ✅ over a TCP client channel |
 | Several outstations behind one port or line | ✅ by link address (`server.Group`) | ✅ several stacks per channel | ✅ `multidrop` package |
 | Device attributes (g0) | ✅ both roles, any set | — | ✅ |
@@ -109,10 +110,11 @@ you can pick the right one for your project.
 | DNP Users Group IED conformance procedures (dnp3c) in CI | ✅ 3.1r1 subset levels 2 and 3, 2.7 level 2, against a [test outstation](internal/cmd/conformance) (not a certification) | not documented | ✅ 3.1r1 subset level 3, 2.7 level 2 (not a certification) |
 
 ✅ = available · — = not available. For opendnp3 3.1.2 and DSC go-dnp3
-v0.9.1, the versions go-dnp3 is tested against,
+v0.11.0, the versions go-dnp3 is tested against,
 from their source, documentation and licences and the
 [dnp3-interop capability records](https://github.com/otfabric/dnp3-interop),
-as of October 2026. If you spot an inaccuracy, please
+as of October 2026; the DSC go-dnp3 column was checked again against v0.11.0
+in December 2026. If you spot an inaccuracy, please
 [open an issue](https://github.com/otfabric/go-dnp3/issues) and we will
 correct it.
 
@@ -296,11 +298,12 @@ outstation did report is not lost. See [ERRORS.md](ERRORS.md).
 
 ## Examples
 
-Runnable programs under [examples/](examples/): seven self-contained ones
-(`quickstart`, `commands`, `events`, `files`, `secure`, `observability`,
-`dialout`)
-that start both sides in one process, and a standalone `server` and
-`client` for trying the library against other implementations. See
+Runnable programs under [examples/](examples/): thirteen self-contained
+ones (`quickstart`, `commands`, `events`, `files`, `secure`,
+`observability`, `dialout`, `dualendpoint`, `tls`, `udp`, `stream`,
+`group`, `sync`) that start both sides in one process on loopback and
+check their own results, and a standalone `server` and `client` for trying
+the library against other implementations. See
 [examples/README.md](examples/README.md).
 
 ```sh
@@ -354,20 +357,21 @@ they are not evidence about any RTU or IED.
 
 `make interop` runs go-dnp3 as master against the reference outstations,
 and the reference masters against go-dnp3's outstation, using the images
-of [otfabric/dnp3-interop v0.13.2](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.2),
+of [otfabric/dnp3-interop v0.13.4](https://github.com/otfabric/dnp3-interop/releases/tag/v0.13.4),
 pinned by digest.
 
 | Reference | Version | Licence | Roles tested |
 |-----------|---------|---------|--------------|
 | opendnp3 | 3.1.2 | Apache-2.0 | master and outstation |
-| DSC go-dnp3 | v0.9.1 | GPL-3.0-or-later | master and outstation |
+| DSC go-dnp3 | v0.11.0 | GPL-3.0-or-later | master and outstation |
 | dnp3py | 0.6.0 | MIT | master and outstation (its outstation serves the dnp3py fixture only) |
 | cB-Sigma dnp3 | v0.3.2 | Apache-2.0 | master and outstation |
-| nfm-dnp3 | 1.0.1 | MIT | master (TCP; go-dnp3's outstation serves it without unsolicited responses, and three of its upstream defects skip tests: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |
+| nfm-dnp3 | 1.0.1 | MIT | master (TCP; four upstream defects of 1.0.1 are versioned waivers: go-dnp3's outstation serves it without unsolicited responses, and the tests those defects break record a known difference and fail once a defect no longer shows: [INTEROPERABILITY.md](INTEROPERABILITY.md#interop-coverage)) |
 
-The Self-interop workflow, run by hand, runs a commit against the latest
-published go-dnp3 (`dnp3-interop-otfabric:latest`). It finds a change on the
-wire that breaks an earlier release. A pass is not independent verification: it
+The Self-interop workflow, run by hand, runs a commit against a published
+go-dnp3 release (`dnp3-interop-otfabric`, an exact `vX.Y.Z` tag or a
+`@sha256:` digest; `latest` is refused, and the job summary records the digest
+tested). It finds a change on the wire that breaks an earlier release. A pass is not independent verification: it
 is go-dnp3 on both sides.
 
 Both directions cover the integrity poll against the fixture's values and

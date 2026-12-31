@@ -1,10 +1,10 @@
 name: Extended tests
 run-name: "Extended tests (${{ github.event_name }}) on ${{ github.ref_name }} by @${{ github.actor }}"
 
-# Weekly, and on dispatch: the tests on a 32-bit platform, where an int is
-# 32 bits wide (linux/386, which an amd64 runner executes; CI only
-# cross-compiles it), and every fuzz target for longer than the 10 seconds
-# CI gives each. Never a required check.
+# Weekly, and on dispatch: every fuzz target for longer than the 10 seconds
+# CI gives each, and a soak run of a client and an outstation (make soak).
+# The tests on linux/386 and linux/arm64, and on a quarter of a processor,
+# run in CI on every pull request. Never a required check.
 
 on:
   schedule:
@@ -15,6 +15,10 @@ on:
         description: "Duration of each fuzz target (go test -fuzztime): a number followed by s, m, h or x"
         required: false
         default: "10m"
+      soak:
+        description: "Duration of the soak run (make soak SOAK_DURATION): a number followed by s, m or h"
+        required: false
+        default: "1h"
 
 permissions:
   contents: read
@@ -24,24 +28,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test-386:
-    name: Tests on linux/386
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.x"
-      # The race detector does not exist on 386; cgo is off, as for the
-      # supported platforms of make cross.
-      - name: Test
-        env:
-          GOWORK: "off"
-          GOARCH: "386"
-          CGO_ENABLED: "0"
-        run: go test -count=1 ./...
-
   fuzz:
     name: Fuzzing, every target
     runs-on: ubuntu-latest
@@ -70,3 +56,26 @@ jobs:
             exit 1
           fi
           make fuzz FUZZTIME="$FUZZTIME"
+
+  # A client and an outstation under load for an hour (TestSoak in
+  # e2e/soak_test.go, whose comment has the method): memory retained after
+  # a collection, its peak, the goroutines and the file descriptors must
+  # stay flat.
+  soak:
+    name: Soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - name: Soak
+        env:
+          SOAK: ${{ inputs.soak || '1h' }}
+        run: |
+          if ! [[ "$SOAK" =~ ^[0-9]+(s|m|h)$ ]]; then
+            echo "::error::soak must be a number followed by s, m or h, such as 1h"
+            exit 1
+          fi
+          make soak SOAK_DURATION="$SOAK"

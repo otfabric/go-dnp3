@@ -801,28 +801,32 @@ func TestSpecTable7_8_Row24_KeyChangeInWaitForReply(t *testing.T) {
 }
 
 // TestSpecTable7_8_Row21_NoAggressiveModeInWaitForReply: Table 7-8 row 21,
-// p.220: with aggressive mode disabled, an aggressive mode request in Wait
-// for Reply, while Error Messages Sent <= Max Error Messages Sent, also
-// discards the pending critical ASDU and transmits error 4, aggressive
-// mode not supported, returning to Security Idle: the reply to the
-// challenge that comes after it executes nothing.
+// p.220: with aggressive mode disabled, a valid aggressive mode request in
+// Wait for Reply, while Error Messages Sent <= Max Error Messages Sent,
+// also discards the pending critical ASDU and transmits error 4,
+// aggressive mode not supported, returning to Security Idle: the reply to
+// the challenge that comes after it executes nothing. An aggressive mode
+// request is valid only after a valid challenge reply (rows 22 and 23,
+// note): one is answered first. An invalid one takes row 23
+// (TestHardeningNoAggressiveModeInvalidInWaitForReply).
 func TestSpecTable7_8_Row21_NoAggressiveModeInWaitForReply(t *testing.T) {
 	h := &countingHandler{}
 	m := newMaster(t, WithHandler(h), WithSecureAuthentication(SecureAuth{User: secauth.User{Number: 1, Key: testSessionKey}, NoAggressiveMode: true}))
-	chf, raw, critical := m.challenge(req(1, app.FuncDirectOperate, specCROB))
+	challenged(t, m, 1, specCROB)
+	chf, raw, critical := m.challenge(req(2, app.FuncDirectOperate, specCROB))
 	ch := chf.Headers[0].Objects[0].Value.(app.AuthChallenge)
-	m.send(aggressiveReq(2, ch.CSQ+1, raw, testSessionKey, specCROB))
+	m.send(aggressiveReq(3, ch.CSQ+1, raw, testSessionKey, specCROB))
 	f := m.recvFunc(app.FuncAuthResponse)
-	if e := authErr(t, f); e.Code != app.AuthErrAggressiveModeNotSupported || f.Control.Seq != 2 {
+	if e := authErr(t, f); e.Code != app.AuthErrAggressiveModeNotSupported || f.Control.Seq != 3 {
 		t.Fatalf("aggressive mode in Wait for Reply: %v %+v", f.Control, e)
 	}
 	m.reply(chf, raw, critical, testSessionKey)
-	m.send(readIIN(3))
-	if f := m.recv(); f.Function != app.FuncResponse || f.Control.Seq != 3 {
+	m.send(readIIN(4))
+	if f := m.recv(); f.Function != app.FuncResponse || f.Control.Seq != 4 {
 		t.Fatalf("after the reply: %v, want the response to the READ", f)
 	}
-	if h.count() != 0 {
-		t.Fatalf("%d controls executed: the discarded request ran", h.count())
+	if h.count() != 1 {
+		t.Fatalf("%d controls executed: the discarded request ran", h.count()-1)
 	}
 }
 

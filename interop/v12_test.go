@@ -30,7 +30,7 @@ const extendedFixture = "/fixtures/extended/fixture.json"
 func TestClientExtended(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "commandEventsServer")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", extendedFixture}})
 			c := dialRef(t, s)
@@ -92,10 +92,10 @@ func TestClientExtended(t *testing.T) {
 func TestServerExtended(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			caps := a.capabilities(t).Features
 			if !caps["commandEventsClient"] && !caps["frozenAnalogInputsClient"] && !caps["timeAndIntervalClient"] {
-				t.Skipf("%s's master decodes none of the extended types", a.name)
+				skipUnsupported(t, "%s's master decodes none of the extended types", a.name)
 			}
 			st, err := newStation(a.fixtureNamed(t, "extended"))
 			if err != nil {
@@ -164,7 +164,7 @@ func TestClientDualEndPoint(t *testing.T) {
 	p := testPKI(t)
 	for _, a := range adapters(t) {
 		for _, withTLS := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/tls=%v", a.name, withTLS), func(t *testing.T) {
+			runPeerNamed(t, a, fmt.Sprintf("%s/tls=%v", a.name, withTLS), func(t *testing.T) {
 				a.needServer(t, "dualEndpointServer")
 				l, err := net.Listen("tcp", hostListenAddr(t))
 				if err != nil {
@@ -214,7 +214,7 @@ func TestServerDualEndPoint(t *testing.T) {
 	p := testPKI(t)
 	for _, a := range adapters(t) {
 		for _, withTLS := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/tls=%v", a.name, withTLS), func(t *testing.T) {
+			runPeerNamed(t, a, fmt.Sprintf("%s/tls=%v", a.name, withTLS), func(t *testing.T) {
 				a.need(t, "dualEndpointClient")
 				var opts []server.Option
 				argv := []string{"integrity-poll", "--listen", "--port", "20000", "--connect-timeout-ms", "20000"}
@@ -269,7 +269,7 @@ func TestServerDualEndPoint(t *testing.T) {
 func TestClientSecurityStatisticEvents(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.needServer(t, "securityStatisticsServer")
 			s := startServer(t, a, "--sa-update-key", hex.EncodeToString(updateKey), "--sa-statistics-class", "2", "--sa-statistics-threshold", "1")
 			c := dialRef(t, s, client.WithSecureAuthentication(secauth.User{Number: 1, UpdateKey: updateKey}))
@@ -298,7 +298,7 @@ func TestClientSecurityStatisticEvents(t *testing.T) {
 func TestServerSecurityStatistics(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "securityStatisticsClient")
 			st, err := newStation(a.fixture(t), server.WithSecureAuthentication(server.SecureAuth{
 				User: secauth.User{Number: 1, UpdateKey: updateKey}, StatisticsClass: 3, StatisticsThreshold: 1}))
@@ -346,7 +346,7 @@ func TestServerSecurityStatistics(t *testing.T) {
 func TestClientDnp3pyFixture(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			f := a.fixtureNamed(t, "dnp3py")
 			s := startServerSpec(t, a, serverSpec{args: []string{"--fixture", "/fixtures/dnp3py/fixture.json"}})
 			c := dialRef(t, s)

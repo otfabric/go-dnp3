@@ -86,7 +86,10 @@ type Client struct {
 	taskMu  sync.Mutex
 	queued  map[string]bool
 	closeCh chan struct{}
-	wg      workers.Group
+	// closeDone is closed when the first Close returns: a Close called
+	// meanwhile waits for it.
+	closeDone chan struct{}
+	wg        workers.Group
 	// lane delivers the calls of the application's logger and metrics,
 	// off the client's goroutines; sec those of the metrics that report
 	// security-relevant facts (framing and decode errors, late responses),
@@ -164,6 +167,8 @@ func New(addr string, opts ...Option) (*Client, error) {
 		queued:  make(map[string]bool),
 		closeCh: make(chan struct{}),
 		rekey:   make(chan struct{}, 1),
+
+		closeDone: make(chan struct{}),
 	}
 	c.proc.sendMu = make(chan struct{}, 1)
 	c.counters = newAuthCounters()
@@ -587,13 +592,33 @@ func (c *Client) isClosed() bool {
 // state change included, once the caller returns. Called from the logger
 // or metrics, it does not wait for the goroutine that calls them while
 // one is in progress, and counts it as abandoned likewise.
+//
+// A Close called while another one is in progress returns once that one
+// has returned, so that the channel is closed by then (since v1.27.1);
+// called from the Handler, the state handler, the logger or metrics, it
+// returns at once.
+//
+// The library knows its own goroutines only: a goroutine the application
+// starts from the Handler or the state handler, and that code then waits
+// for, is not one of them. A Close called there, the first or one while
+// another is in progress, waits for the Handler, which waits for it,
+// until WithCloseTimeout: the Handler's goroutine is then abandoned and
+// both return. Call Close from the Handler itself, or do not wait for
+// the goroutine that calls it.
 func (c *Client) Close() error {
 	serving, observing := appframe.InServe(), appframe.InObserve()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		// Another Close is in progress or done: wait until it has
+		// returned, so that the channel is closed when this one returns,
+		// except on a goroutine that the first one may be waiting for.
+		if !serving && !observing {
+			<-c.closeDone
+		}
 		return nil
 	}
+	defer close(c.closeDone)
 	deadline := time.Now().Add(c.opts.closeTimeout)
 	c.closed = true
 	ch := c.ch

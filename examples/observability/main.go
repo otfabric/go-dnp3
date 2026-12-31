@@ -105,4 +105,11 @@ func main() {
 	_ = c.Close()
 	fmt.Printf("master: frames sent %d, received %d, requests %d\n", m.framesSent.Load(), m.framesReceived.Load(), m.requests.Load())
 	fmt.Printf("outstation: frames sent %d, received %d, decisions %d\n", sm.framesSent.Load(), sm.framesReceived.Load(), decisions.Load())
+
+	// The example checks what it counted, so that make examples (and CI)
+	// notices when it stops working: the integrity poll and at least one
+	// periodic poll were sent, answered and decided.
+	if m.requests.Load() < 2 || m.framesReceived.Load() < 2 || sm.framesReceived.Load() < 2 || decisions.Load() < 2 {
+		log.Fatal("fewer requests, frames or decisions than the polls the example made")
+	}
 }

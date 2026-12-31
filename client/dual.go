@@ -5,7 +5,6 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -62,7 +61,12 @@ import (
 // from the first Connect; Close closes l, on a goroutine of its own that
 // it waits for within the same bound. With WithTLS,
 // give a listener of tls.NewListener: the client is the TLS server of the
-// connections it takes. WithStream excludes the option.
+// connections it takes. The TLS handshake of a connection completes, on
+// the goroutine of its decision and within 10 seconds, before the
+// connection is offered: until then it holds a place among the 8 (with
+// allow nil as well), but neither the end point nor the client's own
+// dial, and one whose handshake fails is closed. WithStream excludes the
+// option.
 //
 //	l, _ := net.Listen("tcp", ":20000")
 //	c, err := client.New("192.0.2.10:20000", client.WithDualEndpoint(l, nil))
@@ -142,7 +146,8 @@ func (d *dualEndpoint) open(ctx context.Context) (channel.Stream, net.Addr, erro
 		go d.accept()
 	})
 	if conn := d.take(); conn != nil {
-		return d.use(ctx, conn)
+		s, remote := d.use(conn)
+		return s, remote, nil
 	}
 	conn, err := d.c.dial(ctx)
 	if err == nil {
@@ -168,7 +173,8 @@ func (d *dualEndpoint) open(ctx context.Context) (channel.Stream, net.Addr, erro
 		return &dualConn{Conn: conn, d: d}, conn.RemoteAddr(), nil
 	}
 	if conn := d.take(); conn != nil {
-		return d.use(ctx, conn)
+		s, remote := d.use(conn)
+		return s, remote, nil
 	}
 	return nil, nil, err
 }
@@ -186,24 +192,57 @@ func (d *dualEndpoint) take() net.Conn {
 	return conn
 }
 
-// use completes the TLS handshake of a connection the outstation
-// established, when it has one, and returns it as the channel's stream.
-func (d *dualEndpoint) use(ctx context.Context, conn net.Conn) (channel.Stream, net.Addr, error) {
-	if hs, ok := conn.(interface {
-		HandshakeContext(context.Context) error
-	}); ok {
-		hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-		// The handshake runs the callbacks of the application's tls.Config.
-		err := logx.Do(d.c.log, "TLS handshake", func() error { return hs.HandshakeContext(hctx) })
-		cancel()
-		if err != nil {
-			_ = conn.Close()
-			d.release()
-			return nil, nil, fmt.Errorf("TLS handshake: %w", err)
-		}
-	}
+// use returns a connection the outstation established as the channel's
+// stream. Its TLS handshake, when it has one, completed before it was
+// offered (handshake).
+func (d *dualEndpoint) use(conn net.Conn) (channel.Stream, net.Addr) {
 	d.c.log.Info("outstation connected to the dual end point", "remote_addr", conn.RemoteAddr().String())
-	return &dualConn{Conn: conn, d: d}, conn.RemoteAddr(), nil
+	return &dualConn{Conn: conn, d: d}, conn.RemoteAddr()
+}
+
+// handshaker returns conn's TLS handshake, or nil when conn has none.
+func handshaker(conn net.Conn) interface {
+	HandshakeContext(context.Context) error
+} {
+	hs, _ := conn.(interface {
+		HandshakeContext(context.Context) error
+	})
+	return hs
+}
+
+// handshake completes the TLS handshake of conn, when it has one, within
+// handshakeTimeout and until the client is closed, and reports whether
+// conn may be offered. A connection whose handshake fails is closed: it
+// never held the end point or delayed the client's own dial.
+func (d *dualEndpoint) handshake(conn net.Conn, remote net.Addr) bool {
+	hs := handshaker(conn)
+	if hs == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+	defer cancel()
+	// Close ends the handshake. The watcher counts among the client's
+	// goroutines, as its caller does (decide), and ends with the
+	// handshake at the latest.
+	d.c.wg.Go(func() {
+		select {
+		case <-d.c.closeCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	// The handshake runs the callbacks of the application's tls.Config:
+	// meanwhile this goroutine counts as inside the application's code,
+	// as during allow.
+	d.c.wg.Enter()
+	err := logx.Do(d.c.log, "TLS handshake", func() error { return hs.HandshakeContext(ctx) })
+	d.c.wg.Leave()
+	if err != nil {
+		_ = conn.Close()
+		d.c.log.Warn("outstation connection refused: TLS handshake failed", "remote_addr", remote.String(), "error", err)
+		return false
+	}
+	return true
 }
 
 // release marks the end point free: its connection has closed.
@@ -281,10 +320,11 @@ func (d *dualEndpoint) acceptLoop(inHand *net.Conn) {
 		delay = 0
 		*inHand = conn
 		remote := conn.RemoteAddr()
-		if d.allow != nil {
-			// allow is the application's and may take its time: it is
-			// asked on a goroutine of its own, so that the next connection
-			// is accepted meanwhile.
+		if d.allow != nil || handshaker(conn) != nil {
+			// allow is the application's and may take its time, and a TLS
+			// handshake waits for the peer: both run on a goroutine of
+			// their own, so that the next connection is accepted
+			// meanwhile.
 			*inHand = nil
 			d.startDecision(conn, remote)
 			continue
@@ -335,13 +375,14 @@ func (d *dualEndpoint) startDecision(conn net.Conn, remote net.Addr) {
 	go d.decide(conn, remote, src)
 }
 
-// decide asks allow about conn, on a goroutine of its own and within the
-// hook's bound, and offers the connection it accepts. An allow that does
-// not return normally refuses it; one that ends its goroutine
-// (runtime.Goexit) refuses it too, and is logged; one that does not return
-// within the bound refuses it, and decide waits for it to return. Either
-// way the place among maxDecisions, and that of its source src (when
-// valid), is given back once allow has returned.
+// decide asks allow about conn, when allow is set, then completes its TLS
+// handshake, when it has one (handshake), on a goroutine of its own, and
+// offers the connection that passes both. An allow that does not return
+// normally refuses it; one that ends its goroutine (runtime.Goexit)
+// refuses it too, and is logged; one that does not return within the
+// hook's bound refuses it, and decide waits for it to return. Either way
+// the place among maxDecisions, and that of its source src (when valid),
+// is given back once allow and the handshake have returned.
 func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) {
 	defer d.c.wg.Done()
 	defer func() {
@@ -354,6 +395,18 @@ func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) 
 		}
 		d.mu.Unlock()
 	}()
+	if d.allow != nil && !d.decideAllow(conn, remote) {
+		return
+	}
+	if !d.handshake(conn, remote) {
+		return
+	}
+	d.offer(conn, remote, nil)
+}
+
+// decideAllow asks allow about conn within the hook's bound and reports
+// whether it accepts it; a connection it refuses is closed.
+func (d *dualEndpoint) decideAllow(conn net.Conn, remote net.Addr) bool {
 	var ok bool
 	// While allow runs, this goroutine counts as inside the application's
 	// code: Close called from allow does not wait for it.
@@ -372,19 +425,19 @@ func (d *dualEndpoint) decide(conn net.Conn, remote net.Addr, src netip.Prefix) 
 	d.c.wg.Leave()
 	switch {
 	case err != nil:
-		return
+		return false
 	case call.Exited():
 		_ = conn.Close()
 		d.c.log.Error("callback ended its goroutine: outstation connection refused",
 			"remote_addr", remote.String(), "error", dnp3.ErrCallbackExited)
-		return
+		return false
 	}
 	if !ok {
 		d.c.log.Warn("outstation connection refused: address not allowed", "remote_addr", remote.String())
 		_ = conn.Close()
-		return
+		return false
 	}
-	d.offer(conn, remote, nil)
+	return true
 }
 
 // offer queues a connection of the outstation for the client to take,
@@ -477,13 +530,15 @@ func (c *Client) takeIncoming() {
 	c.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 		defer cancel()
-		go func() {
+		// Close ends the dial; the watcher counts among the client's
+		// goroutines and ends with the dial at the latest.
+		c.wg.Go(func() {
 			select {
 			case <-c.closeCh:
 				cancel()
 			case <-ctx.Done():
 			}
-		}()
+		})
 		if err := c.establish(ctx); err != nil {
 			c.log.Warn("connection of the outstation failed", "error", err)
 		}

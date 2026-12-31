@@ -16,6 +16,12 @@ comparison with other stacks are in
   multi-drop, and the network tests of section 9.
 - Peer results show that go-dnp3 and those stacks agree with each other;
   see [INTEROPERABILITY.md](INTEROPERABILITY.md) for what was run.
+- **Secure Authentication and file transfer rest on two peers, both in
+  Go**: DSC go-dnp3 and cB-Sigma dnp3. No C, C++ or Python implementation in
+  the interop suite has either. Aggressive mode, a master against an
+  outstation that enforces user roles, and reading deadbands back (g34)
+  have no independent evidence at all; they are tested between go-dnp3's
+  own ends ([INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)).
 - **No DNP3 hardware.** No test runs against an RTU or IED, and none of the
   recorded traffic in [testdata/captures](testdata/captures/README.md)
   identifies a physical device: it is software-generated or of unknown
@@ -34,9 +40,11 @@ comparison with other stacks are in
 - Update keys are configured out of band. The remote update key change,
   user management (g120v8, g120v10..v15, certificates) and AES-GMAC are not
   implemented.
-- Aggressive mode is verified between go-dnp3's ends only: no reference
-  stack in the interop suite has it. Its MAC follows Table A-9 since this
-  release; it does not interoperate with go-dnp3 releases before it.
+- Aggressive mode is verified between go-dnp3's ends only: the interop
+  suite does not exercise it with any reference
+  ([INTEROPERABILITY.md](INTEROPERABILITY.md#evidence)). Its MAC follows
+  Table A-9 since v1.11.0; it does not interoperate with go-dnp3
+  releases before v1.11.0.
 - The master does not challenge critical responses from an outstation.
 - Secure Authentication is off by default (IEEE 1815-2012 clause 7.6.1.4.8
   asks for on): a library cannot enable it without keys. On the outstation
@@ -100,6 +108,32 @@ What it rests on, and what is not verified against IEEE 1815-2012:
   config", "Change security config", "Change code" and "Local login"
   included, is the application's to classify (`SecureAuth.Classify`);
   unclassified requests are refused for every role but SINGLEUSER.
+- **The restart clear is refused unless classified.** A master clears
+  the restart indication (IIN1.7) with a WRITE of g80v1 whenever the
+  outstation reports it, after a connect or a restart (go-dnp3's master
+  does so by default, `client.WithAutoClearRestart`). WRITE is critical (Table 7-7),
+  and the outstation requires no permission of its own for a WRITE of g80,
+  so for a user with a role it is refused with error 7, AUTHORIZATION_FAILED,
+  unless `SecureAuth.Classify` classifies it; IIN1.7 then stays set. The
+  same holds for the other critical requests masters send by themselves:
+  the WRITE of time (g50) and RECORD_CURRENT_TIME, and ENABLE_UNSOLICITED
+  and DISABLE_UNSOLICITED of a startup sequence. A `Classify` for the
+  restart clear, as `interop/auth_test.go` (`TestServerSecureAuthRoles`)
+  uses it:
+
+  ```go
+  Classify: func(r server.Request) (secauth.Permissions, bool) {
+  	if r.Function != app.FuncWrite || len(r.Headers) == 0 {
+  		return 0, false
+  	}
+  	for _, h := range r.Headers {
+  		if h.GV != app.G80V1 {
+  			return 0, false
+  		}
+  	}
+  	return secauth.PermMonitorData, true
+  },
+  ```
 - **Roles apply to verified requests only.** A request that is not critical
   is not authenticated and names no user; "Monitor data" is not enforced for
   READ unless READ is made critical.
@@ -187,10 +221,17 @@ defines no coding for it.
   most 8 connections at once, one per source (an IPv4 address, or an IPv6
   /64 prefix), the last place kept for the outstation's address (the IP
   address given to `New`, or that of the last connection the client
-  dialled). Until the client has dialled once, or when the outstation
-  connects from another address, 7 sources with stalled decisions can
-  fill the places, and a connection beyond them is closed without a
-  decision.
+  dialled). That place is kept only once the outstation's address is
+  known: until the client has dialled once when `New` was given a host
+  name, or when the outstation connects from another address, 7 sources
+  with stalled decisions can fill the places, and a connection beyond
+  them is closed without a decision. Over TLS each connection also completes its handshake in its
+  place, within 10 s, before it is offered (since v1.27.1, also with
+  `allow` nil): one whose handshake stalls holds that place, not the end
+  point or the client's own dial. `client.Accept` over a TLS listener
+  takes one connection at a time and completes its handshake before the
+  next: a connection that stays silent, or whose handshake stalls,
+  delays the next by up to 10 s, then is closed.
 
 - **Dialers**: `client.WithDialer` covers the client's TCP and TLS
   connections, its reconnects and its own dial of the dual end point;
@@ -212,6 +253,17 @@ defines no coding for it.
   master address above).
 - **Multi-fragment requests** are not reassembled by the outstation: a
   request is one fragment.
+- **The response timeout runs per fragment, restarted at most 3 times
+  without progress**: each new fragment of a response restarts
+  `client.WithResponseTimeout`. A repeat of the last fragment accepted
+  (IEEE 1815-2012 Table 6-2 rows 8 and 14) and a secure authentication
+  challenge restart it too, at most 3 times between two new fragments
+  (since v1.27.1): an outstation does not retry a solicited response
+  (clause 4.3 Rule 17), so further repeats are confirmed but do not hold
+  the request beyond the running timeout. A response that keeps making
+  progress, fragment by fragment, is bounded by `WithMaxResponse` and by
+  the request's context; automatic tasks run without a deadline, and
+  `Close` ends them.
 - **A READ plans at most four reads of the database**: each header is
   charged with the points it selects (every point of the type for all
   objects, the points within a range, the indexes of a list), against a
@@ -221,7 +273,18 @@ defines no coding for it.
   file blocks before the file is read. The headers beyond the budget are
   answered with IIN2.2. Event headers are not charged: each buffered event
   is reported at most once per response, so the event buffer limits bound
-  them.
+  them. File blocks are read once the database is no longer locked (since
+  v1.27.1): a slow `Read` of a `File` holds its own master's association only.
+- **Freezes and ASSIGN_CLASS have the budget of a READ** (since v1.27.1):
+  the points the headers of IMMED_FREEZE, FREEZE_CLEAR and ASSIGN_CLASS
+  name are counted, each header with the points it selects, against four
+  times the points of the database plus 1024. A FREEZE_AT_TIME is charged
+  per schedule, as each run freezes its own points, and its freezes at
+  once together; a cancellation is not charged. A request beyond it is
+  answered with IIN2.2 and nothing is frozen, scheduled or assigned. Up
+  to `WithMaxScheduledFreezesPerAssociation` schedules of an association
+  (2 by default) can each name that many points. A freeze visits the
+  points its headers name, not every point of the type.
 - **Pattern controls count per point**: `server.WithMaxControls` counts
   every point a pattern control block (g12v2 with its g12v3 mask) operates.
   A block whose mask names more than the limit operates those within it
@@ -231,7 +294,8 @@ defines no coding for it.
   `server.WithMaxFragment` needs.
 - **The master's handler sets its pace**: the `client.Handler` runs on a
   goroutine of its own. While it is 64 fragments or 4 MiB behind (each
-  fragment counted as at least 48 octets per decoded object), unsolicited
+  fragment counted as at least 48 octets per decoded object and per
+  decoded header), unsolicited
   responses are neither processed nor confirmed, so that the outstation
   repeats them, and every automatic task waits (time synchronization,
   restart handling, session key changes, polls); the application's own
@@ -248,9 +312,10 @@ defines no coding for it.
   does not limit it.
 - **Responses up to 16 MiB**: the client collects at most
   `client.WithMaxResponse` octets of one response, all its fragments
-  counted, each fragment as at least 48 octets per decoded object, and
-  abandons a longer one with `dnp3.ErrProtocol` (since v1.14.0; the count
-  per object since v1.15.0). A single densely packed fragment can exceed a
+  counted, each fragment as at least 48 octets per decoded object and 48
+  per decoded object header, and abandons a longer one with
+  `dnp3.ErrProtocol` (since v1.14.0; the count per object since v1.15.0,
+  per header since v1.27.1). A single densely packed fragment can exceed a
   small limit: 2048 octets of packed binary inputs (g1v1) count some
   780 000. An application that reads more in one request raises the limit,
   or `WithMaxResponse(math.MaxInt)` removes it.
@@ -319,7 +384,13 @@ defines no coding for it.
   that code then is abandoned: `Close` returns without it, `Abandoned`
   counts it, `AbandonedRunning` until it ends, and it ends when the code
   returns. `Close` called from such code does not wait for its own
-  goroutine, and counts it.
+  goroutine, and counts it. The library knows its own goroutines only: a
+  `Close` called on a goroutine that the application starts from such
+  code and that code then waits for, the first `Close` or one while
+  another is in progress, waits for that code, which waits for it, until
+  `WithCloseTimeout`; the code's goroutine is then abandoned and both
+  return. Call `Close` from that code itself, or do not wait for the
+  goroutine that calls it.
 - **Decision hooks are bounded**: `WithAuthorizer`, `SecureAuth.Classify`
   and the client's dual end point `allow` run on a goroutine of their own
   for at most `WithDecisionTimeout` (5 s by default, at most 1 min). A call

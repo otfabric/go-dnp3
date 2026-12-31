@@ -75,54 +75,196 @@ identifiers.
 
 ### Entries
 
-| Level | Message | Fields |
-|-------|---------|--------|
-| info | `connected`, `connection opened`, `connection closed` | `remote_addr`, `remote`, `error` |
-| info | `listening` | `address` |
-| info | `request refused by the authorizer` (`server.WithAuthorizer`) | `function`, `error` |
-| info | `time synchronized` | `time` |
-| info | `master reconnected, closing its previous connection` | |
-| info | `unsolicited response given up` | `seq`, `events` |
-| info | `session keys changed` | `user` |
-| info | `connection to the master lost, reconnecting` (`DialAndServe`, also after a failed dial) | `address`, `error` (after a failed dial or TLS handshake, wrapping `dnp3.ErrConnectFailed`), `delay` (the delay before the next attempt, with `Redial.Jitter` applied) |
-| warn | `connection lost`, `reconnect failed` | `error`, `retry_in` (the delay before the next attempt, with `Reconnect.Jitter` applied) |
-| warn | `request failed, retrying` | `function`, `attempt`, `retry_in` (the pause, with `Retry.Jitter` applied), `error` |
-| warn | `automatic task failed` | `task`, `error` |
-| warn | `startup sequence failed` | `error` |
-| warn | `startup step rejected` (the outstation answered a startup step with an error IIN; the sequence goes on) | `step`, `error` |
-| warn | `event buffer overflow` | `master`, `class`, `discarded` |
-| warn | `keep-alive failed` | `remote_addr`, `error` |
-| warn | `authentication failed`, `challenge reply too late`, `aggressive mode request refused` | `user`, `csq` |
-| warn | `session key change refused` | `user`, `ksq` |
-| warn | `session key change failed` | `user`, `error` |
-| warn | `authentication error received` | `user`, `code` |
-| warn | `objects too large for a fragment left out` | `count` |
-| warn | `activation status does not encode`, `activation status too large for a fragment` (the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR) | `error`, `size` |
-| warn | `connection refused: limit reached` (`WithMaxConnections`), `connection refused: limit per source reached` (`WithMaxConnectionsPerSource`, since v1.25.0), `connection refused: address not among WithMasterIPs`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)); also for a stream of `ServeConn` | `remote` (the latest), `limit`, `count` |
-| warn | `outstation connection refused: too many decisions of allow in progress` (dual end point; the place kept for the outstation's address counts only for it), `outstation connection refused: too many decisions of allow in progress for its address` (one IPv4 address or IPv6 /64 has a decision in progress); `outstation connection refused: already connected`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)) | `remote_addr` (the latest), `limit`, `count` |
-| warn | `accept failed` (the outstation's listener; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
-| warn | `dual end point accept failed` (the master's dual end point; it keeps accepting after a pause). Written off the accept loop, combined as above | `error` (the latest), `count` |
-| warn | `TLS handshake failed` (also when it took longer than 10 s) | `remote`, `error` |
-| warn | `fragment dropped` | `error` |
-| warn | `unsolicited response dropped` (the client's handler has 64 fragments it has not taken; the response is not confirmed, and the outstation repeats it) | `error` |
-| warn | `multi-fragment request ignored` | `control` |
-| warn | `frame with invalid FCV bit ignored` | `frame` |
-| warn | `unauthenticated critical broadcast discarded` | `function` |
-| info | `confirmed user data while the link is not reset ignored` | |
-| info | `association ended to give its place to a new master` (`server.WithAssociationIdleAge`, since v1.25.0) | `master`, `events_dropped`, `idle_age` |
-| error | `no random challenge data`, `key status MAC` | `error` |
-| error | `response does not encode` | `fragment`, `error` |
-| error | `panic while serving a request`, `panic while receiving a fragment`, `panic while delivering` (the server's handlers and `FileServer`, or the client's `Handler` or state handler, did not return normally; the request, fragment or notification is lost; the association, client and process go on) | `panic`, `stack` |
-| error | `callback did not return normally` (other application code the library calls: metrics, the logger, a stream, a listener, a dialer, a `StreamOpener`, a `tls.Config` callback, `WithDualEndpoint`'s `allow`, the state handler called by `Close`, the function of `Database.Batch`, the reader or writer of a file transfer; the library goes on as after an error of it, or as if a metrics callback or the logger had returned) | `callback` (what was called, such as `Metrics.OnFrameSent`, `Dialer.DialContext`, `net.Listener.Accept`, `TLS handshake`), `value`, `stack` |
-| error | `callback ended its goroutine: ...` (application code called `runtime.Goexit`: on an association, the request in hand is lost and the association goes on; during a TLS handshake, the connection is closed; on a channel, also in the stream's `Write`, the channel is closed; in the master's handler, the notice is lost; in the dual end point's listener, accepting goes on; in its `allow`, the connection is refused; in a reconnection, the client is disconnected; in a listener's `Close`, `Server.Close` or `Group.Close` closes the rest and ends the goroutine; in the function of `Database.Batch`, nothing it staged is applied) | `goroutine` or `callback`, `remote`, `error` |
-| debug | `challenge answered` | `csq`, `user` |
-| debug | `metrics configured` (at `New`, when `WithMetrics` was given: which optional interfaces were found) | `server_metrics`; `request_metrics`, `client_metrics` |
-| debug | `frame sent`, `frame received` | `frame` |
-| debug | `request sent`, `request received`, `response sent`, `fragment received` | `fragment` |
-| debug | `broadcast sent` | `fragment`, `dest` |
-| debug | `response not confirmed (WithSolicitedConfirm)`, `unsolicited response not confirmed (WithUnsolicitedConfirm)` | `seq` |
-| debug | `frame of a new master dropped: association limit reached` (`server.WithMaxAssociations`, or the source's `WithMaxAssociationsPerSource` since v1.25.0) | `master`, `limit`, `error` |
-| debug | framing, transport and decode errors; ignored frames and fragments | `error`, ... |
+Every entry the library writes, by topic. **Side** is who writes it: the
+master (package `client`), the outstation (package `server`) or both. The
+messages are constant; **Fields** are the keys an entry carries besides
+those of its context (`component`, `remote`, `outstation`, `master`; see
+[Structured logging](#structured-logging)). `TestObservabilityEntries`
+(`observability_doc_test.go`) compares these tables with the logging calls
+of the code, both ways.
+
+#### Connections
+
+| Level | Side | Message | Fields | Notes |
+|-------|------|---------|--------|-------|
+| warn | outstation | `accept failed` | `count`, `error` | the outstation's listener; it keeps accepting after a pause. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | master | `connection lost` | `error` | |
+| warn | master | `connection of the outstation failed` | `error` | |
+| warn | outstation | `connection refused: address not among WithMasterIPs` | `count`, `remote` | Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | outstation | `connection refused: limit per source reached` | `count`, `limit`, `remote` | `WithMaxConnectionsPerSource`, since v1.25.0. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | outstation | `connection refused: limit reached` | `count`, `limit`, `remote` | `WithMaxConnections`. Written off the accept loop, combined while the logger is busy (see [Accept loops](#accept-loops)); also for a stream of `ServeConn` |
+| warn | master | `dual end point accept failed` | `count`, `error` | the master's dual end point; it keeps accepting after a pause. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | both | `keep-alive answered with another function` | `error`, `remote_addr` | |
+| warn | both | `keep-alive failed` | `error`, `remote_addr` | |
+| warn | outstation | `new connection of a master that is connected: rejected (IEEE 1815-2012 clause 13.2.3.3)` | `remote` | |
+| warn | master | `outstation connection refused: address not allowed` | `remote_addr` | `WithDualEndpoint`'s `allow` refused it |
+| warn | master | `outstation connection refused: allow did not return within its bound` | `remote_addr`, `timeout` | `WithDualEndpoint`'s `allow`, bounded by `WithDecisionTimeout` |
+| warn | master | `outstation connection refused: already connected` | `count`, `remote_addr` | Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | master | `outstation connection refused: too many decisions of allow in progress` | `count`, `limit`, `remote_addr` | dual end point; the place kept for the outstation's address counts only for it. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | master | `outstation connection refused: too many decisions of allow in progress for its address` | `count`, `limit`, `remote_addr` | one IPv4 address or IPv6 /64 has a decision in progress. Written off the accept loop, combined while the logger is busy ([Accept loops](#accept-loops)) |
+| warn | master | `outstation connection refused: TLS handshake failed` | `error`, `remote_addr` | the dual end point and `client.Accept` over a TLS listener, since v1.27.1: the connection is closed before it is offered; also when it took longer than 10 s |
+| warn | master | `reconnect failed` | `error`, `retry_in` | `retry_in` is the delay before the next attempt, with `Reconnect.Jitter` applied |
+| warn | outstation | `TLS handshake failed` | `error`, `remote` | also when it took longer than 10 s |
+| info | master | `connected` | `remote_addr` | |
+| info | outstation | `connection closed` | `error`, `remote` | |
+| info | outstation | `connection of the master did not answer the keep-alive: closing it for the new one` | `error` | |
+| info | outstation | `connection opened` | `remote` | |
+| info | outstation | `connection to the master lost, reconnecting` | `address`, `delay`, `error` | `DialAndServe`, also after a failed dial; `error` wraps `dnp3.ErrConnectFailed` after a failed dial or TLS handshake; `delay` is the delay before the next attempt, with `Redial.Jitter` applied |
+| info | outstation | `listening` | `address` | |
+| info | master | `outstation connected to the dual end point` | `remote_addr` | |
+| info | master | `outstation connection dropped: the master's connection has priority` | `remote_addr` | |
+| debug | outstation | `datagram from a master connected elsewhere: not taken` | | |
+
+#### Link and transport layers
+
+| Level | Side | Message | Fields | Notes |
+|-------|------|---------|--------|-------|
+| warn | both | `confirmed user data on a network stream: IEEE 1815-2012 clause 13.2.1.1 forbids it over TCP and UDP` | `local_addr`, `remote_addr` | |
+| warn | both | `confirmed user data refused: receive queue full` | `frame` | |
+| warn | both | `fragment dropped` | `error` | |
+| warn | both | `frame with invalid FCV bit ignored` | `frame` | |
+| info | both | `confirmed user data while the link is not reset ignored` | | |
+| debug | both | `broadcast frame to a master ignored` | `frame` | |
+| debug | both | `broadcast frame without user data ignored` | `frame` | |
+| debug | outstation | `fragment of a connection that waits for a probe: dropped, too many held` | | |
+| debug | both | `frame for unknown address pair dropped` | `dest`, `src` | |
+| debug | both | `frame received` | `frame` | |
+| debug | both | `frame sent` | `frame` | |
+| debug | both | `frame to the self address ignored: not enabled` | `frame` | |
+| debug | both | `frame with the DIR bit of this station's role` | `frame` | |
+| debug | both | `framing error` | `error` | |
+| debug | both | `link reply not sent` | `error` | |
+| debug | both | `partial fragment discarded: segment for another destination` | `dest`, `partial_dest` | |
+| debug | both | `repeated confirmed user data discarded` | `frame` | |
+| debug | both | `repeated segment discarded` | `error` | |
+| debug | both | `segment discarded` | `error` | |
+| debug | both | `test link states while not reset ignored` | | |
+| debug | both | `undecodable fragment dropped` | `error` | |
+| debug | both | `unsolicited secondary frame ignored` | `frame` | |
+
+#### Requests, responses and events
+
+| Level | Side | Message | Fields | Notes |
+|-------|------|---------|--------|-------|
+| error | outstation | `response does not encode` | `error`, `fragment` | |
+| warn | outstation | `activation status does not encode` | `error` | the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR |
+| warn | outstation | `activation status too large for a fragment` | `size` | the `ActivateConfigHandler`'s status; answered with PARAMETER_ERROR |
+| warn | master | `automatic task failed` | `error`, `task` | |
+| warn | outstation | `event buffer overflow` | `class`, `discarded`, `master` | |
+| warn | outstation | `invalid request fragment ignored` | `control` | |
+| warn | outstation | `objects too large for a fragment left out` | `count` | |
+| warn | master | `procedure step rejected` | `error`, `procedure`, `step` | the outstation answered a step of a procedure (`procedure`: `startup` or `restart`) with an error IIN; the procedure goes on |
+| warn | master | `request failed, retrying` | `attempt`, `error`, `function`, `retry_in` | `WithRetry`; `retry_in` is the pause, with `Retry.Jitter` applied. Logged with the request's context |
+| warn | master | `startup sequence failed` | `error` | |
+| warn | master | `the outstation does not support time synchronization: automatic time synchronization off for this connection` | `error` | |
+| warn | master | `unsolicited response dropped` | `error` | the client's handler has 64 fragments it has not taken; the response is not confirmed, and the outstation repeats it |
+| info | outstation | `association ended to give its place to a new master` | `events_dropped`, `idle_age`, `master` | `server.WithAssociationIdleAge`, since v1.25.0 |
+| info | outstation | `file closed after inactivity` | `handle`, `name` | |
+| info | master | `the outstation does not support the LAN time synchronization: using the non-LAN procedure` | `error` | |
+| info | outstation | `time synchronized` | `time` | |
+| info | outstation | `unsolicited response given up` | `events`, `seq` | |
+| debug | master | `abort of failed file transfer failed` | `error` | |
+| debug | master | `automatic task dropped: queue full` | `task` | |
+| debug | outstation | `broadcast confirmation ignored` | `seq` | |
+| debug | master | `broadcast sent` | `dest`, `fragment` | Logged with the request's context |
+| debug | master | `confirmation not sent` | `error` | |
+| debug | outstation | `deferred READ superseded` | `seq` | |
+| debug | outstation | `fragment not sent` | `error` | |
+| debug | master | `fragment received` | `fragment` | |
+| debug | master | `fragment with a UNS bit contradicting its function discarded` | `function`, `uns` | |
+| debug | outstation | `frame from unknown master ignored` | `master` | |
+| debug | outstation | `frame of a new master dropped: association limit reached` | `error`, `limit`, `master` | `server.WithMaxAssociations`, or the source's `WithMaxAssociationsPerSource` since v1.25.0 |
+| debug | master | `new unsolicited response with the previous sequence number: integrity poll` | `seq` | |
+| debug | outstation | `READ deferred until the unsolicited response is confirmed` | `seq` | |
+| debug | outstation | `repeated request answered with the previous response` | `seq` | |
+| debug | outstation | `repeated request answered with the response awaiting confirmation` | `seq` | |
+| debug | master | `repeated response fragment` | `seq` | |
+| debug | master | `repeated unsolicited response ignored` | `seq` | |
+| debug | master | `request function sent to a master ignored` | `function` | |
+| debug | outstation | `request received` | `fragment` | |
+| debug | outstation | `request rejected` | `error` | |
+| debug | master | `request sent` | `fragment` | Logged with the request's context |
+| debug | master | `response fragment out of sequence ignored` | `seq`, `want` | |
+| debug | outstation | `response function sent to an outstation ignored` | `function` | |
+| debug | master | `response nobody waits for ignored` | `seq` | |
+| debug | outstation | `response not confirmed` | `seq` | |
+| debug | master | `response not confirmed (WithSolicitedConfirm)` | `seq` | |
+| debug | outstation | `response sent` | `fragment` | |
+| debug | outstation | `SELECT with the sequence number of the selection discarded` | `seq` | |
+| debug | outstation | `unexpected confirmation ignored` | `seq` | |
+| debug | outstation | `unexpected unsolicited confirmation ignored` | `seq` | |
+| debug | master | `unsolicited response not confirmed (WithUnsolicitedConfirm)` | `seq` | |
+| debug | outstation | `unsolicited response regenerated` | `attempt`, `seq` | |
+| debug | outstation | `unsolicited response repeated` | `attempt`, `seq` | |
+| debug | outstation | `unsolicited response series ended by DISABLE_UNSOLICITED` | `events`, `seq` | |
+| debug | outstation | `unsolicited response superseded by a deferred READ` | `events`, `seq` | |
+
+#### Secure Authentication
+
+| Level | Side | Message | Fields | Notes |
+|-------|------|---------|--------|-------|
+| error | outstation | `key status MAC` | `error` | the MAC of a key status could not be computed |
+| error | outstation | `max authentication failures exceeded again after max authentication rekeys: possible attack` | `failures`, `rekeys` | |
+| error | outstation | `max session key status requests exceeded within the expected key change interval: possible attack` | `interval`, `max`, `requests`, `user` | |
+| warn | outstation | `aggressive mode broadcast refused` | `csq`, `user` | |
+| warn | outstation | `aggressive mode request discarded: aggressive mode is disabled` | `seq` | |
+| warn | outstation | `aggressive mode request refused` | `csq`, `user` | |
+| warn | master | `authenticated confirmation not possible: plain confirmation sent` | `error`, `seq` | |
+| warn | both | `authentication error received` | `code`, `csq`, `user` | |
+| warn | master | `authentication error received for no pending request` | `code`, `seq`, `user` | |
+| warn | outstation | `authentication failed` | `csq`, `user` | |
+| warn | master | `authentication failed: max authentication rekeys reached, session keys not changed` | | |
+| warn | outstation | `challenge not answered within the reply timeout` | `csq` | |
+| warn | master | `challenge of a confirmation not answered` | `error` | |
+| warn | outstation | `closing the TCP connection` | | over TCP, after `max authentication failures exceeded again after max authentication rekeys: possible attack` |
+| warn | master | `key status not authentic: possible attack` | `ksq`, `mac`, `user` | |
+| warn | outstation | `max authentication failures exceeded: session keys invalid` | `failures` | |
+| warn | outstation | `max reply timeouts exceeded: session keys invalid` | `reply_timeouts` | |
+| warn | master | `outstation restarted: max rekeys due to restarts reached, session keys not changed` | | |
+| warn | outstation | `request discarded: a challenge waits for its reply` | `function`, `seq` | |
+| warn | outstation | `session key change refused` | `error`, `ksq`, `user` | |
+| warn | outstation | `session key status request discarded: a challenge waits for its reply` | `user` | |
+| warn | outstation | `session key status request for an unknown user` | `user` | |
+| warn | master | `the outstation does not support aggressive mode: not used again on this connection` | | |
+| warn | outstation | `unauthenticated critical broadcast discarded` | `function` | |
+| warn | outstation | `unexpected challenge reply discarded` | `csq`, `user` | |
+| info | master | `outstation restarted: changing the session keys` | | |
+| info | outstation | `request refused by the user's role` | `error`, `function`, `user` | Secure Authentication user roles; answered with error 7, AUTHORIZATION_FAILED |
+| info | outstation | `secure authentication user removed` | `user` | |
+| info | outstation | `secure authentication user set` | `replaced`, `role`, `user` | |
+| info | both | `session keys changed` | `user` | |
+| info | outstation | `session keys expired: not changed within the expected interval or count` | `messages`, `user` | |
+| info | outstation | `session keys forgotten: the user's credentials changed` | `user` | |
+| debug | outstation | `authentication error not sent: max error messages sent exceeded` | `code` | |
+| debug | master | `authentication response nobody waits for discarded` | `seq` | |
+| debug | outstation | `broadcast authentication request discarded` | `function` | |
+| debug | master | `challenge answered` | `csq`, `user` | |
+| debug | master | `key change count reached` | `messages` | |
+| debug | master | `request sent without aggressive mode: over the request fragment limit with it` | `function`, `limit`, `octets` | |
+
+#### Application code
+
+| Level | Side | Message | Fields | Notes |
+|-------|------|---------|--------|-------|
+| error | both | `callback did not return normally` | `callback`, `stack`, `value` | other application code the library calls: metrics, the logger, a stream, a listener, a dialer, a `StreamOpener`, a `tls.Config` callback, `WithDualEndpoint`'s `allow`, the state handler called by `Close`, the function of `Database.Batch`, the reader or writer of a file transfer. `callback` names it, such as `Metrics.OnFrameSent`, `Dialer.DialContext`, `net.Listener.Accept`, `TLS handshake`. The library goes on as after an error of it, or as if a metrics callback or the logger had returned |
+| error | outstation | `callback ended its goroutine` | `callback`, `error` | a listener's `Close` called by `Server.Close` or `Group.Close` called `runtime.Goexit`; `Close` closes the rest |
+| error | outstation | `callback ended its goroutine during the TLS handshake: connection closed` | `remote` | |
+| error | both | `callback ended its goroutine: channel closed` | `callback`, `error`, `goroutine` | a stream, also in its `Write`, or a metrics callback on a channel's goroutine |
+| error | outstation | `callback ended its goroutine: nothing of the batch applied, no events reported` | `callback`, `error` | the function of `Database.Batch` |
+| error | master | `callback ended its goroutine: outstation connection refused` | `error`, `remote_addr` | `WithDualEndpoint`'s `allow` |
+| error | master | `callback ended its goroutine: reconnection ended` | `error` | a `Dialer` or `StreamOpener` during a reconnection; the client is disconnected |
+| error | outstation | `callback ended its goroutine: refused` | `callback`, `error` | `WithAuthorizer` or `SecureAuth.Classify` |
+| error | outstation | `callback ended its goroutine: the association goes on without the request in hand` | | a server handler |
+| error | master | `callback ended its goroutine: the dual end point goes on accepting` | `count`, `error` | the dual end point's listener |
+| error | master | `callback ended its goroutine: the notice in hand is lost, delivery goes on` | `error` | the master's `Handler` |
+| error | master | `panic while delivering` | `panic`, `stack` | the client's `Handler` or state handler did not return normally; the notification is lost, the client goes on |
+| error | master | `panic while receiving a fragment` | `panic`, `stack` | the client's `Handler` did not return normally; the fragment is lost, the client goes on |
+| error | outstation | `panic while serving a request` | `panic`, `stack` | a server handler or `FileServer` did not return normally; the request is lost, the association goes on |
+| warn | both | `close: goroutines abandoned in the application's code` | `count`, `timeout` | `Close` stopped waiting after `WithCloseTimeout` |
+| warn | outstation | `close: goroutines of the group abandoned in the application's code` | `count`, `timeout` | `Group.Close` stopped waiting after its close timeout |
+| warn | outstation | `decision hook did not return within its bound: refused` | `hook`, `timeout` | `WithAuthorizer` or `SecureAuth.Classify`, bounded by `WithDecisionTimeout` |
+| info | outstation | `request refused by the authorizer` | `error`, `function` | `server.WithAuthorizer` |
+| debug | both | `metrics configured` | `client_metrics`, `request_metrics`, `server_metrics` | at `New`, when `WithMetrics` was given: which optional interfaces were found |
 
 ## Metrics
 

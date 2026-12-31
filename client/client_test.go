@@ -333,11 +333,18 @@ func TestStateHandlerAndLogging(t *testing.T) {
 	if _, err := c.IntegrityPoll(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
+	// Changes the handler has not taken yet are delivered as one, the
+	// latest: connected is folded into disconnected when the handler has
+	// not taken it by Close (CI, Go 1.27: states [connecting
+	// disconnected]). Sync waits until the handler has returned from the
+	// changes queued before it.
+	if err := c.Sync(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
 	_ = c.Close()
 	mu.Lock()
 	defer mu.Unlock()
-	// Changes the handler has not taken yet are delivered as one, the
-	// latest: connecting may be folded into connected.
+	// Connecting may be folded into connected.
 	connected := slices.Index(states, dnp3.StateConnected)
 	if connected < 0 || states[len(states)-1] != dnp3.StateDisconnected ||
 		slices.Index(states, dnp3.StateConnecting) > connected {

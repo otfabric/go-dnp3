@@ -9,8 +9,8 @@ None of this is a conformance claim. Nothing is certified: only the DNP Users
 Group certifies devices, and go-dnp3 declares no subset level. Peer results
 show that go-dnp3 and those stacks agree with each other.
 
-Status: go-dnp3 v1.26.0, dnp3-interop v0.13.2 (opendnp3 3.1.2, DSC go-dnp3
-v0.9.1, dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1), dnp3c 0.3.0;
+Status: go-dnp3 v1.27.1, dnp3-interop v0.13.4 (opendnp3 3.1.2, DSC go-dnp3
+v0.11.0, dnp3py 0.6.0, cB-Sigma dnp3 v0.3.2, nfm-dnp3 1.0.1), dnp3c 0.3.0;
 recorded traffic: 182 captures of other software
 ([testdata/captures](../testdata/captures/README.md), classes C and D, no
 identified hardware), decoded, cross-checked with Wireshark and a
@@ -20,12 +20,15 @@ conformance runner's log, and replayed against both roles.
 
 | Platform | Built | Tests run in CI |
 |---|---|---|
-| Linux amd64 | `make cross` | everything: tests with race detector, e2e, fuzz, interop, conformance |
-| Linux arm64, arm | `make cross` | no |
+| Linux amd64 | `make cross` | everything: tests with race detector, e2e, fuzz, interop, conformance; the tests on one processor under a quarter of a processor (`make test-cpu1`); weekly an hour's soak (`make soak`) |
+| Linux arm64 | `make cross` | tests with race detector (`make test`, `ubuntu-24.04-arm`) |
+| Linux 386 | `make cross` | tests, without race detector (`make test-386`) |
+| Linux arm | `make cross` | no |
 | macOS arm64 | `make cross` | no |
 | Windows amd64 | `make cross` | no |
 
-`make cross` is run by hand, not by CI. The library packages use the standard
+`make cross` runs in CI (`Cross-compile`) and type-checks the tests for each
+platform ([TESTING.md](../TESTING.md#tiers)). The library packages use the standard
 library only ([README.md](../README.md#install)). Serial ports are opened by
 the application and handed over as a byte stream.
 
@@ -39,6 +42,13 @@ or against scripted peers. **Independent** names the software that is not
 go-dnp3 and exchanged the feature with it in `make interop`: **M** with
 go-dnp3 as master, **O** with go-dnp3 as outstation. One independent peer means
 the feature rests on that one implementation.
+
+Secure Authentication and file transfer rest on two independent peers, DSC
+go-dnp3 and cB-Sigma dnp3, both written in Go; none of the other peers
+implements either. Aggressive mode, a go-dnp3 master against an outstation
+that enforces user roles, and the read back of deadbands have no
+independent peer: their evidence is go-dnp3's own tests
+([INTEROPERABILITY.md](../INTEROPERABILITY.md#evidence)).
 
 | Feature | Status | Own tests | Independent |
 |---|:---:|---|---|
@@ -65,7 +75,7 @@ the feature rests on that one implementation.
 | Analog freeze | ✅ | `server/freeze_test.go` | opendnp3: O; DSC go-dnp3: M; dnp3py: O; cB-Sigma dnp3: O; nfm-dnp3: O |
 | Frozen analog inputs (g31) | ✅ | `server/freeze_test.go` | DSC go-dnp3: M O; cB-Sigma dnp3: O; nfm-dnp3: O |
 | Assign class | ✅ | `TestAssignClassAndFreeze` | opendnp3: M O; DSC go-dnp3: M; dnp3py: O; cB-Sigma dnp3: M O; nfm-dnp3: O |
-| Deadbands (g34) | ✅ | `server/commandevents_test.go` | DSC go-dnp3: M O, write only; cB-Sigma dnp3: M O, write only; nfm-dnp3: O, write only |
+| Deadbands (g34) | ✅ | `server/commandevents_test.go` | DSC go-dnp3: M O, write only; cB-Sigma dnp3: M O, write only; nfm-dnp3: O, write only. Read back: none |
 | Device attributes | ✅ | `e2e/attributes_test.go`, `TestAttributes` | DSC go-dnp3: M O; cB-Sigma dnp3: O |
 | Command events (g13, g43) | ✅ | `e2e/commandevents_test.go` | opendnp3: O; DSC go-dnp3: M O; cB-Sigma dnp3: O |
 | Time and interval (g50v4) | ✅ | `server/commandevents_test.go` | opendnp3: O; DSC go-dnp3: M; cB-Sigma dnp3: O |
@@ -79,8 +89,8 @@ the feature rests on that one implementation.
 | File transfer, outstation | ✅ | `TestFiles`, `server/file_test.go` | DSC go-dnp3; cB-Sigma dnp3 |
 | Secure Authentication v5: challenges, session key change | ✅ | `e2e/auth_test.go` | DSC go-dnp3: M O; cB-Sigma dnp3: M O |
 | Secure Authentication v5: statistics | ✅ | `TestSecurityStatistics`, `secauth/stats_test.go` | DSC go-dnp3: M O; cB-Sigma dnp3: O |
-| Secure Authentication v5: user roles (Table 7-12), application-provisioned update keys, outstation | ◐ table from EPRI 3002003736, not the normative text ([LIMITATIONS.md](../LIMITATIONS.md#secure-authentication-user-roles)) | `server/users_test.go`, `secauth/roles_test.go`, `e2e/roles_test.go` | DSC go-dnp3: O; cB-Sigma dnp3: O (their masters acting for one user) |
-| Secure Authentication v5: aggressive mode | ◐ | `server/aggressive_test.go`, `client/keys_test.go` | none: no peer in dnp3-interop has it |
+| Secure Authentication v5: user roles (Table 7-12), application-provisioned update keys, outstation | ◐ table from EPRI 3002003736, not the normative text ([LIMITATIONS.md](../LIMITATIONS.md#secure-authentication-user-roles)) | `server/users_test.go`, `secauth/roles_test.go`, `e2e/roles_test.go` | DSC go-dnp3: O; cB-Sigma dnp3: O (their masters acting for one user). As master against an outstation with roles: none |
+| Secure Authentication v5: aggressive mode | ◐ | `server/aggressive_test.go`, `client/keys_test.go` | none: not exercised by `make interop` |
 | Update key change, user management, certificates (g120v8, v10..v15) | ⚙ objects only | | none |
 | AES-GMAC | — | | |
 | Challenges of critical responses by the master | — | | |

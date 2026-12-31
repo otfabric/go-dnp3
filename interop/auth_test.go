@@ -56,7 +56,7 @@ var (
 func TestClientSecureAuth(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "secureAuthentication")
 			s := startServer(t, a, "--sa-update-key", hex.EncodeToString(updateKey))
 			operate := func(c *client.Client, code app.OpType) {
@@ -133,7 +133,7 @@ func TestClientSecureAuth(t *testing.T) {
 func TestServerSecureAuth(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "secureAuthentication")
 			st, err := newStation(a.fixture(t), server.WithSecureAuthentication(server.SecureAuth{
 				User: secauth.User{Number: 1, UpdateKey: updateKey}}))
@@ -188,7 +188,7 @@ func TestServerSecureAuthRoles(t *testing.T) {
 	requireDocker(t)
 	viewerKey, operatorKey := bytes.Repeat([]byte{0x71}, 16), bytes.Repeat([]byte{0x82}, 32)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "secureAuthentication")
 			var mu sync.Mutex
 			var decisions []server.SecurityEvent

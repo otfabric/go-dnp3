@@ -81,7 +81,7 @@ func valueOf(v app.Value) any {
 func TestClientIntegrityPoll(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
 			c := dialRef(t, s)
 			res, err := c.IntegrityPoll(tctx(t))
@@ -117,7 +117,7 @@ func TestClientIntegrityPoll(t *testing.T) {
 func TestClientReadRanges(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
 			c := dialRef(t, s)
 			res, err := c.Read(tctx(t), app.IndexRange(app.G30V0, 0, 1), app.IndexRange(app.G1V1, 0, 4))
@@ -149,7 +149,7 @@ func TestClientReadRanges(t *testing.T) {
 func TestClientControls(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
 			c := dialRef(t, s)
 			ctx := tctx(t)
@@ -213,7 +213,7 @@ func refused(err error, status app.CommandStatus) bool {
 func TestClientEvents(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
 			c := dialRef(t, s)
 			ctx := tctx(t)
@@ -248,7 +248,7 @@ func TestClientEvents(t *testing.T) {
 func TestClientUnsolicited(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "unsolicited")
 			s := startServer(t, a)
 			got := make(chan client.Measurement, 16)
@@ -285,7 +285,7 @@ func TestClientTimeSync(t *testing.T) {
 			proc client.TimeSync
 			feat string
 		}{{"lan", client.TimeSyncLAN, "timeSyncLan"}, {"non-lan", client.TimeSyncNonLAN, "timeSyncNonLan"}} {
-			t.Run(a.name+"/"+p.name, func(t *testing.T) {
+			runPeerNamed(t, a, a.name+"/"+p.name, func(t *testing.T) {
 				a.need(t, p.feat)
 				s := startServer(t, a)
 				c := dialRef(t, s)
@@ -322,7 +322,7 @@ func TestClientTimeSync(t *testing.T) {
 func TestClientDefaults(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -370,7 +370,7 @@ func TestClientRestart(t *testing.T) {
 			if cold {
 				name = a.name + "/cold"
 			}
-			t.Run(name, func(t *testing.T) {
+			runPeerNamed(t, a, name, func(t *testing.T) {
 				// A fresh outstation for each: a restart in progress may
 				// refuse the next one (ALREADY_EXECUTING).
 				s := startServer(t, a)
@@ -392,8 +392,9 @@ func TestClientRestart(t *testing.T) {
 func TestClientFreeze(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			s := startServer(t, a)
+			uncleared := expectKnownBug(t, a, "freeze-clear-without-frozen")
 			c := dialRef(t, s)
 			ctx := tctx(t)
 			if err := c.Freeze(ctx, true, false, app.AllObjects(app.G20V0)); err != nil {
@@ -406,7 +407,7 @@ func TestClientFreeze(t *testing.T) {
 			for _, m := range res.Measurements() {
 				v := m.Value.(app.Counter).Value
 				switch {
-				case m.GV.Group() == 20 && v != 0 && (m.Index != 2 || !knownBug(t, a, "freeze-clear-without-frozen")):
+				case m.GV.Group() == 20 && v != 0 && (m.Index != 2 || !uncleared.shows()):
 					t.Errorf("counter %d not cleared: %d", m.Index, v)
 				case m.GV.Group() == 21 && m.Index == 0 && v != 123456:
 					t.Errorf("frozen counter 0 = %d", v)
@@ -419,7 +420,7 @@ func TestClientFreeze(t *testing.T) {
 func TestClientAssignClass(t *testing.T) {
 	requireDocker(t)
 	for _, a := range adapters(t) {
-		t.Run(a.name, func(t *testing.T) {
+		runPeer(t, a, func(t *testing.T) {
 			a.need(t, "assignClassServer")
 			s := startServer(t, a)
 			c := dialRef(t, s)
