@@ -272,10 +272,14 @@ func (c *Client) Connect(ctx context.Context) error {
 // itself: it waits for a Connect in progress, the reconnects of
 // WithReconnect, or the dual end point (WithDualEndpoint), whose
 // connection from the outstation the client takes while it is idle, also
-// after a Connect whose own dial failed. A channel whose startup sequence
-// fails there is closed, and WaitConnected goes on waiting. The dual end
-// point listens from the first Connect: call Connect before. Since
-// v1.29.0.
+// after a Connect whose own dial failed. A channel of Connect, or of the
+// dual end point taken while the client is idle, whose startup sequence
+// fails is closed, and WaitConnected goes on waiting. A reconnect of
+// WithReconnect whose startup sequence fails keeps its channel, as before
+// v1.29.0: the client stays connected on it and WaitConnected returns
+// nil; so does a connection of the dual end point that a reconnect takes.
+// The dual end point listens from the first Connect: call Connect before.
+// Since v1.29.0.
 //
 //	if err := c.Connect(ctx); errors.Is(err, dnp3.ErrConnectFailed) {
 //		err = c.WaitConnected(ctx) // the outstation may connect to the dual end point

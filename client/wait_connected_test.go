@@ -184,3 +184,59 @@ func TestWaitConnectedClosed(t *testing.T) {
 		t.Fatalf("WaitConnected after Close: %v", err)
 	}
 }
+
+// TestWaitConnectedReconnectStartupFails pins what WaitConnected documents
+// for WithReconnect: a reconnect whose startup sequence fails keeps its
+// channel, as before v1.29.0, so the client is connected on it and
+// WaitConnected returns nil.
+func TestWaitConnectedReconnectStartupFails(t *testing.T) {
+	_, addr := outstation(t)
+	// An outstation that never answers: it takes the connections and
+	// reads what the client sends.
+	mute := listenTCP(t)
+	go func() {
+		for {
+			conn, err := mute.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, conn) }()
+		}
+	}()
+	var opened atomic.Int32
+	open := func(ctx context.Context) (io.ReadWriteCloser, net.Addr, error) {
+		target := addr
+		if opened.Add(1) > 1 {
+			target = mute.Addr().String()
+		}
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, "tcp", target)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn, conn.RemoteAddr(), nil
+	}
+	c, err := Dial(testCtx(t), "outstation", WithStream(open), WithResponseTimeout(200*time.Millisecond),
+		WithReconnect(Reconnect{MinDelay: 10 * time.Millisecond, MaxDelay: 50 * time.Millisecond}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	c.mu.Lock()
+	first := c.ch
+	c.mu.Unlock()
+	first.Close(errors.New("test: connection lost"))
+	waitFor(t, "the reconnect to the mute outstation", func() bool { return opened.Load() > 1 })
+	if err := c.WaitConnected(testCtx(t)); err != nil {
+		t.Fatalf("WaitConnected after a reconnect whose startup failed: %v", err)
+	}
+	c.mu.Lock()
+	ch := c.ch
+	c.mu.Unlock()
+	if ch == nil || ch == first || c.State() != dnp3.StateConnected {
+		t.Fatalf("after the reconnect: channel %p (first %p), state %v", ch, first, c.State())
+	}
+	if _, err := c.IntegrityPoll(testCtx(t)); !errors.Is(err, dnp3.ErrTimeout) {
+		t.Fatalf("a poll on the kept channel of the mute outstation: %v", err)
+	}
+}

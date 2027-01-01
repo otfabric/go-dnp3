@@ -27,6 +27,28 @@ func listenedAddr(t *testing.T, addr func() net.Addr) net.Addr {
 	}
 }
 
+// serving waits up to 5 seconds until n listeners serve, as counted by
+// count under its owner's mutex.
+func serving(t *testing.T, n int, count func() int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for count() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d listeners serve, want %d", count(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// serverListeners counts the listeners s serves.
+func serverListeners(s *Server) func() int {
+	return func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.listeners)
+	}
+}
+
 // returned checks that served delivers want within 5 seconds.
 func returned(t *testing.T, served <-chan error, want error) {
 	t.Helper()
@@ -66,7 +88,13 @@ func TestServerListenAddr(t *testing.T) {
 	// A second one: the first one's address is reported.
 	served2 := make(chan error, 1)
 	go func() { served2 <- s.ListenAndServe("127.0.0.1:0") }()
-	time.Sleep(50 * time.Millisecond)
+	serving(t, 2, serverListeners(s))
+	s.mu.Lock()
+	two := len(s.listenedOn)
+	s.mu.Unlock()
+	if two != 2 {
+		t.Fatalf("%d listeners of ListenAndServe recorded, want 2", two)
+	}
 	if got := s.ListenAddr(); got.String() != a.String() {
 		t.Fatalf("ListenAddr with two: %v, want the first %v", got, a)
 	}
@@ -121,7 +149,7 @@ func TestServerListenAddrServeAndTLS(t *testing.T) {
 	}
 	servedOwn := make(chan error, 1)
 	go func() { servedOwn <- s.Serve(l) }()
-	time.Sleep(50 * time.Millisecond)
+	serving(t, 1, serverListeners(s))
 	if a := s.ListenAddr(); a != nil {
 		t.Fatalf("ListenAddr with Serve only: %v", a)
 	}
@@ -149,6 +177,7 @@ func TestGroupListenAddr(t *testing.T) {
 	}
 	servedOwn := make(chan error, 1)
 	go func() { servedOwn <- g.Serve(l) }()
+	serving(t, 1, func() int { return groupListeners(g) })
 	served := make(chan error, 1)
 	go func() { served <- g.ListenAndServe("127.0.0.1:0") }()
 	a := listenedAddr(t, g.ListenAddr)

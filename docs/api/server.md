@@ -1862,7 +1862,7 @@ LimitStats returns what the server's limits refused, and the associations that g
 func (s *Server) ListenAddr() net.Addr
 ```
 
-ListenAddr returns the address a ListenAndServe of the server listens on, for example the port the system chose for an addr with port 0: from when it listens, before it accepts its first connection, until it returns. With several in progress, it returns that of the one that began first; nil when none is. The listeners given to Serve are the application's, whose address it knows: ListenAddr leaves them out. Since v1.29.0.
+ListenAddr returns the address a ListenAndServe of the server listens on, for example the port the system chose for an addr with port 0: from when it listens, before it accepts its first connection, until it returns. With several in progress, it returns that of the one that began first; nil when none is. The listeners given to Serve are the application's, whose address it knows: ListenAddr leaves them out. A caller that runs ListenAndServe on a goroutine of its own polls ListenAddr until it is not nil. Since v1.29.0.
 
 #### func (Server) ListenAndServe
 

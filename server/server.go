@@ -334,8 +334,9 @@ func (s *Server) ListenAndServe(addr string) error {
 // when it listens, before it accepts its first connection, until it
 // returns. With several in progress, it returns that of the one that
 // began first; nil when none is. The listeners given to Serve are the
-// application's, whose address it knows: ListenAddr leaves them out.
-// Since v1.29.0.
+// application's, whose address it knows: ListenAddr leaves them out. A
+// caller that runs ListenAndServe on a goroutine of its own polls
+// ListenAddr until it is not nil. Since v1.29.0.
 func (s *Server) ListenAddr() net.Addr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
