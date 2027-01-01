@@ -10,6 +10,7 @@ import (
 
 	"github.com/otfabric/go-dnp3/app"
 	"github.com/otfabric/go-dnp3/internal/channel"
+	"github.com/otfabric/go-dnp3/secauth"
 )
 
 // TestIINOrderedByReception: what the master records of the internal
@@ -242,9 +243,10 @@ func TestIINOfAnEarlierChannel(t *testing.T) {
 // TestRestartKeptAtItsFirstReport: IIN1.7 reported again while the
 // outstation has not answered without it since is the same restart (IEEE
 // 1815-2012 clause 5.1.1.1.2 Rule 2: it stays set until the master clears
-// it); one reported after a response without it is a new restart. The
-// reports are ordered by when they were received, whatever the order they
-// are handled in.
+// it); one reported after a response without it is a new restart, which
+// calls for a session key change (clause 7.5.4.2) unless it is the one the
+// channel's first responses report. The reports are ordered by when they
+// were received, whatever the order they are handled in.
 func TestRestartKeptAtItsFirstReport(t *testing.T) {
 	type step struct {
 		iin app.IIN
@@ -252,34 +254,79 @@ func TestRestartKeptAtItsFirstReport(t *testing.T) {
 	}
 	restart := app.IINDeviceRestart
 	for _, tc := range []struct {
-		name    string
-		steps   []step // in the order they are handled
-		at      uint64 // the restart the procedure works from
-		requeue bool   // the last step queues the procedure again
+		name  string
+		steps []step // in the order they are handled
+		at    uint64 // the restart the procedure works from
+		rekey bool   // a session key change is due
+		last  restartClass
 	}{
-		{"reported again", []step{{restart, 1}, {restart, 2}}, 1, false},
-		{"reported again after a clear", []step{{restart, 1}, {restart, 2}, {0, 3}, {restart, 4}}, 4, false},
+		{"the channel's first restart", []step{{restart, 1}}, 1, false, restartClass{queue: true}},
+		{"reported again", []step{{restart, 1}, {restart, 2}}, 1, false, restartClass{queue: true}},
+		{"reported again after a clear", []step{{restart, 1}, {restart, 2}, {0, 3}, {restart, 4}}, 4, true,
+			restartClass{queue: true, newRestart: true}},
+		{"reported twice after a clear", []step{{0, 1}, {restart, 2}, {restart, 3}}, 2, true, restartClass{queue: true}},
 		// An application's response, handled on its request's goroutine
 		// after a later unsolicited response.
-		{"an older report handled late", []step{{restart, 5}, {restart, 7}, {restart, 9}, {restart, 8}}, 5, false},
-		{"the first report handled last", []step{{restart, 6}, {restart, 5}}, 5, false},
-		{"an older report of an earlier restart handled late", []step{{restart, 1}, {0, 3}, {restart, 4}, {restart, 2}}, 4, false},
+		{"an older report handled late", []step{{restart, 5}, {restart, 7}, {restart, 9}, {restart, 8}}, 5, false, restartClass{queue: true}},
+		{"the first report handled last", []step{{0, 1}, {restart, 6}, {restart, 5}}, 5, true, restartClass{queue: true}},
+		{"an older report of an earlier restart handled late", []step{{restart, 1}, {0, 3}, {restart, 4}, {restart, 2}}, 4, true, restartClass{}},
 		// The answer to the clear handled after the unsolicited response
 		// of a new restart received after it.
-		{"a new restart handled before the clear", []step{{restart, 1}, {restart, 9}, {restart, 11}, {0, 10}}, 11, true},
-		{"a response without IIN1.7 older than the restart", []step{{restart, 5}, {0, 4}}, 5, false},
+		{"a new restart handled before the clear", []step{{restart, 1}, {restart, 9}, {restart, 11}, {0, 10}}, 11, true,
+			restartClass{queue: true, requeue: true, newRestart: true}},
+		{"a response without IIN1.7 older than the restart", []step{{restart, 5}, {0, 4}}, 5, false, restartClass{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var p procState
 			p.reset(TimeSyncNone, false, 0)
-			requeue := false
+			var cl restartClass
 			for _, s := range tc.steps {
-				_, requeue = p.report(s.iin, s.rx, s.iin.Has(restart), false, nil)
+				cl = p.classify(s.iin, s.rx, s.iin.Has(restart))
+				p.report(s.iin, s.rx, s.iin.Has(restart), cl.newRestart, nil)
 			}
-			if at, _, _ := p.lastRestart(); at != tc.at || requeue != tc.requeue {
-				t.Errorf("restart at %d, queued again %t; want %d, %t", at, requeue, tc.at, tc.requeue)
+			at, rekey, _ := p.lastRestart()
+			if at != tc.at || cl != tc.last {
+				t.Errorf("restart at %d, last report %+v; want %d, %+v", at, cl, tc.at, tc.last)
+			}
+			if rekey != tc.rekey {
+				t.Errorf("session key change due %t, want %t", rekey, tc.rekey)
 			}
 		})
+	}
+}
+
+// TestRestartRequeuedChangesTheKeys: a restart that a late response
+// without IIN1.7 shows to be new queues the restart procedure again with
+// the session key change it calls for (IEEE 1815-2012 clause 7.5.4.2).
+func TestRestartRequeuedChangesTheKeys(t *testing.T) {
+	c := authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey})
+	_ = c.Close() // the queued tasks stay for the test to see
+	c.proc.reset(TimeSyncNone, false, 0)
+	ctx := t.Context()
+	c.onIIN(ctx, app.IINDeviceRestart, 1)
+	c.onIIN(ctx, app.IINDeviceRestart, 3) // a new restart, handled before the clear's answer
+	if _, rekey, _ := c.proc.lastRestart(); rekey {
+		t.Fatal("session key change for the channel's first restart")
+	}
+	// The restart procedure queued so far runs (it is taken off the queue).
+	c.taskMu.Lock()
+	for len(c.tasks) > 0 {
+		<-c.tasks
+	}
+	clear(c.queued)
+	c.taskMu.Unlock()
+	c.onIIN(ctx, 0, 2) // the clear's answer
+	if at, rekey, _ := c.proc.lastRestart(); at != 3 || !rekey {
+		t.Errorf("restart at %d, session key change %t; want 3, true", at, rekey)
+	}
+	c.taskMu.Lock()
+	queued := c.queued["restart"]
+	c.taskMu.Unlock()
+	if !queued {
+		t.Error("restart procedure not queued again by the clear's answer")
+	}
+	if s := c.SecurityStatistics(); s[secauth.StatRekeysDueToRestarts] != 1 {
+		t.Errorf("rekeys due to restarts %d, want 1", s[secauth.StatRekeysDueToRestarts])
 	}
 }
 

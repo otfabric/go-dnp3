@@ -132,16 +132,25 @@ func (p *procState) current(rx uint64) bool {
 	return rx > p.begun
 }
 
-// report records the internal indications of a response received as
-// fragment rx (Client.rx) and, when they report a restart that the
-// restart procedure answers (restart), the restart: with rekey, the
-// session key change it calls for and the session key in use. Both under
-// one lock, so that a reader that sees IIN1.7 of a report also sees the
-// session key change it calls for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2
-// step 1). The indications become the outstation's latest only when no
-// fragment received after rx was reported before: latest says so. A
-// fragment received before the channel began reports nothing: current is
-// false.
+// restartClass is what a response's report means for the restart
+// procedure (procState.classify).
+type restartClass struct {
+	// queue: the restart procedure runs for the report.
+	queue bool
+	// requeue: a response without IIN1.7 handled after a later report of
+	// it shows that report to be a new restart.
+	requeue bool
+	// newRestart: the report shows a restart that calls for a session key
+	// change (IEEE 1815-2012 clause 7.5.4.2): IIN1.7 set after a response
+	// of the channel without it. The restart that a channel's first
+	// responses report is the one the keys were changed for at connect.
+	newRestart bool
+}
+
+// classify returns what the report of the indications iin of fragment rx
+// would mean, with restart when they report a restart the restart
+// procedure answers; report records it. Under reportMu, which orders the
+// reports, so that report finds the state classify read.
 //
 // IIN1.7 stays set until the master clears it (clause 5.1.1.1.2 Rule 2
 // step 2): the reports of IIN1.7 received after the latest response
@@ -151,36 +160,63 @@ func (p *procState) current(rx uint64) bool {
 // were received in (a solicited response on its request's goroutine, an
 // unsolicited one on the session's), so a response without IIN1.7 can be
 // handled after a later report of it: that report is then a new restart,
-// and requeue says that the restart procedure must run for it again.
-func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest, requeue bool) {
+// whose first report is not known; the latest is taken, which may repeat
+// a step but misses none. A report older than the latest response without
+// IIN1.7 is of a restart already answered.
+func (p *procState) classify(iin app.IIN, rx uint64, restart bool) restartClass {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.classifyLocked(iin, rx, restart)
+}
+
+func (p *procState) classifyLocked(iin app.IIN, rx uint64, restart bool) restartClass {
+	switch {
+	case restart && rx > p.clearAt:
+		opens := p.restartAt <= p.clearAt
+		return restartClass{queue: true, newRestart: opens && p.clearAt > p.begun}
+	case !restart && !iin.Has(app.IINDeviceRestart) && rx > p.clearAt && p.restartAt <= rx && p.restartLast > rx:
+		return restartClass{queue: true, requeue: true, newRestart: true}
+	}
+	return restartClass{}
+}
+
+// report records the internal indications of a response received as
+// fragment rx (Client.rx) and what they mean for the restart procedure
+// (classify): with rekey, the session key change a new restart calls for,
+// and key, the session key in use. Both under one lock, so that a reader
+// that sees IIN1.7 of a report also sees the session key change it calls
+// for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 step 1). The indications
+// become the outstation's latest only when no fragment received after rx
+// was reported before: latest says so. The caller checks first that the
+// fragment was received on the current channel (current), under
+// reportMu, which a new channel's reset takes as well.
+func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cl := p.classifyLocked(iin, rx, restart)
 	if latest = rx > p.iinRx; latest {
 		p.iin, p.iinRx = iin, rx
 	}
 	switch {
 	case restart:
 		p.restartLast = max(p.restartLast, rx)
-		if rx > p.clearAt {
+		if cl.queue {
 			if p.restartAt > p.clearAt {
 				p.restartAt = min(p.restartAt, rx)
 			} else {
 				p.restartAt = rx
 			}
 		}
-		if rekey {
-			p.rekey, p.rekeyKey = true, key
-		}
 	case !iin.Has(app.IINDeviceRestart) && rx > p.clearAt:
 		p.clearAt = rx
-		if p.restartAt <= rx && p.restartLast > rx {
-			// A report handled before this older response is a restart
-			// after it. Its first report is not known: the latest is
-			// taken, which may repeat a step but misses none.
-			p.restartAt, requeue = p.restartLast, true
+		if cl.requeue {
+			p.restartAt = p.restartLast
 		}
 	}
-	return latest, requeue
+	if rekey {
+		p.rekey, p.rekeyKey = true, key
+	}
+	return latest
 }
 
 // lastRestart returns the receive number of the first report of the

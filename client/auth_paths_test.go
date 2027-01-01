@@ -328,19 +328,16 @@ func TestAuthFailureBeforeKeyChange(t *testing.T) {
 // (IEEE 1815-2012 clause 7.5.2.2, Table 7-6 #5, Table 7-8).
 func TestRestartRekeyLimit(t *testing.T) {
 	c := authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey})
-	restarted := app.IINDeviceRestart
 	c.mu.Lock()
-	c.auth.restart = false
 	c.counters.stats[secauth.StatRekeysDueToRestarts] = c.counters.maxRestartRekeys
 	c.mu.Unlock()
-	if rekey, _ := c.restartRekey(restarted); rekey {
+	if rekey, _ := c.restartRekey(true); rekey {
 		t.Fatal("session keys changed past Max Rekeys Due to Restarts")
 	}
 	c.mu.Lock()
-	c.auth.restart = false
 	c.counters.stats[secauth.StatRekeysDueToRestarts] = c.counters.maxRestartRekeys - 1
 	c.mu.Unlock()
-	if rekey, _ := c.restartRekey(restarted); !rekey {
+	if rekey, _ := c.restartRekey(true); !rekey {
 		t.Fatal("session keys not changed below Max Rekeys Due to Restarts")
 	}
 	if s := c.SecurityStatistics(); s[secauth.StatRekeysDueToRestarts] != c.counters.maxRestartRekeys {

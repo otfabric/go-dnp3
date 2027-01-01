@@ -105,6 +105,10 @@ func TestRestartReportedWithKeyChange(t *testing.T) {
 		}
 	})
 	c = authClient(t, secauth.User{Number: 1, UpdateKey: testUpdateKey}, WithLogger(log))
+	// IIN1.7 newly set: after a response without it (the restart that the
+	// channel's first responses report is the one the keys were changed
+	// for at connect).
+	c.onIIN(context.Background(), 0, c.rx.Add(1))
 	c.onIIN(context.Background(), app.IINDeviceRestart, c.rx.Add(1))
 	c.settle()
 	if !decided.Load() {

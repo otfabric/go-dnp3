@@ -173,18 +173,17 @@ func TestLoggerReadsStateOnAuthenticationPaths(t *testing.T) {
 		c.onAuthFailure(app.FuncDirectOperate, false, &dnp3.AuthError{Code: app.AuthErrAuthenticationFailed})
 	})
 	logged("restart rekey", func() {
-		rekey, limited := c.restartRekey(app.IINDeviceRestart)
+		rekey, limited := c.restartRekey(true)
 		c.logRestartRekey(rekey, limited)
 		if !rekey {
 			t.Error("no session key change for a restart below the limit")
 		}
 	})
 	c.mu.Lock()
-	c.auth.restart = false
 	c.counters.stats[secauth.StatRekeysDueToRestarts] = c.counters.maxRestartRekeys
 	c.mu.Unlock()
 	logged("max rekeys due to restarts", func() {
-		rekey, limited := c.restartRekey(app.IINDeviceRestart)
+		rekey, limited := c.restartRekey(true)
 		c.logRestartRekey(rekey, limited)
 		if rekey {
 			t.Error("session key change past Max Rekeys Due to Restarts")

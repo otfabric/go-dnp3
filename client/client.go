@@ -805,16 +805,6 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 	// it may ask for comes first (IEEE 1815-2012 clause 4.3 Rule 13).
 	c.proc.sendMu <- struct{}{}
 	defer c.unlockSend()
-	// A channel that ended hands on what it had queued (channel.Session):
-	// a fragment of a session that is no longer the client's is neither
-	// numbered nor handed to the current channel's request.
-	c.mu.Lock()
-	stale := sess != c.sess
-	c.mu.Unlock()
-	if stale {
-		c.log.Debug("fragment of an earlier connection dropped")
-		return
-	}
 	f, err := app.Decode(data)
 	if err != nil {
 		c.log.Debug("undecodable fragment dropped", "error", err)
@@ -823,8 +813,23 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 		}
 		return
 	}
+	// A channel that ended hands on what it had queued (channel.Session):
+	// a fragment of a session that is no longer the client's is neither
+	// numbered nor handed to the current channel's request. Numbered under
+	// the c.mu of the check, so that no channel begins in between (its
+	// begun is read under c.mu).
+	c.mu.Lock()
+	stale := sess != c.sess
+	var rx uint64
+	if !stale {
+		rx = c.rx.Add(1)
+	}
+	c.mu.Unlock()
+	if stale {
+		c.log.Debug("fragment of an earlier connection dropped")
+		return
+	}
 	c.count(secauth.StatTotalMessagesReceived)
-	rx := c.rx.Add(1)
 	// Reported before the fragment is handed to its request: the response
 	// of a request is reported after the request's OnFragmentSent (made
 	// while sendMu was held) and before its OnRequestDone.
