@@ -147,9 +147,9 @@ func TestIINReportOlderFragment(t *testing.T) {
 	}
 }
 
-// TestRestartFirstReportedByStartupAnswer: when the only report of a
-// restart (IIN1.7) before it is cleared is the answer to a startup step
-// itself, the outstation had restarted before it answered, and the restart
+// TestRestartFirstReportedByStartupAnswer: when the first report of a
+// restart (IIN1.7) is the answer to a startup step itself, the outstation
+// had restarted before it answered, and the restart
 // procedure (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2) does not repeat that
 // step: an outstation that has just started is polled once at connect,
 // not twice, and unsolicited responses are enabled once.
@@ -164,6 +164,10 @@ func TestRestartFirstReportedByStartupAnswer(t *testing.T) {
 			map[app.FunctionCode]int{app.FuncRead: 1, app.FuncWrite: 1}},
 		{"the ENABLE_UNSOLICITED answer", Startup{Integrity: true, EnableUnsolicited: []int{1, 2, 3}}, app.FuncEnableUnsolicited,
 			map[app.FunctionCode]int{app.FuncEnableUnsolicited: 1, app.FuncWrite: 1}},
+		// IIN1.7 stays set until the clear: the ENABLE_UNSOLICITED answer
+		// reports the restart the integrity poll's answer reported first.
+		{"the integrity poll's answer, again in the ENABLE_UNSOLICITED answer", Startup{Integrity: true, EnableUnsolicited: []int{1, 2, 3}}, app.FuncRead,
+			map[app.FunctionCode]int{app.FuncRead: 1, app.FuncEnableUnsolicited: 1, app.FuncWrite: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := app.IIN(0)
@@ -198,5 +202,57 @@ func TestRestartFirstReportedByStartupAnswer(t *testing.T) {
 				t.Errorf("requests %v, want %v of each", o.requests(), tc.want)
 			}
 		})
+	}
+}
+
+// TestIINOfAnEarlierChannel: the internal indications of a fragment
+// received before the channel began, and handled after it began (the FIN
+// of a response whose request's goroutine ran late), report nothing of
+// the new channel: they neither become its latest nor call for a restart
+// procedure or a time synchronization on it.
+func TestIINOfAnEarlierChannel(t *testing.T) {
+	c, err := New("127.0.0.1", WithAutoIntegrity(true), WithAutoClearRestart(true), WithTimeSync(TimeSyncLAN))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	old := c.rx.Add(1)
+	c.proc.reset(TimeSyncLAN, false, c.rx.Load()) // the new channel begins
+	c.onIIN(t.Context(), app.IINDeviceRestart|app.IINNeedTime, old)
+	if c.needTime.Load() {
+		t.Error("NEED_TIME of an earlier channel's fragment recorded")
+	}
+	if restart, _, _ := c.proc.restartToClear(); restart {
+		t.Error("IIN1.7 of an earlier channel's fragment recorded as the latest")
+	}
+	if at, _, _ := c.proc.lastRestart(); at != 0 {
+		t.Errorf("restart of an earlier channel's fragment recorded at %d", at)
+	}
+	if n := len(c.tasks); n != 0 {
+		t.Errorf("%d tasks queued for an earlier channel's fragment", n)
+	}
+	// A fragment of the new channel is reported as before.
+	c.onIIN(t.Context(), app.IINDeviceRestart, c.rx.Add(1))
+	if restart, _, _ := c.proc.restartToClear(); !restart {
+		t.Error("IIN1.7 of the new channel's fragment not recorded")
+	}
+}
+
+// TestRestartKeptAtItsFirstReport: IIN1.7 reported again while the
+// latest response already reported it is the same restart (IEEE
+// 1815-2012 clause 5.1.1.1.2 Rule 2: it stays set until the master clears
+// it); one reported after a response without it is a new restart.
+func TestRestartKeptAtItsFirstReport(t *testing.T) {
+	var p procState
+	p.reset(TimeSyncNone, false, 0)
+	p.report(app.IINDeviceRestart, 1, true, false, nil)
+	p.report(app.IINDeviceRestart, 2, true, false, nil)
+	if at, _, _ := p.lastRestart(); at != 1 {
+		t.Errorf("restart at %d after a second report of it, want its first report 1", at)
+	}
+	p.report(0, 3, false, false, nil) // cleared
+	p.report(app.IINDeviceRestart, 4, true, false, nil)
+	if at, _, _ := p.lastRestart(); at != 4 {
+		t.Errorf("restart at %d after it was reported again once cleared, want 4", at)
 	}
 }

@@ -362,7 +362,8 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 	c.auth.reset()
 	started := make(chan struct{})
 	c.started = started
-	c.proc.reset(c.autoTimeSync(stream))
+	sync, auto := c.autoTimeSync(stream)
+	c.proc.reset(sync, auto, c.rx.Load())
 	// The Add under c.mu, where closed was checked, comes before a Close's
 	// Wait: an Add from zero after it is not allowed (sync.WaitGroup),
 	// and watch would run after Close returned.

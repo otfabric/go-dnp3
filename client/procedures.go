@@ -38,6 +38,10 @@ type procState struct {
 	// the one received last: iinRx is its receive number (Client.rx).
 	iin   app.IIN
 	iinRx uint64
+	// begun is the receive number (Client.rx) of the last fragment
+	// received before the channel began: a fragment of an earlier channel
+	// that is handled after this one began reports nothing of it.
+	begun uint64
 	// unsSeen, unsSeq and unsObjects describe the last accepted unsolicited
 	// response: its sequence number and the octets after its IIN, to
 	// recognise a repeat (clause 4.6.6 Rule 7).
@@ -68,11 +72,12 @@ type procState struct {
 	beforeClear func()
 }
 
-// reset starts the state of a new channel.
-func (p *procState) reset(sync TimeSync, auto bool) {
+// reset starts the state of a new channel; begun is the receive number
+// (Client.rx) of the last fragment received before it.
+func (p *procState) reset(sync TimeSync, auto bool, begun uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.iin, p.iinRx = 0, 0
+	p.iin, p.iinRx, p.begun = 0, begun, begun
 	p.unsSeen, p.unsSeq, p.unsObjects = false, 0, nil
 	p.sync, p.auto = sync, auto
 	p.enabled = 0
@@ -111,6 +116,14 @@ func (p *procState) setEnabled(rx uint64) {
 	p.mu.Unlock()
 }
 
+// current reports whether the fragment of receive number rx (Client.rx)
+// was received on the current channel.
+func (p *procState) current(rx uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return rx > p.begun
+}
+
 // report records the internal indications of a response received as
 // fragment rx (Client.rx) and, when they report a restart that the
 // restart procedure answers, the restart: with rekey, the session key
@@ -118,21 +131,34 @@ func (p *procState) setEnabled(rx uint64) {
 // that a reader that sees IIN1.7 of a report also sees the session key
 // change it calls for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 step 1).
 // The indications become the outstation's latest only when no fragment
-// received after rx was reported before: latest says so.
-func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest bool) {
+// received after rx was reported before: latest says so. A fragment
+// received before the channel began reports nothing: current is false.
+//
+// IIN1.7 stays set until the master clears it (clause 5.1.1.1.2 Rule 2
+// step 2): a report of it while the outstation's latest response already
+// reported it is the same restart, and the restart is kept at its first
+// report, so that the steps done since that report, such as an integrity
+// poll of the startup sequence, are not repeated for it.
+func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest, current bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if rx <= p.begun {
+		return false, false
+	}
+	same := p.iin.Has(app.IINDeviceRestart) && p.restartAt != 0
 	if latest = rx > p.iinRx; latest {
 		p.iin, p.iinRx = iin, rx
 	}
 	if !restart {
-		return latest
+		return latest, true
 	}
-	p.restartAt = max(p.restartAt, rx)
+	if !latest || !same {
+		p.restartAt = max(p.restartAt, rx)
+	}
 	if rekey {
 		p.rekey, p.rekeyKey = true, key
 	}
-	return latest
+	return latest, true
 }
 
 // lastRestart returns the receive number of the latest report of a
