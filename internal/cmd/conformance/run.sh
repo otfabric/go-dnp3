@@ -22,18 +22,22 @@ runs="${1:-3.1r1:2 3.1r1:3 2.7:2}"
 [ $# -gt 0 ] && shift
 
 mkdir -p "$out"
-(cd "$root" && go build -o "$out/outstation" ./internal/cmd/conformance)
-
-# On Linux the runner shares the host's network and reaches the outstation on
-# the loopback; Docker Desktop has no host network, and reaches it as
-# host.docker.internal.
+# dnp3c checks event times against its own clock (8.7.2.2 and others), so the
+# outstation must read the same clock. On Linux the runner shares the host's
+# network and clock, and reaches the outstation on the loopback. Docker
+# Desktop runs containers in a VM whose clock is not the host's: there the
+# outstation, built for Linux, runs in a container of the runner's image, and
+# the runner joins its network.
 if [ "$(uname -s)" = Linux ]; then
+	(cd "$root" && go build -o "$out/outstation" ./internal/cmd/conformance)
 	network="--network=host"
-	host=127.0.0.1
+	in_vm=false
 else
-	network="--add-host=host.docker.internal:host-gateway"
-	host=host.docker.internal
+	arch=$(docker version --format '{{.Server.Arch}}')
+	(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$out/outstation" ./internal/cmd/conformance)
+	in_vm=true
 fi
+host=127.0.0.1
 
 status=0
 for run in $runs; do
@@ -60,21 +64,30 @@ for run in $runs; do
 		EOT
 	fi
 	rm -rf "$out/results/$rev/L$level"
-	log="$out/outstation-$rev-L$level.log"
-	"$out/outstation" -level "$level" -double-bit="$double_bit" > "$log" 2>&1 &
-	outstation=$!
+	log="outstation-$rev-L$level.log"
+	rm -f "$out/$log"
+	if $in_vm; then
+		dut="dnp3c-outstation-$$"
+		docker run -d --rm --name "$dut" --user "$(id -u):$(id -g)" -v "$out:/work" --entrypoint sh "$image" \
+			-c "exec /work/outstation -level $level -double-bit=$double_bit > /work/$log 2>&1" > /dev/null
+		network="--network=container:$dut"
+		stop() { docker rm -f "$dut" > /dev/null 2>&1 || true; }
+	else
+		"$out/outstation" -level "$level" -double-bit="$double_bit" > "$out/$log" 2>&1 &
+		outstation=$!
+		stop() { kill $outstation 2>/dev/null || true; wait $outstation 2>/dev/null || true; }
+	fi
 	# wait until it listens
 	i=0
-	until grep -q "control on" "$log" 2>/dev/null; do
+	until grep -q "control on" "$out/$log" 2>/dev/null; do
 		i=$((i + 1))
-		[ $i -gt 100 ] && { echo "the conformance outstation did not start" >&2; kill $outstation; exit 1; }
+		[ $i -gt 100 ] && { echo "the conformance outstation did not start" >&2; stop; exit 1; }
 		sleep 0.1
 	done
 	echo "== dnp3c $rev, subset level $level"
 	docker run --rm "$network" --user "$(id -u):$(id -g)" -v "$out:/work" "$image" \
 		"$rev" "$ini" "$host:20099" "$@" > "$out/dnp3c-$rev-L$level.log" 2>&1 || status=1
-	kill $outstation 2>/dev/null || true
-	wait $outstation 2>/dev/null || true
+	stop
 	grep -E '^(FAIL|EXCLUDED|WARN) |procedures,' "$out/dnp3c-$rev-L$level.log" || true
 done
 exit $status
