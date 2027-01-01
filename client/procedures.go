@@ -68,8 +68,11 @@ type procState struct {
 	restartAt   uint64
 	restartLast uint64
 	clearAt     uint64
-	rekey       bool
-	rekeyKey    []byte
+	// runNew is set when the restart of restartAt was taken as one that
+	// calls for a session key change (restartClass.newRestart).
+	runNew   bool
+	rekey    bool
+	rekeyKey []byte
 
 	// beforeClear, when set, is called by the restart procedure after its
 	// session key change and before its clear step: a test seam, set
@@ -87,7 +90,7 @@ func (p *procState) reset(sync TimeSync, auto bool, begun uint64) {
 	p.unsSeen, p.unsSeq, p.unsObjects = false, 0, nil
 	p.sync, p.auto = sync, auto
 	p.enabled = 0
-	p.restartAt, p.restartLast, p.clearAt = 0, 0, begun
+	p.restartAt, p.restartLast, p.clearAt, p.runNew = 0, 0, begun, false
 	p.rekey, p.rekeyKey = false, nil
 }
 
@@ -161,7 +164,9 @@ type restartClass struct {
 // unsolicited one on the session's), so a response without IIN1.7 can be
 // handled after a later report of it: that report is then a new restart,
 // whose first report is not known; the latest is taken, which may repeat
-// a step but misses none. A report older than the latest response without
+// a step but misses none. One handled after the first report of a
+// restart received after it makes that restart one that calls for a
+// session key change. A report older than the latest response without
 // IIN1.7 is of a restart already answered.
 func (p *procState) classify(iin app.IIN, rx uint64, restart bool) restartClass {
 	p.mu.Lock()
@@ -174,8 +179,15 @@ func (p *procState) classifyLocked(iin app.IIN, rx uint64, restart bool) restart
 	case restart && rx > p.clearAt:
 		opens := p.restartAt <= p.clearAt
 		return restartClass{queue: true, newRestart: opens && p.clearAt > p.begun}
-	case !restart && !iin.Has(app.IINDeviceRestart) && rx > p.clearAt && p.restartAt <= rx && p.restartLast > rx:
+	case restart || iin.Has(app.IINDeviceRestart) || rx <= p.clearAt:
+		return restartClass{}
+	case p.restartAt <= rx && p.restartLast > rx:
 		return restartClass{queue: true, requeue: true, newRestart: true}
+	case p.restartAt > rx && p.restartAt > p.clearAt && !p.runNew:
+		// Every report of the open restart was received after this
+		// response: IIN1.7 was set after it, a restart that calls for a
+		// session key change, which its first report handled did not see.
+		return restartClass{queue: true, newRestart: true}
 	}
 	return restartClass{}
 }
@@ -204,7 +216,7 @@ func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []by
 			if p.restartAt > p.clearAt {
 				p.restartAt = min(p.restartAt, rx)
 			} else {
-				p.restartAt = rx
+				p.restartAt, p.runNew = rx, cl.newRestart
 			}
 		}
 	case !iin.Has(app.IINDeviceRestart) && rx > p.clearAt:
@@ -212,6 +224,7 @@ func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []by
 		if cl.requeue {
 			p.restartAt = p.restartLast
 		}
+		p.runNew = p.runNew || cl.newRestart
 	}
 	if rekey {
 		p.rekey, p.rekeyKey = true, key
@@ -305,6 +318,12 @@ func (c *Client) receiveUnsolicited(ctx context.Context, sess *channel.Session, 
 	objects := data[4:] // app.Decode accepted it: the header and the IIN are there
 	p := &c.proc
 	p.mu.Lock()
+	if rx <= p.begun {
+		// Numbered before the channel began: what the new channel's
+		// unsolicited responses repeat is theirs alone.
+		p.mu.Unlock()
+		return
+	}
 	sameSeq := p.unsSeen && p.unsSeq == f.Control.Seq
 	repeat := sameSeq && bytes.Equal(p.unsObjects, objects)
 	p.unsSeen, p.unsSeq, p.unsObjects = true, f.Control.Seq, objects

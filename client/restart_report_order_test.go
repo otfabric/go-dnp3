@@ -274,7 +274,14 @@ func TestRestartKeptAtItsFirstReport(t *testing.T) {
 		// of a new restart received after it.
 		{"a new restart handled before the clear", []step{{restart, 1}, {restart, 9}, {restart, 11}, {0, 10}}, 11, true,
 			restartClass{queue: true, requeue: true, newRestart: true}},
-		{"a response without IIN1.7 older than the restart", []step{{restart, 5}, {0, 4}}, 5, false, restartClass{}},
+		// The response without IIN1.7 handled after the first report of a
+		// restart received after it: IIN1.7 was set after it.
+		{"a response without IIN1.7 older than the restart", []step{{restart, 5}, {0, 4}}, 5, true,
+			restartClass{queue: true, newRestart: true}},
+		{"a response without IIN1.7 older than a restart already new", []step{{0, 1}, {restart, 5}, {0, 4}}, 5, true, restartClass{}},
+		// r1 c2 r3 c4 r5 handled as r5 r3 r1 c4 c2: the latest restart,
+		// with a session key change.
+		{"several late responses without IIN1.7", []step{{restart, 5}, {restart, 3}, {restart, 1}, {0, 4}, {0, 2}}, 5, true, restartClass{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var p procState
@@ -348,5 +355,32 @@ func TestFragmentOfAnEarlierSession(t *testing.T) {
 	}
 	if restart, _, _ := c.proc.restartToClear(); restart {
 		t.Error("IIN1.7 of an earlier session's fragment recorded")
+	}
+}
+
+// TestUnsolicitedOfAnEarlierChannel: an unsolicited response numbered
+// before the channel began is not remembered for the recognition of
+// repeats (IEEE 1815-2012 clause 4.6.6 Rule 7): the new channel's first
+// unsolicited response with the same sequence number and objects is
+// processed.
+func TestUnsolicitedOfAnEarlierChannel(t *testing.T) {
+	c, err := New("127.0.0.1", WithAutoIntegrity(false), WithTimeSync(TimeSyncNone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	data := frag(app.Control{FIR: true, FIN: true, UNS: true, Seq: 3}, app.FuncUnsolicitedResponse, 0)
+	f, err := app.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := c.rx.Add(1)
+	c.proc.reset(TimeSyncNone, false, c.rx.Load())
+	c.receiveUnsolicited(t.Context(), nil, f, data, old)
+	c.proc.mu.Lock()
+	seen := c.proc.unsSeen
+	c.proc.mu.Unlock()
+	if seen {
+		t.Error("unsolicited response of an earlier channel remembered as the last one")
 	}
 }
