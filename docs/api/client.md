@@ -67,6 +67,9 @@ MaxKeyChangeCount is the largest session key change count: half the range of the
 ```go
 type Client struct {
 
+	// stateChanged is closed, and replaced, on every change of state:
+	// WaitConnected waits on it.
+
 	// held is the channel whose startup sequence a Connect runs: its loss
 	// is that Connect's error, not a reason to reconnect. When its watch
 	// sees it lost, it sets heldLost and heldErr for the Connect.
@@ -459,6 +462,18 @@ The requests go as UNCONFIRMED\_USER\_DATA, never repeated by the link layer (cl
 
 The times are taken in the client, not at the line: the round trip of the non-LAN procedure ends when the response has been received whole, and so includes the transmission time of the response, which clause 10.3.3.1 d) excludes. Over a slow serial line the time written is late by about half that time.
 
+#### func (Client) WaitConnected
+
+```go
+func (c *Client) WaitConnected(ctx context.Context) error
+```
+
+WaitConnected waits until the client is connected and the startup sequence of its channel has ended, as after a Connect that returned nil or a reconnect of WithReconnect, and returns nil; at once when it already is. It returns ctx's error when ctx is done first, and dnp3.ErrClosed when the client is or gets closed. It connects nothing itself: it waits for a Connect in progress, the reconnects of WithReconnect, or the dual end point (WithDualEndpoint), whose connection from the outstation the client takes while it is idle, also after a Connect whose own dial failed. A channel of Connect, or of the dual end point taken while the client is idle, whose startup sequence fails is closed, and WaitConnected goes on waiting. A reconnect of WithReconnect whose startup sequence fails keeps its channel, as before v1.29.0: the client stays connected on it and WaitConnected returns nil; so does a connection of the dual end point that a reconnect takes. The dual end point listens from the first Connect: call Connect before. Since v1.29.0.
+
+	if err := c.Connect(ctx); errors.Is(err, dnp3.ErrConnectFailed) {
+		err = c.WaitConnected(ctx) // the outstation may connect to the dual end point
+	}
+
 #### func (Client) WarmRestart
 
 ```go
@@ -807,6 +822,8 @@ WithDualEndpoint makes the client a TCP dual end point (IEEE 1815-2012 clause 13
   - A connection the outstation establishes while the client has none is used: at once when the client is idle or waits to reconnect, and by a Connect in progress when its own dial fails.
   - One that arrives while the client is connected is closed. So is one that arrives while the client's own dial succeeds: the master has priority on the creation of TCP connections.
 
+A Connect whose own dial fails while no connection of the outstation waits returns dnp3.ErrConnectFailed: it does not wait for the outstation. The client takes a connection that arrives later by itself; [Client.WaitConnected](#func-client-waitconnected) waits for it.
+
 allow, when not nil, validates the outstation's address (clause 13.2.3.1.4 b): a connection from an address it refuses is closed. It is called on a goroutine of its own for each connection, not on the end point's accept loop, so calls may overlap and allow must be safe for concurrent use. At most 8 decisions are in progress at once, and each source has a share of them: one at a time for connections from one IPv4 address, or from one IPv6 /64 prefix (the addresses of one /64 share one budget). The last of the 8 places is kept for the outstation's own address: the IP address given to New, or else that of the last connection the client dialled. A connection from exactly that address may take any free place, beyond its source's share. Until the client has dialled once (New given a host name), or when the outstation connects from another address, its connection competes for the other 7 places, which 7 sources with stalled decisions can fill. A connection that arrives while its source holds its share, or while no place is free for it, is closed at once, without asking allow; connections from other sources are still decided. Each call of allow is bounded by WithDecisionTimeout: one that has not returned by then refuses the connection, and keeps its place until it returns. A connection whose remote address is not an IP address has no source and counts against the 8 only. The end point's accept loop calls no logger: its entries (connections refused there, Accept errors) are written by a goroutine of their own, so that a logger that stalls delays them but not the connections. While the logger is busy, the entries of one kind are combined: the next carries the details of the latest and count, the number since the last entry of its kind. Close waits for the decisions in progress and for these entries within WithCloseTimeout, and a connection allow accepts after Close is closed. The end point listens from the first Connect; Close closes l, on a goroutine of its own that it waits for within the same bound. With WithTLS, give a listener of tls.NewListener: the client is the TLS server of the connections it takes. The TLS handshake of a connection completes, on the goroutine of its decision and within 10 seconds, before the connection is offered: until then it holds a place among the 8 (with allow nil as well), but neither the end point nor the client's own dial, and one whose handshake fails is closed. WithStream excludes the option.
 
 	l, _ := net.Listen("tcp", ":20000")
@@ -970,7 +987,9 @@ WithStream makes the client run over the streams open returns, for example a ser
 func WithTLS(cfg *tls.Config) Option
 ```
 
-WithTLS connects with TLS (IEEE 1815-2012 Annex B / IEC 62351-3).
+WithTLS connects with TLS (IEEE 1815-2012 Annex B / IEC 62351-3): cfg is the TLS client configuration of every TCP connection the client dials, those of Connect, of the reconnects of WithReconnect and the client's own dial of the dual end point (WithDualEndpoint). The client uses a clone of cfg; when its ServerName is empty, the clone's is the host of the address given to New. The handshake runs over the connection of the Dialer (WithDialer) and is bounded by 10 seconds and by the context of the attempt; one that fails closes the connection and fails the attempt with dnp3.ErrConnectFailed. An address given to New without a port takes DefaultTLSPort, 19999, instead of DefaultPort.
+
+It applies to no other stream: a StreamOpener of WithStream opens its own, and the connections the outstation establishes on the dual end point are TLS only when its listener is one of tls.NewListener. nil, the default, connects without TLS.
 
 #### func WithTimeSync
 

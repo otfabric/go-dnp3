@@ -29,6 +29,11 @@ import (
 //     that arrives while the client's own dial succeeds: the master has
 //     priority on the creation of TCP connections.
 //
+// A Connect whose own dial fails while no connection of the outstation
+// waits returns dnp3.ErrConnectFailed: it does not wait for the
+// outstation. The client takes a connection that arrives later by itself;
+// [Client.WaitConnected] waits for it.
+//
 // allow, when not nil, validates the outstation's address (clause
 // 13.2.3.1.4 b): a connection from an address it refuses is closed. It is
 // called on a goroutine of its own for each connection, not on the end

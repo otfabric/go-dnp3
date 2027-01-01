@@ -341,7 +341,21 @@ func WithStream(open StreamOpener) Option {
 	}
 }
 
-// WithTLS connects with TLS (IEEE 1815-2012 Annex B / IEC 62351-3).
+// WithTLS connects with TLS (IEEE 1815-2012 Annex B / IEC 62351-3): cfg
+// is the TLS client configuration of every TCP connection the client
+// dials, those of Connect, of the reconnects of WithReconnect and the
+// client's own dial of the dual end point (WithDualEndpoint). The client
+// uses a clone of cfg; when its ServerName is empty, the clone's is the
+// host of the address given to New. The handshake runs over the
+// connection of the Dialer (WithDialer) and is bounded by 10 seconds and
+// by the context of the attempt; one that fails closes the connection and
+// fails the attempt with dnp3.ErrConnectFailed. An address given to New
+// without a port takes DefaultTLSPort, 19999, instead of DefaultPort.
+//
+// It applies to no other stream: a StreamOpener of WithStream opens its
+// own, and the connections the outstation establishes on the dual end
+// point are TLS only when its listener is one of tls.NewListener. nil,
+// the default, connects without TLS.
 func WithTLS(cfg *tls.Config) Option {
 	return func(o *options) error { o.tls = cfg; return nil }
 }

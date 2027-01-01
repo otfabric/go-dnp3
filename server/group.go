@@ -29,7 +29,10 @@ type Group struct {
 
 	mu        sync.Mutex
 	listeners map[net.Listener]struct{}
-	conns     int
+	// listenedOn are the listeners of ListenAndServe that serve, in the order
+	// they began (ListenAddr).
+	listenedOn boundListeners
+	conns      int
 	// sources counts the connections by source
 	// (WithMaxConnectionsPerSource).
 	sources sourceCounts
@@ -84,16 +87,27 @@ func (g *Group) Servers() []*Server { return append([]*Server(nil), g.servers...
 // ListenAndServe listens on the TCP address addr, with the TLS
 // configuration of the first server's WithTLS when it has one, and serves
 // until Close. An empty addr is ":20000", or ":19999" ([DefaultTLSPort])
-// with TLS.
+// with TLS. ListenAddr reports the address it listens on.
 func (g *Group) ListenAndServe(addr string) error {
 	l, err := net.Listen("tcp", listenAddr(addr, g.servers[0].opts.tls != nil))
 	if err != nil {
 		return err
 	}
+	bound := l.Addr()
 	if cfg := g.servers[0].opts.tls; cfg != nil {
 		l = tls.NewListener(l, cfg)
 	}
-	return g.Serve(l)
+	return g.serveListener(l, bound)
+}
+
+// ListenAddr returns the address a ListenAndServe of the group listens
+// on, as Server.ListenAddr does: from when it listens until it returns,
+// that of the one that began first when several are in progress, nil
+// when none is; the listeners given to Serve are left out. Since v1.29.0.
+func (g *Group) ListenAddr() net.Addr {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.listenedOn.first()
 }
 
 // Serve accepts connections on l and serves each until Close. A
@@ -102,7 +116,12 @@ func (g *Group) ListenAndServe(addr string) error {
 // holds as many as the smallest WithMaxConnectionsPerSource of its
 // servers (Group.LimitStats). It returns nil after Close, otherwise the
 // error that stopped the listener.
-func (g *Group) Serve(l net.Listener) error {
+func (g *Group) Serve(l net.Listener) error { return g.serveListener(l, nil) }
+
+// serveListener is Serve; addr, when not nil, is the address of the
+// listener of ListenAndServe, which ListenAddr reports while
+// serveListener runs.
+func (g *Group) serveListener(l net.Listener, addr net.Addr) error {
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
@@ -110,10 +129,12 @@ func (g *Group) Serve(l net.Listener) error {
 		return dnp3.ErrClosed
 	}
 	g.listeners[l] = struct{}{}
+	g.listenedOn.add(l, addr)
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
 		delete(g.listeners, l)
+		g.listenedOn.remove(l)
 		g.mu.Unlock()
 	}()
 	var delay time.Duration

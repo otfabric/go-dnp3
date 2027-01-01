@@ -654,6 +654,9 @@ FileServer serves file transfer (group 70). Its methods are called on the gorout
 ```go
 type Group struct {
 
+	// listenedOn are the listeners of ListenAndServe that serve, in the order
+	// they began (ListenAddr).
+
 	// sources counts the connections by source
 	// (WithMaxConnectionsPerSource).
 
@@ -718,13 +721,21 @@ func (g *Group) LimitStats() LimitStats
 
 LimitStats returns the connections the group refused since NewGroup; the associations are its servers' (Server.LimitStats). Since v1.25.0.
 
+#### func (Group) ListenAddr
+
+```go
+func (g *Group) ListenAddr() net.Addr
+```
+
+ListenAddr returns the address a ListenAndServe of the group listens on, as Server.ListenAddr does: from when it listens until it returns, that of the one that began first when several are in progress, nil when none is; the listeners given to Serve are left out. Since v1.29.0.
+
 #### func (Group) ListenAndServe
 
 ```go
 func (g *Group) ListenAndServe(addr string) error
 ```
 
-ListenAndServe listens on the TCP address addr, with the TLS configuration of the first server's WithTLS when it has one, and serves until Close. An empty addr is ":20000", or ":19999" (DefaultTLSPort) with TLS.
+ListenAndServe listens on the TCP address addr, with the TLS configuration of the first server's WithTLS when it has one, and serves until Close. An empty addr is ":20000", or ":19999" (DefaultTLSPort) with TLS. ListenAddr reports the address it listens on.
 
 #### func (Group) Serve
 
@@ -1690,6 +1701,9 @@ type Server struct {
 
 	// handles assigns file handles, unique to the outstation.
 
+	// listenedOn are the listeners of ListenAndServe that serve, in the order
+	// they began (ListenAddr).
+
 	// FREEZE_AT_TIME schedules, by the points they name
 	// pending counts the connections Serve and ServeByMasterIP accepted
 	// that are not among channels yet, in their TLS handshake: they count
@@ -1842,13 +1856,21 @@ func (s *Server) LimitStats() LimitStats
 
 LimitStats returns what the server's limits refused, and the associations that gave their place, since New. Since v1.25.0.
 
+#### func (Server) ListenAddr
+
+```go
+func (s *Server) ListenAddr() net.Addr
+```
+
+ListenAddr returns the address a ListenAndServe of the server listens on, for example the port the system chose for an addr with port 0: from when it listens, before it accepts its first connection, until it returns. With several in progress, it returns that of the one that began first; nil when none is. The listeners given to Serve are the application's, whose address it knows: ListenAddr leaves them out. A caller that runs ListenAndServe on a goroutine of its own polls ListenAddr until it is not nil. Since v1.29.0.
+
 #### func (Server) ListenAndServe
 
 ```go
 func (s *Server) ListenAndServe(addr string) error
 ```
 
-ListenAndServe listens on the TCP address addr, with TLS when WithTLS was given, and serves until Close. An empty addr is ":20000", or ":19999" (DefaultTLSPort) with TLS.
+ListenAndServe listens on the TCP address addr, with TLS when WithTLS was given, and serves until Close. An empty addr is ":20000", or ":19999" (DefaultTLSPort) with TLS. ListenAddr reports the address it listens on.
 
 #### func (Server) Now
 

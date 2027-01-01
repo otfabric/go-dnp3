@@ -53,6 +53,9 @@ type Client struct {
 	state   dnp3.State
 	closed  bool
 	dialing bool
+	// stateChanged is closed, and replaced, on every change of state:
+	// WaitConnected waits on it.
+	stateChanged chan struct{}
 	// held is the channel whose startup sequence a Connect runs: its loss
 	// is that Connect's error, not a reason to reconnect. When its watch
 	// sees it lost, it sets heldLost and heldErr for the Connect.
@@ -179,6 +182,8 @@ func New(addr string, opts ...Option) (*Client, error) {
 		closeCh: make(chan struct{}),
 		rekey:   make(chan struct{}, 1),
 
+		stateChanged: make(chan struct{}),
+
 		closeDone: make(chan struct{}),
 	}
 	c.proc.sendMu = make(chan struct{}, 1)
@@ -257,6 +262,58 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.dialing = true
 	c.mu.Unlock()
 	return c.establish(ctx)
+}
+
+// WaitConnected waits until the client is connected and the startup
+// sequence of its channel has ended, as after a Connect that returned nil
+// or a reconnect of WithReconnect, and returns nil; at once when it
+// already is. It returns ctx's error when ctx is done first, and
+// dnp3.ErrClosed when the client is or gets closed. It connects nothing
+// itself: it waits for a Connect in progress, the reconnects of
+// WithReconnect, or the dual end point (WithDualEndpoint), whose
+// connection from the outstation the client takes while it is idle, also
+// after a Connect whose own dial failed. A channel of Connect, or of the
+// dual end point taken while the client is idle, whose startup sequence
+// fails is closed, and WaitConnected goes on waiting. A reconnect of
+// WithReconnect whose startup sequence fails keeps its channel, as before
+// v1.29.0: the client stays connected on it and WaitConnected returns
+// nil; so does a connection of the dual end point that a reconnect takes.
+// The dual end point listens from the first Connect: call Connect before.
+// Since v1.29.0.
+//
+//	if err := c.Connect(ctx); errors.Is(err, dnp3.ErrConnectFailed) {
+//		err = c.WaitConnected(ctx) // the outstation may connect to the dual end point
+//	}
+func (c *Client) WaitConnected(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return dnp3.ErrClosed
+		}
+		changed, started := c.stateChanged, c.started
+		connected := c.state == dnp3.StateConnected && c.ch != nil
+		c.mu.Unlock()
+		if connected {
+			select {
+			case <-started:
+				return nil
+			default:
+			}
+		} else {
+			// No channel, or its startup has not begun: no startup to wait
+			// for but a state change.
+			started = nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.closeCh:
+			return dnp3.ErrClosed
+		case <-changed:
+		case <-started:
+		}
+	}
 }
 
 // establish connects a client that is dialing and not connected, and
@@ -768,6 +825,10 @@ func (c *Client) setState(s dnp3.State, err error) {
 	}
 	changed := c.state != s
 	c.state = s
+	if changed {
+		close(c.stateChanged)
+		c.stateChanged = make(chan struct{})
+	}
 	if (changed || err != nil) && c.opts.stateHandler != nil {
 		c.events.state(s, err)
 	}

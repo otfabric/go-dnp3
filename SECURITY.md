@@ -19,11 +19,12 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 | Version | Supported |
 |---------|-----------|
+| 1.29.x | Yes |
 | 1.28.x | Yes |
 | 1.27.x | Yes |
 | 1.26.x | Yes |
-| 1.4.x – 1.25.x | No: upgrade to 1.28.x |
-| 1.0.x – 1.3.x | No: upgrade to 1.28.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
+| 1.4.x – 1.25.x | No: upgrade to 1.29.x |
+| 1.0.x – 1.3.x | No: upgrade to 1.29.x. These versions crash the outstation on a malformed READ of g70v5 that any master able to reach it can send (fixed in v1.4.0) |
 | 0.x | No |
 
 ## Security Considerations

@@ -66,6 +66,8 @@ func reverse16(v uint16) uint16 {
 // on arm64 compares the result of the math/bits Reverse functions wrongly
 // (go1.26.12 darwin/arm64 and linux/arm64: bits.Reverse16(x) != 0x8000
 // holds for x = 1; Go 1.27 does not), and the test failed there.
+// (golang/go#82873: the intrinsics are typed int on arm64 and loong64;
+// fixed in Go 1.27, not backported.)
 func TestSpecAnnexE_BitShiftMethod(t *testing.T) {
 	const poly = 1<<13 | 1<<12 | 1<<11 | 1<<10 | 1<<8 | 1<<6 | 1<<5 | 1<<2 | 1
 	reflected := reverse16(poly)
