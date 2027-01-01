@@ -333,14 +333,14 @@ func TestRestartRekeyLimit(t *testing.T) {
 	c.auth.restart = false
 	c.counters.stats[secauth.StatRekeysDueToRestarts] = c.counters.maxRestartRekeys
 	c.mu.Unlock()
-	if c.restartRekey(restarted) {
+	if rekey, _ := c.restartRekey(restarted); rekey {
 		t.Fatal("session keys changed past Max Rekeys Due to Restarts")
 	}
 	c.mu.Lock()
 	c.auth.restart = false
 	c.counters.stats[secauth.StatRekeysDueToRestarts] = c.counters.maxRestartRekeys - 1
 	c.mu.Unlock()
-	if !c.restartRekey(restarted) {
+	if rekey, _ := c.restartRekey(restarted); !rekey {
 		t.Fatal("session keys not changed below Max Rekeys Due to Restarts")
 	}
 	if s := c.SecurityStatistics(); s[secauth.StatRekeysDueToRestarts] != c.counters.maxRestartRekeys {

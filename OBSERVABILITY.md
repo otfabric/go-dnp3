@@ -180,6 +180,8 @@ of the code, both ways.
 | debug | outstation | `repeated request answered with the response awaiting confirmation` | `seq` | |
 | debug | master | `repeated response fragment` | `seq` | |
 | debug | master | `repeated unsolicited response ignored` | `seq` | |
+| debug | master | `fragment of an earlier connection dropped` |  | |
+| debug | master | `internal indications of an earlier connection ignored` | `iin` | |
 | debug | master | `request function sent to a master ignored` | `function` | |
 | debug | outstation | `request received` | `fragment` | |
 | debug | outstation | `request rejected` | `error` | |

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-dnp3/app"
+	"github.com/otfabric/go-dnp3/internal/channel"
 )
 
 // TestIINOrderedByReception: what the master records of the internal
@@ -239,20 +240,66 @@ func TestIINOfAnEarlierChannel(t *testing.T) {
 }
 
 // TestRestartKeptAtItsFirstReport: IIN1.7 reported again while the
-// latest response already reported it is the same restart (IEEE
+// outstation has not answered without it since is the same restart (IEEE
 // 1815-2012 clause 5.1.1.1.2 Rule 2: it stays set until the master clears
-// it); one reported after a response without it is a new restart.
+// it); one reported after a response without it is a new restart. The
+// reports are ordered by when they were received, whatever the order they
+// are handled in.
 func TestRestartKeptAtItsFirstReport(t *testing.T) {
-	var p procState
-	p.reset(TimeSyncNone, false, 0)
-	p.report(app.IINDeviceRestart, 1, true, false, nil)
-	p.report(app.IINDeviceRestart, 2, true, false, nil)
-	if at, _, _ := p.lastRestart(); at != 1 {
-		t.Errorf("restart at %d after a second report of it, want its first report 1", at)
+	type step struct {
+		iin app.IIN
+		rx  uint64
 	}
-	p.report(0, 3, false, false, nil) // cleared
-	p.report(app.IINDeviceRestart, 4, true, false, nil)
-	if at, _, _ := p.lastRestart(); at != 4 {
-		t.Errorf("restart at %d after it was reported again once cleared, want 4", at)
+	restart := app.IINDeviceRestart
+	for _, tc := range []struct {
+		name    string
+		steps   []step // in the order they are handled
+		at      uint64 // the restart the procedure works from
+		requeue bool   // the last step queues the procedure again
+	}{
+		{"reported again", []step{{restart, 1}, {restart, 2}}, 1, false},
+		{"reported again after a clear", []step{{restart, 1}, {restart, 2}, {0, 3}, {restart, 4}}, 4, false},
+		// An application's response, handled on its request's goroutine
+		// after a later unsolicited response.
+		{"an older report handled late", []step{{restart, 5}, {restart, 7}, {restart, 9}, {restart, 8}}, 5, false},
+		{"the first report handled last", []step{{restart, 6}, {restart, 5}}, 5, false},
+		{"an older report of an earlier restart handled late", []step{{restart, 1}, {0, 3}, {restart, 4}, {restart, 2}}, 4, false},
+		// The answer to the clear handled after the unsolicited response
+		// of a new restart received after it.
+		{"a new restart handled before the clear", []step{{restart, 1}, {restart, 9}, {restart, 11}, {0, 10}}, 11, true},
+		{"a response without IIN1.7 older than the restart", []step{{restart, 5}, {0, 4}}, 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p procState
+			p.reset(TimeSyncNone, false, 0)
+			requeue := false
+			for _, s := range tc.steps {
+				_, requeue = p.report(s.iin, s.rx, s.iin.Has(restart), false, nil)
+			}
+			if at, _, _ := p.lastRestart(); at != tc.at || requeue != tc.requeue {
+				t.Errorf("restart at %d, queued again %t; want %d, %t", at, requeue, tc.at, tc.requeue)
+			}
+		})
+	}
+}
+
+// TestFragmentOfAnEarlierSession: a fragment that a channel that ended
+// hands on after the client's session changed is dropped before it is
+// numbered (Client.rx) or handed to a request.
+func TestFragmentOfAnEarlierSession(t *testing.T) {
+	c, err := New("127.0.0.1", WithAutoIntegrity(false), WithTimeSync(TimeSyncNone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	c.mu.Lock()
+	c.sess = new(channel.Session) // the current one; the fragment comes from none
+	c.mu.Unlock()
+	c.receive(nil, frag(app.Control{FIR: true, FIN: true, UNS: true}, app.FuncUnsolicitedResponse, app.IINDeviceRestart))
+	if n := c.rx.Load(); n != 0 {
+		t.Errorf("fragment of an earlier session numbered %d", n)
+	}
+	if restart, _, _ := c.proc.restartToClear(); restart {
+		t.Error("IIN1.7 of an earlier session's fragment recorded")
 	}
 }

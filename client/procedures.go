@@ -57,13 +57,19 @@ type procState struct {
 	// the response to the latest ENABLE_UNSOLICITED of the startup or
 	// restart procedure.
 	enabled uint64
-	// restartAt is the receive number of the latest report of a restart
-	// (IIN1.7). rekey is set while a restart that calls for a session key
-	// change waits for the restart procedure, and rekeyKey is the session
-	// key in use when it was reported.
-	restartAt uint64
-	rekey     bool
-	rekeyKey  []byte
+	// restartAt is the receive number of the first report of the latest
+	// restart (IIN1.7): IIN1.7 stays set until the master clears it, and
+	// the reports of one restart are those after the latest response
+	// without it, clearAt, in the order the fragments were received.
+	// restartLast is the receive number of the latest report of IIN1.7.
+	// rekey is set while a restart that calls for a session key change
+	// waits for the restart procedure, and rekeyKey is the session key in
+	// use when it was reported.
+	restartAt   uint64
+	restartLast uint64
+	clearAt     uint64
+	rekey       bool
+	rekeyKey    []byte
 
 	// beforeClear, when set, is called by the restart procedure after its
 	// session key change and before its clear step: a test seam, set
@@ -81,7 +87,8 @@ func (p *procState) reset(sync TimeSync, auto bool, begun uint64) {
 	p.unsSeen, p.unsSeq, p.unsObjects = false, 0, nil
 	p.sync, p.auto = sync, auto
 	p.enabled = 0
-	p.restartAt, p.rekey, p.rekeyKey = 0, false, nil
+	p.restartAt, p.restartLast, p.clearAt = 0, 0, begun
+	p.rekey, p.rekeyKey = false, nil
 }
 
 func (p *procState) timeSync() (TimeSync, bool) {
@@ -117,7 +124,8 @@ func (p *procState) setEnabled(rx uint64) {
 }
 
 // current reports whether the fragment of receive number rx (Client.rx)
-// was received on the current channel.
+// was received on the current channel. Under reportMu, as reset is, so
+// that no channel begins before the fragment's report.
 func (p *procState) current(rx uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -126,43 +134,57 @@ func (p *procState) current(rx uint64) bool {
 
 // report records the internal indications of a response received as
 // fragment rx (Client.rx) and, when they report a restart that the
-// restart procedure answers, the restart: with rekey, the session key
-// change it calls for and the session key in use. Both under one lock, so
-// that a reader that sees IIN1.7 of a report also sees the session key
-// change it calls for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 step 1).
-// The indications become the outstation's latest only when no fragment
-// received after rx was reported before: latest says so. A fragment
-// received before the channel began reports nothing: current is false.
+// restart procedure answers (restart), the restart: with rekey, the
+// session key change it calls for and the session key in use. Both under
+// one lock, so that a reader that sees IIN1.7 of a report also sees the
+// session key change it calls for (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2
+// step 1). The indications become the outstation's latest only when no
+// fragment received after rx was reported before: latest says so. A
+// fragment received before the channel began reports nothing: current is
+// false.
 //
 // IIN1.7 stays set until the master clears it (clause 5.1.1.1.2 Rule 2
-// step 2): a report of it while the outstation's latest response already
-// reported it is the same restart, and the restart is kept at its first
-// report, so that the steps done since that report, such as an integrity
-// poll of the startup sequence, are not repeated for it.
-func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest, current bool) {
+// step 2): the reports of IIN1.7 received after the latest response
+// without it are one restart, kept at the first of them, so that the
+// steps done since, such as an integrity poll of the startup sequence,
+// are not repeated for it. Fragments are handled out of the order they
+// were received in (a solicited response on its request's goroutine, an
+// unsolicited one on the session's), so a response without IIN1.7 can be
+// handled after a later report of it: that report is then a new restart,
+// and requeue says that the restart procedure must run for it again.
+func (p *procState) report(iin app.IIN, rx uint64, restart, rekey bool, key []byte) (latest, requeue bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if rx <= p.begun {
-		return false, false
-	}
-	same := p.iin.Has(app.IINDeviceRestart) && p.restartAt != 0
 	if latest = rx > p.iinRx; latest {
 		p.iin, p.iinRx = iin, rx
 	}
-	if !restart {
-		return latest, true
+	switch {
+	case restart:
+		p.restartLast = max(p.restartLast, rx)
+		if rx > p.clearAt {
+			if p.restartAt > p.clearAt {
+				p.restartAt = min(p.restartAt, rx)
+			} else {
+				p.restartAt = rx
+			}
+		}
+		if rekey {
+			p.rekey, p.rekeyKey = true, key
+		}
+	case !iin.Has(app.IINDeviceRestart) && rx > p.clearAt:
+		p.clearAt = rx
+		if p.restartAt <= rx && p.restartLast > rx {
+			// A report handled before this older response is a restart
+			// after it. Its first report is not known: the latest is
+			// taken, which may repeat a step but misses none.
+			p.restartAt, requeue = p.restartLast, true
+		}
 	}
-	if !latest || !same {
-		p.restartAt = max(p.restartAt, rx)
-	}
-	if rekey {
-		p.rekey, p.rekeyKey = true, key
-	}
-	return latest, true
+	return latest, requeue
 }
 
-// lastRestart returns the receive number of the latest report of a
-// restart, and takes the session key change it calls for: whether one is
+// lastRestart returns the receive number of the first report of the
+// latest restart, and takes the session key change it calls for: whether one is
 // due, and the session key in use when it was reported.
 func (p *procState) lastRestart() (at uint64, rekey bool, key []byte) {
 	p.mu.Lock()
@@ -304,8 +326,8 @@ func (c *Client) hasRestartSteps() bool {
 
 // restartProcedure answers a restart of the outstation (IIN1.7) with the
 // steps of IEEE 1815-2012 clause 5.1.1.1.2 Rule 2, in their order. It
-// works from the latest report of a restart, so that the procedure a
-// report finds queued answers it: a step done since that report, by the
+// works from the first report of the latest restart, so that the
+// procedure a report finds queued answers it: a step done since that report, by the
 // startup sequence or an earlier run of the procedure, is not repeated.
 //
 //  1. with secure authentication and an update key, the session keys are

@@ -340,9 +340,14 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 		MaxFragment:     c.opts.maxRxFragment,
 		OnFragment:      func(frag []byte, _ link.Address) { c.safeReceive(sess, frag) },
 	})
+	// reportMu before c.mu, as onIIN takes them: no fragment of an
+	// earlier channel is reported between its check and its report while
+	// this one begins (procState.current).
+	c.proc.reportMu.Lock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		c.proc.reportMu.Unlock()
 		ch.Close(nil)
 		return nil, dnp3.ErrClosed
 	}
@@ -352,6 +357,7 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 		// outstation keeps the connection of a connected master (IEEE
 		// 1815-2012 clause 13.2.3.3).
 		c.mu.Unlock()
+		c.proc.reportMu.Unlock()
 		ch.Close(nil)
 		return nil, fmt.Errorf("%w: already connected", dnp3.ErrBusy)
 	}
@@ -369,6 +375,7 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 	// and watch would run after Close returned.
 	c.wg.Add(1)
 	c.mu.Unlock()
+	c.proc.reportMu.Unlock()
 	ch.Start()
 	go c.watch(ch)
 	c.log.Info("connected", "remote_addr", addrString(remote))
@@ -798,6 +805,16 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 	// it may ask for comes first (IEEE 1815-2012 clause 4.3 Rule 13).
 	c.proc.sendMu <- struct{}{}
 	defer c.unlockSend()
+	// A channel that ended hands on what it had queued (channel.Session):
+	// a fragment of a session that is no longer the client's is neither
+	// numbered nor handed to the current channel's request.
+	c.mu.Lock()
+	stale := sess != c.sess
+	c.mu.Unlock()
+	if stale {
+		c.log.Debug("fragment of an earlier connection dropped")
+		return
+	}
 	f, err := app.Decode(data)
 	if err != nil {
 		c.log.Debug("undecodable fragment dropped", "error", err)

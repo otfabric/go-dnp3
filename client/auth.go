@@ -533,25 +533,28 @@ func (c *Client) checkKeyStatus(st app.AuthSessionKeyStatus) error {
 // outstation restart that calls for a session key change (IEEE 1815-2012
 // clause 7.5.4.2, Table 7-8 Outstation Restarted): IIN1.7 newly set, with
 // an update key, while Rekeys Due to Restarts has not reached Max Rekeys
-// Due to Restarts.
-func (c *Client) restartRekey(iin app.IIN) bool {
+// Due to Restarts. limited reports a restart that Max Rekeys Due to
+// Restarts keeps from changing the keys. It does not log: the caller
+// logs with logRestartRekey once it holds no lock, since the logger is
+// the application's and may call into the client.
+func (c *Client) restartRekey(iin app.IIN) (rekey, limited bool) {
 	if c.opts.auth == nil || len(c.opts.auth.UpdateKey) == 0 {
-		return false
+		return false, false
 	}
-	rekey, limited := c.restartRekeyLocked(iin)
-	// After c.mu: the logger is the application's, and may call into the
-	// client.
+	return c.restartRekeyLocked(iin)
+}
+
+// logRestartRekey logs what restartRekey decided.
+func (c *Client) logRestartRekey(rekey, limited bool) {
 	switch {
 	case limited:
 		c.log.Warn("outstation restarted: max rekeys due to restarts reached, session keys not changed")
 	case rekey:
 		c.log.Info("outstation restarted: changing the session keys")
 	}
-	return rekey
 }
 
-// restartRekeyLocked is restartRekey under c.mu; limited reports a restart
-// that Max Rekeys Due to Restarts keeps from changing the keys.
+// restartRekeyLocked is restartRekey under c.mu.
 func (c *Client) restartRekeyLocked(iin app.IIN) (rekey, limited bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
