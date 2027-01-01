@@ -217,6 +217,14 @@ defines no coding for it.
 
 ## Behaviour to plan for
 
+- **Dual end point `Connect`**: with `WithDualEndpoint`, `Connect` dials
+  the outstation and returns `dnp3.ErrConnectFailed` when that dial fails
+  and no connection of the outstation is waiting: it does not wait for
+  the outstation to connect. The end point listens from the first
+  `Connect` on, and the client takes the outstation's connection once it
+  arrives, without a further `Connect`. To wait for it, call
+  `Client.WaitConnected` (since v1.29.0) after that `Connect`.
+
 - **Dual end point decisions**: `WithDualEndpoint`'s `allow` decides at
   most 8 connections at once, one per source (an IPv4 address, or an IPv6
   /64 prefix), the last place kept for the outstation's address (the IP

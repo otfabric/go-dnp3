@@ -53,10 +53,13 @@ type Server struct {
 	// handles assigns file handles, unique to the outstation.
 	handles fileHandles
 
-	mu         sync.Mutex
-	assocs     map[link.Address]*association
-	channels   map[*channel.Channel]struct{}
-	listeners  map[net.Listener]struct{}
+	mu        sync.Mutex
+	assocs    map[link.Address]*association
+	channels  map[*channel.Channel]struct{}
+	listeners map[net.Listener]struct{}
+	// listenedOn are the listeners of ListenAndServe that serve, in the order
+	// they began (ListenAddr).
+	listenedOn boundListeners
 	indication app.IIN
 	freezes    map[string]*scheduledFreeze // FREEZE_AT_TIME schedules, by the points they name
 	// pending counts the connections Serve and ServeByMasterIP accepted
@@ -310,21 +313,43 @@ func (s *Server) publishLocked(evs []event) {
 
 // ListenAndServe listens on the TCP address addr, with TLS when WithTLS
 // was given, and serves until Close. An empty addr is ":20000", or
-// ":19999" ([DefaultTLSPort]) with TLS.
+// ":19999" ([DefaultTLSPort]) with TLS. ListenAddr reports the address it
+// listens on.
 func (s *Server) ListenAndServe(addr string) error {
 	l, err := net.Listen("tcp", listenAddr(addr, s.opts.tls != nil))
 	if err != nil {
 		return err
 	}
+	// The address of the library's own listener: no code of the
+	// application runs for it.
+	bound := l.Addr()
 	if s.opts.tls != nil {
 		l = tls.NewListener(l, s.opts.tls)
 	}
-	return s.Serve(l)
+	return s.serveListener(l, bound)
+}
+
+// ListenAddr returns the address a ListenAndServe of the server listens
+// on, for example the port the system chose for an addr with port 0: from
+// when it listens, before it accepts its first connection, until it
+// returns. With several in progress, it returns that of the one that
+// began first; nil when none is. The listeners given to Serve are the
+// application's, whose address it knows: ListenAddr leaves them out.
+// Since v1.29.0.
+func (s *Server) ListenAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listenedOn.first()
 }
 
 // Serve accepts connections on l and serves each until Close. It returns
 // nil after Close, otherwise the error that stopped the listener.
-func (s *Server) Serve(l net.Listener) error {
+func (s *Server) Serve(l net.Listener) error { return s.serveListener(l, nil) }
+
+// serveListener is Serve; addr, when not nil, is the address of the
+// listener of ListenAndServe, which ListenAddr reports while
+// serveListener runs.
+func (s *Server) serveListener(l net.Listener, addr net.Addr) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -332,10 +357,12 @@ func (s *Server) Serve(l net.Listener) error {
 		return dnp3.ErrClosed
 	}
 	s.listeners[l] = struct{}{}
+	s.listenedOn.add(l, addr)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.listeners, l)
+		s.listenedOn.remove(l)
 		s.mu.Unlock()
 	}()
 	s.log.Info("listening", "address", l.Addr().String())

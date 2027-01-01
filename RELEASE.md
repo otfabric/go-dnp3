@@ -1,5 +1,23 @@
 # go-dnp3 Releases
 
+## v1.29.0
+
+**Date:** 2027-01-01
+**Previous release:** v1.28.2
+
+Three additions to the exported API, found missing in a review of the documentation; nothing existing changes.
+
+### Added
+
+- `client.(*Client).WaitConnected(ctx)` waits until the client is connected and the startup sequence of its channel has ended, as after a `Connect` that returned nil. With the dual end point (`WithDualEndpoint`, IEEE 1815-2012 clause 13.2.3.1.3) a `Connect` whose own dial fails returns `dnp3.ErrConnectFailed` without waiting for the outstation, whose connection the client takes later by itself; `WaitConnected` is the way to wait for that connection, and for a reconnect of `WithReconnect`, without polling `State`. It returns the context's error when the context ends first and `dnp3.ErrClosed` when the client is closed; a channel whose startup sequence fails does not end it.
+- `server.(*Server).ListenAddr()` and `server.(*Group).ListenAddr()` return the address a `ListenAndServe` listens on, for example the port the system chose for `":0"`, from when it listens until it returns; nil when none is in progress. The listeners given to `Serve` are the application's and are left out.
+
+### Changed
+
+- The documentation of `client.WithTLS` says what it applies to: the TCP connections of `Connect`, the reconnects and the dual end point's own dial, over the `WithDialer` connection, with a clone of the configuration whose empty `ServerName` becomes the host of the address, a handshake bounded by 10 seconds, and `DefaultTLSPort` for an address without a port; not the streams of `WithStream` nor the connections the outstation establishes on the dual end point. The behaviour is unchanged; `TestWithTLSDocumented` pins it.
+
+---
+
 ## v1.28.2
 
 **Date:** 2027-01-01
