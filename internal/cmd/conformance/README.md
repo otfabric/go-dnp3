@@ -30,6 +30,12 @@ dnp3c's reports are written to
   control port, and a runner that runs every procedure on its own. dnp3-interop's
   [docs/CONFORMANCE.md](https://github.com/otfabric/dnp3-interop/blob/main/docs/CONFORMANCE.md)
   specifies the control protocol.
+- **One clock:** dnp3c checks the times of events against its own clock. On
+  Linux the outstation runs on the host and dnp3c shares the host's network
+  and clock. Docker Desktop (macOS, Windows) runs containers in a VM whose
+  clock is not the host's, and can step it: there the outstation, built for
+  Linux, runs in a container of the same image, and dnp3c joins its network,
+  so both read the VM's clock.
 - **`make conformance-image`** builds that image from dnp3-interop's source at
   `CONFORMANCE_COMMIT` (Makefile). It is not published.
 

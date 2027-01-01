@@ -58,10 +58,6 @@ type authState struct {
 	// key change is due until one succeeds (keysChanged). countAsked is
 	// set while the key change it asked for has not failed.
 	countDue, countAsked bool
-	// restart is IIN1.7 of the last response: a restart is detected when
-	// it becomes set (clause 7.5.4.2). It starts set, so that the restart
-	// indication of a new connection does not change the keys again.
-	restart bool
 	// authRekey is set while a session key change asked for by an
 	// authentication failure is pending.
 	authRekey bool
@@ -74,7 +70,7 @@ type authState struct {
 func (s *authState) reset() {
 	clear(s.sessionKey)
 	clear(s.monitoring)
-	*s = authState{restart: true}
+	*s = authState{}
 }
 
 // authCounters are the master's security statistics (Table 7-6, clause
@@ -529,42 +525,35 @@ func (c *Client) checkKeyStatus(st app.AuthSessionKeyStatus) error {
 	return fmt.Errorf("%w: the key status is not authentic", dnp3.ErrAuthentication)
 }
 
-// restartRekey reports whether the internal indications iin show an
-// outstation restart that calls for a session key change (IEEE 1815-2012
-// clause 7.5.4.2, Table 7-8 Outstation Restarted): IIN1.7 newly set, with
-// an update key, while Rekeys Due to Restarts has not reached Max Rekeys
-// Due to Restarts.
-func (c *Client) restartRekey(iin app.IIN) bool {
-	if c.opts.auth == nil || len(c.opts.auth.UpdateKey) == 0 {
-		return false
+// restartRekey reports whether a new restart of the outstation
+// (procState.classify) calls for a session key change (IEEE 1815-2012
+// clause 7.5.4.2, Table 7-8 Outstation Restarted): with an update key,
+// while Rekeys Due to Restarts has not reached Max Rekeys Due to
+// Restarts, which it counts. limited reports a restart that Max Rekeys Due
+// to Restarts keeps from changing the keys. It does not log: the caller
+// logs with logRestartRekey once it holds no lock, since the logger is the
+// application's and may call into the client.
+func (c *Client) restartRekey(newRestart bool) (rekey, limited bool) {
+	if !newRestart || c.opts.auth == nil || len(c.opts.auth.UpdateKey) == 0 {
+		return false, false
 	}
-	rekey, limited := c.restartRekeyLocked(iin)
-	// After c.mu: the logger is the application's, and may call into the
-	// client.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.counters.stats[secauth.StatRekeysDueToRestarts] >= c.counters.maxRestartRekeys {
+		return false, true
+	}
+	c.countLocked(secauth.StatRekeysDueToRestarts)
+	return true, false
+}
+
+// logRestartRekey logs what restartRekey decided.
+func (c *Client) logRestartRekey(rekey, limited bool) {
 	switch {
 	case limited:
 		c.log.Warn("outstation restarted: max rekeys due to restarts reached, session keys not changed")
 	case rekey:
 		c.log.Info("outstation restarted: changing the session keys")
 	}
-	return rekey
-}
-
-// restartRekeyLocked is restartRekey under c.mu; limited reports a restart
-// that Max Rekeys Due to Restarts keeps from changing the keys.
-func (c *Client) restartRekeyLocked(iin app.IIN) (rekey, limited bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	was := c.auth.restart
-	c.auth.restart = iin.Has(app.IINDeviceRestart)
-	if !c.auth.restart || was {
-		return false, false
-	}
-	if c.counters.stats[secauth.StatRekeysDueToRestarts] >= c.counters.maxRestartRekeys {
-		return false, true
-	}
-	c.countLocked(secauth.StatRekeysDueToRestarts)
-	return true, false
 }
 
 // noAckChallenge waits, after a no-ack request (0x06, 0x08, 0x0A, 0x0C) was

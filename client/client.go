@@ -340,9 +340,14 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 		MaxFragment:     c.opts.maxRxFragment,
 		OnFragment:      func(frag []byte, _ link.Address) { c.safeReceive(sess, frag) },
 	})
+	// reportMu before c.mu, as onIIN takes them: no fragment of an
+	// earlier channel is reported between its check and its report while
+	// this one begins (procState.current).
+	c.proc.reportMu.Lock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		c.proc.reportMu.Unlock()
 		ch.Close(nil)
 		return nil, dnp3.ErrClosed
 	}
@@ -352,6 +357,7 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 		// outstation keeps the connection of a connected master (IEEE
 		// 1815-2012 clause 13.2.3.3).
 		c.mu.Unlock()
+		c.proc.reportMu.Unlock()
 		ch.Close(nil)
 		return nil, fmt.Errorf("%w: already connected", dnp3.ErrBusy)
 	}
@@ -362,12 +368,14 @@ func (c *Client) connect(ctx context.Context, hold bool) (*channel.Channel, erro
 	c.auth.reset()
 	started := make(chan struct{})
 	c.started = started
-	c.proc.reset(c.autoTimeSync(stream))
+	sync, auto := c.autoTimeSync(stream)
+	c.proc.reset(sync, auto, c.rx.Load())
 	// The Add under c.mu, where closed was checked, comes before a Close's
 	// Wait: an Add from zero after it is not allowed (sync.WaitGroup),
 	// and watch would run after Close returned.
 	c.wg.Add(1)
 	c.mu.Unlock()
+	c.proc.reportMu.Unlock()
 	ch.Start()
 	go c.watch(ch)
 	c.log.Info("connected", "remote_addr", addrString(remote))
@@ -805,8 +813,23 @@ func (c *Client) receiveLocked(ctx context.Context, sess *channel.Session, data 
 		}
 		return
 	}
+	// A channel that ended hands on what it had queued (channel.Session):
+	// a fragment of a session that is no longer the client's is neither
+	// numbered nor handed to the current channel's request. Numbered under
+	// the c.mu of the check, so that no channel begins in between (its
+	// begun is read under c.mu).
+	c.mu.Lock()
+	stale := sess != c.sess
+	var rx uint64
+	if !stale {
+		rx = c.rx.Add(1)
+	}
+	c.mu.Unlock()
+	if stale {
+		c.log.Debug("fragment of an earlier connection dropped")
+		return
+	}
 	c.count(secauth.StatTotalMessagesReceived)
-	rx := c.rx.Add(1)
 	// Reported before the fragment is handed to its request: the response
 	// of a request is reported after the request's OnFragmentSent (made
 	// while sendMu was held) and before its OnRequestDone.

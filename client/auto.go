@@ -209,19 +209,28 @@ func (c *Client) onIIN(ctx context.Context, iin app.IIN, rx uint64) {
 	// recorded with the key change it calls for, one report at a time: a
 	// procedure that sees IIN1.7 also sees the key change that is due.
 	c.proc.reportMu.Lock()
-	rekey := c.restartRekey(iin)
+	if !c.proc.current(rx) {
+		c.proc.reportMu.Unlock()
+		// Received on an earlier channel: the new one's startup sequence
+		// learns the outstation's state afresh.
+		c.log.Debug("internal indications of an earlier connection ignored", "iin", iin.String())
+		return
+	}
+	cl := c.proc.classify(iin, rx, restart)
+	rekey, limited := c.restartRekey(cl.newRestart)
 	var key []byte
-	if restart {
+	if rekey {
 		key = c.currentKey()
 	}
 	if c.proc.report(iin, rx, restart, rekey, key) {
 		c.needTime.Store(iin.Has(app.IINNeedTime))
 	}
 	c.proc.reportMu.Unlock()
-	if restart {
+	c.logRestartRekey(rekey, limited)
+	if cl.queue {
 		// IEEE 1815-2012 clause 5.1.1.1.2 Rule 2 and Table 6-3 rows 4 and
 		// 8. A detection while the procedure is queued is answered by it:
-		// it works from the latest one.
+		// it works from the first report of the latest restart.
 		c.enqueue(ctx, task{name: "restart", run: c.restartProcedure})
 	}
 	if iin.Has(app.IINNeedTime) {
