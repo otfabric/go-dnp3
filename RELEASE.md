@@ -1,5 +1,21 @@
 # go-dnp3 Releases
 
+## v1.28.2
+
+**Date:** 2027-01-01
+**Previous release:** v1.28.1
+
+### Fixed
+
+- The master takes a restart (IIN1.7) reported again while the outstation's latest response already reported it as the same restart: IIN1.7 stays set until the master clears it (IEEE 1815-2012 clause 5.1.1.1.2 Rule 2), and the restart procedure now works from its first report. Before, each later report moved the restart on, so a startup step answered with IIN1.7 still set after the report, such as the ENABLE_UNSOLICITED after the startup integrity poll, made the restart procedure clear IIN1.7 twice and repeat the integrity poll and the ENABLE_UNSOLICITED. Who notices: an application with `WithAutoIntegrity` and `Startup.EnableUnsolicited` connecting to an outstation that has just started, which is now polled once.
+- The internal indications of a response received on the previous connection and handled after a reconnect, such as the last fragment of a response whose request ended as the connection was lost, no longer count as the new connection's latest, and queue no restart procedure, time synchronization or poll on it. The new connection's startup sequence learns the outstation's state afresh.
+
+### Changed
+
+- `make conformance` under Docker Desktop (macOS, Windows) runs the conformance outstation in a container beside dnp3c, so that both read the VM's clock: dnp3c checks event times against its own clock, and the VM's clock is not the host's. On Linux nothing changes.
+
+---
+
 ## v1.28.1
 
 **Date:** 2026-12-31
